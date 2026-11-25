@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "content-hub-mac": {
+      "url": "http://127.0.0.1:8896/mcp"
+    }
+  }
+}

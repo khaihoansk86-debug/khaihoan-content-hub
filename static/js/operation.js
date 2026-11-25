@@ -1,0 +1,463 @@
+// =================================================================
+// OPERATION HUB (CONTENT <-> DEV / ADS / IT HANDOFF & PRODUCT PIPELINE)
+// =================================================================
+let OPS_SUBTAB = 'handoff'; // 'handoff' | 'products'
+let OPS_CACHE = { handoff_posts: [], products: [], pickable_posts: [], stats: {} };
+let OPS_FILTERS = { type: '', status: '', channel: '', prodStatus: '' };
+
+const OPS_TYPE_META = {
+  ads: { label: '📣 Chạy Ads', cls: 'pillar-promo' },
+  traffic: { label: '🚀 Bơm Traffic', cls: 'fb' },
+  seeding: { label: '💬 Seeding BL', cls: 'pillar-lifestyle' },
+  ads_seeding: { label: '🔥 Ads + Seeding', cls: 'pillar-trend' },
+};
+
+const OPS_STATUS_META = {
+  pending: { label: 'Chờ nhận', cls: 'status-review' },
+  running: { label: 'Đang chạy / bơm', cls: 'fb' },
+  done: { label: 'Hoàn tất', cls: 'status-approved' },
+};
+
+const OPS_CHANNEL_META = {
+  web_derma: { label: 'Web KhaiHoanDerma', cls: 'pillar-knowledge' },
+  web_pharma: { label: 'Web KhaiHoanPharma', cls: 'fb' },
+  shopee_chinh: { label: 'Shopee · dermaskin86', cls: 'pillar-promo' },
+  shopee_backup: { label: 'Shopee · btderma.86', cls: 'pillar-trend' },
+  shopee_daily: { label: 'Shopee · daily house', cls: 'pillar-lifestyle' },
+};
+
+const OPS_PROD_STATUS_META = {
+  content_writing: { label: '✍️ Content đang viết', cls: 'status-draft' },
+  waiting_it: { label: '📥 Chờ IT đăng', cls: 'status-review' },
+  it_processing: { label: '⚙️ IT đang lên', cls: 'fb' },
+  published: { label: '✅ Đã lên sàn', cls: 'status-approved' },
+  issue: { label: '⚠️ Thiếu TT / Lỗi', cls: 'prio-high' },
+};
+
+window.switchOpsSubTab = sub => {
+  OPS_SUBTAB = sub;
+  renderOperationHubView();
+};
+
+async function renderOperationHubView() {
+  const mount = $('dbViewMount');
+  try {
+    OPS_CACHE = await req('/api/operation/overview');
+    const st = OPS_CACHE.stats || {};
+    const pendingTotal = (st.handoff_pending || 0) + (st.products_waiting_it || 0);
+    if ($('countOpsPending')) $('countOpsPending').textContent = pendingTotal;
+
+    const profiles = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : (STATE.profiles || []);
+    const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
+
+    const bodyHtml = OPS_SUBTAB === 'handoff'
+      ? buildOpsHandoffHtml(pMap)
+      : buildOpsProductsHtml();
+
+    mount.innerHTML = `
+      <div class="home-wrap">
+        <div class="home-kpi-grid">
+          <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='pending';renderOperationHubView();">
+            <div class="kpi-top"><span>BÀI CHỜ NHẬN ADS / SEEDING</span><i data-lucide="megaphone" style="color:#fbbf24;"></i></div>
+            <div class="kpi-val" style="color:${st.handoff_pending ? '#fbbf24' : 'var(--text)'};">${st.handoff_pending || 0}</div>
+            <div class="kpi-sub">Ánh xạ trực tiếp từ Content Hub</div>
+          </div>
+          <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='running';renderOperationHubView();">
+            <div class="kpi-top"><span>ĐANG CHẠY ADS / TRAFFIC</span><i data-lucide="activity" style="color:#60a5fa;"></i></div>
+            <div class="kpi-val" style="color:#60a5fa;">${st.handoff_running || 0}</div>
+            <div class="kpi-sub">Đang được team Ads / IT thực thi</div>
+          </div>
+          <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='products';OPS_FILTERS.prodStatus='waiting_it';renderOperationHubView();">
+            <div class="kpi-top"><span>SẢN PHẨM CHỜ IT ĐĂNG</span><i data-lucide="package-plus" style="color:#f87171;"></i></div>
+            <div class="kpi-val" style="color:${st.products_waiting_it ? '#f87171' : 'var(--text)'};">${st.products_waiting_it || 0}</div>
+            <div class="kpi-sub">Content đã xong → chờ lên Web/Shopee</div>
+          </div>
+          <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='products';OPS_FILTERS.prodStatus='published';renderOperationHubView();">
+            <div class="kpi-top"><span>SẢN PHẨM ĐÃ LÊN SÀN</span><i data-lucide="check-circle-2" style="color:#34d399;"></i></div>
+            <div class="kpi-val" style="color:#34d399;">${st.products_published || 0}</div>
+            <div class="kpi-sub">Tổng ${(OPS_CACHE.products || []).length} sản phẩm theo dõi</div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+          <div class="db-tabs-capsule">
+            <div class="db-tab ${OPS_SUBTAB === 'handoff' ? 'active' : ''}" onclick="switchOpsSubTab('handoff')">
+              <i data-lucide="megaphone"></i> Ánh Xạ Ads, Traffic &amp; Seeding (${(OPS_CACHE.handoff_posts || []).length})
+            </div>
+            <div class="db-tab ${OPS_SUBTAB === 'products' ? 'active' : ''}" onclick="switchOpsSubTab('products')">
+              <i data-lucide="package"></i> Bàn Giao Lên Sản Phẩm Web/Shopee (${(OPS_CACHE.products || []).length})
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;">
+            ${OPS_SUBTAB === 'handoff'
+              ? `<button class="btn-notion primary" onclick="openPickContentForOpsModal()"><i data-lucide="link-2"></i> Kéo bài từ Content Hub</button>`
+              : `<button class="btn-notion primary" onclick="openOpsProductModal('')"><i data-lucide="plus"></i> Thêm Sản Phẩm Cần Lên</button>`
+            }
+          </div>
+        </div>
+
+        ${bodyHtml}
+      </div>
+    `;
+    refreshIcons();
+  } catch (e) {
+    mount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
+  }
+}
+
+function buildOpsHandoffHtml(pMap) {
+  let list = OPS_CACHE.handoff_posts || [];
+  if (OPS_FILTERS.type) list = list.filter(p => p.ops_handoff === OPS_FILTERS.type);
+  if (OPS_FILTERS.status) list = list.filter(p => (p.ops_status || 'pending') === OPS_FILTERS.status);
+
+  return `
+    <div class="filter-bar">
+      <div style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
+        <i data-lucide="git-merge" style="width:14px;height:14px;color:#fbbf24;"></i>
+        <span>Các bài viết đã được Content đẩy sang Vận hành (ánh xạ trực tiếp — không cần copy lại).</span>
+      </div>
+      <div class="filter-controls">
+        <select class="filter-select" onchange="OPS_FILTERS.type=this.value;renderOperationHubView();">
+          <option value="">Mọi loại bàn giao</option>
+          <option value="ads" ${OPS_FILTERS.type === 'ads' ? 'selected' : ''}>📣 Chạy Ads</option>
+          <option value="traffic" ${OPS_FILTERS.type === 'traffic' ? 'selected' : ''}>🚀 Bơm Traffic</option>
+          <option value="seeding" ${OPS_FILTERS.type === 'seeding' ? 'selected' : ''}>💬 Seeding BL</option>
+          <option value="ads_seeding" ${OPS_FILTERS.type === 'ads_seeding' ? 'selected' : ''}>🔥 Ads + Seeding</option>
+        </select>
+        <select class="filter-select" onchange="OPS_FILTERS.status=this.value;renderOperationHubView();">
+          <option value="">Mọi trạng thái</option>
+          <option value="pending" ${OPS_FILTERS.status === 'pending' ? 'selected' : ''}>⏳ Chờ nhận</option>
+          <option value="running" ${OPS_FILTERS.status === 'running' ? 'selected' : ''}>⚡ Đang chạy</option>
+          <option value="done" ${OPS_FILTERS.status === 'done' ? 'selected' : ''}>✅ Hoàn tất</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="notion-table-wrap">
+      <table class="notion-table">
+        <thead>
+          <tr>
+            <th>Bài viết (Ánh xạ từ Content)</th>
+            <th>Tiệm / Kênh</th>
+            <th>Loại bàn giao</th>
+            <th>Tiến độ Vận hành</th>
+            <th>Kịch bản Seeding / Ghi chú Ads</th>
+            <th style="text-align:right;">Lấy nhanh</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.map(p => {
+            const prof = pMap[p.profile_id] || { name: p.profile_id };
+            const tMeta = OPS_TYPE_META[p.ops_handoff] || { label: p.ops_handoff, cls: '' };
+            const curSt = p.ops_status || 'pending';
+            const thumb = p.image_path
+              ? `<img src="${resolveMediaUrl(p.image_path)}" class="table-thumb" alt="" onclick="event.stopPropagation();window.open('${resolveMediaUrl(p.image_path)}','_blank')">`
+              : `<span style="font-size:16px;">📄</span>`;
+            return `
+              <tr>
+                <td>
+                  <div style="display:flex;align-items:center;gap:9px;">
+                    ${thumb}
+                    <div style="min-width:0;">
+                      <div style="font-weight:600;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</div>
+                      <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:290px;">${esc((p.caption || '').slice(0, 90))}</div>
+                      ${p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" style="font-size:10.5px;color:#60a5fa;text-decoration:none;">🔗 Mở link bài gốc ↗</a>` : ''}
+                    </div>
+                  </div>
+                </td>
+                <td>
+                  <div style="font-size:12px;font-weight:500;">${esc(prof.name)}</div>
+                  <span class="pill ${p.platform}" style="font-size:9.5px;padding:1px 5px;margin-top:3px;">${(p.platform || '').toUpperCase()}</span>
+                </td>
+                <td><span class="pill ${tMeta.cls}" style="font-size:11px;">${tMeta.label}</span></td>
+                <td>
+                  <select class="filter-select" style="padding:4px 8px;font-size:11.5px;" onchange="updateOpsPostStatus('${p.id}', this.value)">
+                    <option value="pending" ${curSt === 'pending' ? 'selected' : ''}>⏳ Chờ nhận</option>
+                    <option value="running" ${curSt === 'running' ? 'selected' : ''}>⚡ Đang chạy / bơm</option>
+                    <option value="done" ${curSt === 'done' ? 'selected' : ''}>✅ Hoàn tất</option>
+                  </select>
+                </td>
+                <td>
+                  <div style="font-size:11.5px;color:var(--text-muted);max-width:220px;white-space:pre-wrap;cursor:pointer;" onclick="openOpsPostNotesModal('${p.id}')" title="Bấm để sửa ghi chú / kịch bản seeding">
+                    ${esc(p.ops_notes || '') || '<span style="color:var(--text-dim);">+ Thêm kịch bản / ghi chú...</span>'}
+                  </div>
+                </td>
+                <td style="text-align:right;">
+                  <div style="display:inline-flex;gap:5px;">
+                    <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="copyOpsPostCaption('${p.id}')" title="Copy nhanh Caption để chạy Ads">
+                      <i data-lucide="copy" style="width:12px;height:12px;"></i> Copy
+                    </button>
+                    <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="openOpsPostNotesModal('${p.id}')" title="Cập nhật link bài & kịch bản Seeding">
+                      <i data-lucide="edit-3" style="width:12px;height:12px;"></i>
+                    </button>
+                    <button class="btn-notion danger" style="padding:4px 7px;font-size:11px;" onclick="removeOpsHandoff('${p.id}')" title="Gỡ khỏi danh sách Vận hành">✕</button>
+                  </div>
+                </td>
+              </tr>
+            `;
+          }).join('') || `<tr><td colspan="6" style="text-align:center;padding:34px;color:var(--text-muted);">Chưa có bài viết nào được đẩy sang Vận hành. Bấm <strong>"Kéo bài từ Content Hub"</strong> ở trên hoặc bật <strong>Bàn giao Vận hành</strong> ngay trong trang bài viết!</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function buildOpsProductsHtml() {
+  let list = OPS_CACHE.products || [];
+  if (OPS_FILTERS.channel) list = list.filter(pr => pr.channel === OPS_FILTERS.channel);
+  if (OPS_FILTERS.prodStatus) list = list.filter(pr => pr.status === OPS_FILTERS.prodStatus);
+
+  return `
+    <div class="filter-bar">
+      <div style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
+        <i data-lucide="package" style="width:14px;height:14px;color:#60a5fa;"></i>
+        <span>Luồng bàn giao sản phẩm chuẩn Khải Hoàn: Content viết mô tả &amp; Insight → IT/Dev lên Web Derma/Pharma &amp; Shopee.</span>
+      </div>
+      <div class="filter-controls">
+        <select class="filter-select" onchange="OPS_FILTERS.channel=this.value;renderOperationHubView();">
+          <option value="">Mọi kênh bán</option>
+          ${Object.entries(OPS_CHANNEL_META).map(([k, m]) => `<option value="${k}" ${OPS_FILTERS.channel === k ? 'selected' : ''}>${m.label}</option>`).join('')}
+        </select>
+        <select class="filter-select" onchange="OPS_FILTERS.prodStatus=this.value;renderOperationHubView();">
+          <option value="">Mọi trạng thái</option>
+          ${Object.entries(OPS_PROD_STATUS_META).map(([k, m]) => `<option value="${k}" ${OPS_FILTERS.prodStatus === k ? 'selected' : ''}>${m.label}</option>`).join('')}
+        </select>
+      </div>
+    </div>
+
+    <div class="notion-table-wrap">
+      <table class="notion-table">
+        <thead>
+          <tr>
+            <th>Tên sản phẩm &amp; Hook/Insight</th>
+            <th>Kênh đăng</th>
+            <th>Trạng thái bàn giao</th>
+            <th>Ảnh / Drive &amp; Link SP</th>
+            <th>Phụ trách</th>
+            <th style="text-align:right;">Thao tác</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${list.map(pr => {
+            const ch = OPS_CHANNEL_META[pr.channel] || { label: pr.channel, cls: '' };
+            return `
+              <tr>
+                <td>
+                  <div style="font-weight:600;color:var(--text);cursor:pointer;" onclick="openOpsProductModal('${pr.id}')">${esc(pr.name)}</div>
+                  ${pr.sku_or_price ? `<div style="font-size:11px;color:#34d399;">${esc(pr.sku_or_price)}</div>` : ''}
+                  ${pr.insight_hook ? `<div style="font-size:11px;color:var(--text-dim);max-width:280px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">💡 ${esc(pr.insight_hook)}</div>` : ''}
+                </td>
+                <td><span class="pill ${ch.cls}" style="font-size:10.5px;">${ch.label}</span></td>
+                <td>
+                  <select class="filter-select" style="padding:4px 8px;font-size:11.5px;" onchange="quickUpdateOpsProductStatus('${pr.id}', this.value)">
+                    ${Object.entries(OPS_PROD_STATUS_META).map(([k, m]) => `<option value="${k}" ${pr.status === k ? 'selected' : ''}>${m.label}</option>`).join('')}
+                  </select>
+                </td>
+                <td style="font-size:11.5px;">
+                  <div style="display:flex;flex-direction:column;gap:3px;">
+                    ${pr.media_link ? `<a href="${esc(pr.media_link)}" target="_blank" style="color:#93c5fd;text-decoration:none;">🖼️ Bộ ảnh / Drive ↗</a>` : '<span style="color:var(--text-dim);">Chưa gắn link ảnh</span>'}
+                    ${pr.live_url ? `<a href="${esc(pr.live_url)}" target="_blank" style="color:#34d399;text-decoration:none;">🌐 Link SP đã đăng ↗</a>` : ''}
+                  </div>
+                </td>
+                <td style="font-size:12px;color:var(--text-muted);">${esc(pr.assignee || '—')}</td>
+                <td style="text-align:right;">
+                  <div style="display:inline-flex;gap:5px;">
+                    <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="copyOpsProductContent('${pr.id}')" title="Copy nhanh mô tả sản phẩm cho IT đăng">
+                      <i data-lucide="copy" style="width:12px;height:12px;"></i> Copy SP
+                    </button>
+                    <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="openOpsProductModal('${pr.id}')">Sửa</button>
+                    <button class="btn-notion danger" style="padding:4px 7px;font-size:11px;" onclick="deleteOpsProductItem('${pr.id}', '${esc(pr.name)}')">✕</button>
+                  </div>
+                </td>
+              </tr>
+            `;
+          }).join('') || `<tr><td colspan="6" style="text-align:center;padding:34px;color:var(--text-muted);">Chưa có sản phẩm nào cần bàn giao. Bấm <strong>"+ Thêm Sản Phẩm Cần Lên"</strong> để Content giao cho IT/Dev!</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+// --- Operation Actions ---
+window.updateOpsPostStatus = async (postId, newStatus) => {
+  try {
+    await req(`/api/operation/posts/${postId}`, { method: 'PATCH', body: JSON.stringify({ ops_status: newStatus }) });
+    toast('✅ Đã cập nhật tiến độ Vận hành!');
+    renderOperationHubView();
+  } catch (e) { toast(e.message); }
+};
+
+window.removeOpsHandoff = async postId => {
+  if (!confirm('Gỡ bài viết này khỏi danh sách Vận hành? (Bài gốc bên Content Hub vẫn giữ nguyên)')) return;
+  try {
+    await req(`/api/operation/posts/${postId}`, { method: 'PATCH', body: JSON.stringify({ ops_handoff: '', ops_status: '' }) });
+    toast('Đã gỡ khỏi Operation Hub');
+    renderOperationHubView();
+  } catch (e) { toast(e.message); }
+};
+
+window.copyOpsPostCaption = async postId => {
+  const p = (OPS_CACHE.handoff_posts || []).find(x => x.id === postId);
+  if (!p) return;
+  const txt = `${p.title ? p.title + '\n\n' : ''}${p.caption || ''}${p.post_url ? '\n\nLink: ' + p.post_url : ''}`.trim();
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast('📋 Đã copy tiêu đề + caption bài viết!');
+  } catch (e) { toast(e.message); }
+};
+
+window.openOpsPostNotesModal = postId => {
+  const p = (OPS_CACHE.handoff_posts || []).find(x => x.id === postId);
+  if (!p) return;
+  openQuickModal('⚡ Kịch Bản Seeding & Ghi Chú Chạy Ads', `
+    <div style="font-size:12.5px;font-weight:600;color:var(--text);">${esc(p.title || 'Bài viết')}</div>
+    <div>
+      <label style="font-size:11px;color:var(--text-dim);">Link bài đã đăng (FB / TikTok / IG)</label>
+      <input id="qmOpsPostUrl" class="brand-input" style="width:100%;margin-top:4px;" value="${esc(p.post_url || '')}" placeholder="https://facebook.com/...">
+    </div>
+    <div>
+      <label style="font-size:11px;color:var(--text-dim);">Kịch bản bình luận Seeding (MetaUltra) / Ngân sách / Lưu ý Ads</label>
+      <textarea id="qmOpsNotes" class="notion-textarea-canvas" style="min-height:130px;margin-top:4px;" placeholder="[TK 1] Giá gói này bao nhiêu vậy shop?&#10;[TK 2] Da nhạy cảm dùng được không ạ?">${esc(p.ops_notes || '')}</textarea>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+      <button class="btn-notion primary" onclick="saveOpsPostNotes('${p.id}')">Lưu ghi chú</button>
+    </div>
+  `);
+};
+
+window.saveOpsPostNotes = async postId => {
+  try {
+    await req(`/api/operation/posts/${postId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        post_url: ($('qmOpsPostUrl')?.value || '').trim(),
+        ops_notes: $('qmOpsNotes')?.value || '',
+      }),
+    });
+    closeQuickModal();
+    toast('✅ Đã lưu kịch bản / ghi chú Vận hành!');
+    renderOperationHubView();
+  } catch (e) { toast(e.message); }
+};
+
+window.openPickContentForOpsModal = () => {
+  const pickable = OPS_CACHE.pickable_posts || [];
+  openQuickModal('🔗 Kéo Bài Từ Content Hub Sang Vận Hành', `
+    <div style="font-size:12px;color:var(--text-muted);">Chọn bài đã duyệt / đã đăng từ Content Hub để ánh xạ sang cho Dev/Ads:</div>
+    <select id="qmPickPostId" class="filter-select" style="width:100%;">
+      ${pickable.map(p => `<option value="${p.id}">[${(p.platform || '').toUpperCase()}] ${esc(p.title || (p.caption || '').slice(0, 45) || p.id)}</option>`).join('') || '<option value="">Không có bài Approved/Posted nào chưa đẩy</option>'}
+    </select>
+    <select id="qmPickOpsType" class="filter-select" style="width:100%;">
+      <option value="ads">📣 Đẩy chạy Ads</option>
+      <option value="traffic">🚀 Giao việc bơm Traffic</option>
+      <option value="seeding">💬 Giao việc Seeding bình luận</option>
+      <option value="ads_seeding">🔥 Chạy Ads + Seeding</option>
+    </select>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+      <button class="btn-notion primary" onclick="confirmPickContentForOps()">Đẩy sang Vận hành</button>
+    </div>
+  `);
+};
+
+window.confirmPickContentForOps = async () => {
+  const pid = $('qmPickPostId')?.value;
+  if (!pid) return toast('Chưa có bài viết nào để chọn');
+  const ops_handoff = $('qmPickOpsType')?.value || 'ads';
+  try {
+    await req(`/api/operation/posts/${pid}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ops_handoff, ops_status: 'pending' }),
+    });
+    closeQuickModal();
+    toast('✅ Đã ánh xạ bài sang Khu Vận Hành!');
+    renderOperationHubView();
+  } catch (e) { toast(e.message); }
+};
+
+window.openOpsProductModal = prodId => {
+  const pr = prodId ? (OPS_CACHE.products || []).find(x => x.id === prodId) : null;
+  openQuickModal(pr ? '📦 Cập Nhật Sản Phẩm Bàn Giao' : '📦 Thêm Sản Phẩm Cần Lên Web / Shopee', `
+    <input id="qmProdId" type="hidden" value="${esc(pr?.id || '')}">
+    <input id="qmProdName" class="brand-input" placeholder="Tên sản phẩm (vd: Acnecrush NT Gel 20g)" value="${esc(pr?.name || '')}">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <select id="qmProdChannel" class="filter-select" style="width:100%;">
+        ${Object.entries(OPS_CHANNEL_META).map(([k, m]) => `<option value="${k}" ${(pr?.channel || 'web_derma') === k ? 'selected' : ''}>${m.label}</option>`).join('')}
+      </select>
+      <select id="qmProdStatus" class="filter-select" style="width:100%;">
+        ${Object.entries(OPS_PROD_STATUS_META).map(([k, m]) => `<option value="${k}" ${(pr?.status || 'waiting_it') === k ? 'selected' : ''}>${m.label}</option>`).join('')}
+      </select>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <input id="qmProdSku" class="brand-input" placeholder="Giá / SKU (vd: 185.000đ)" value="${esc(pr?.sku_or_price || '')}">
+      <input id="qmProdAssignee" class="brand-input" placeholder="Người nhận IT/Content" value="${esc(pr?.assignee || '')}">
+    </div>
+    <input id="qmProdHook" class="brand-input" placeholder="Hook / Insight / Từ khóa chính" value="${esc(pr?.insight_hook || '')}">
+    <textarea id="qmProdBody" class="notion-textarea-canvas" style="min-height:110px;" placeholder="Nội dung mô tả sản phẩm chuẩn SEO / Shopee để IT copy dán lên sàn...">${esc(pr?.content_body || '')}</textarea>
+    <input id="qmProdMedia" class="brand-input" placeholder="Link Drive bộ ảnh / thư mục Eagle" value="${esc(pr?.media_link || '')}">
+    <input id="qmProdLive" class="brand-input" placeholder="Link sản phẩm sau khi IT đăng xong (https://...)" value="${esc(pr?.live_url || '')}">
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+      <button class="btn-notion primary" onclick="saveOpsProductModal()">💾 Lưu sản phẩm</button>
+    </div>
+  `);
+};
+
+window.saveOpsProductModal = async () => {
+  const id = $('qmProdId')?.value || '';
+  const body = {
+    id,
+    name: ($('qmProdName')?.value || '').trim(),
+    channel: $('qmProdChannel')?.value || 'web_derma',
+    status: $('qmProdStatus')?.value || 'waiting_it',
+    sku_or_price: ($('qmProdSku')?.value || '').trim(),
+    assignee: ($('qmProdAssignee')?.value || '').trim(),
+    insight_hook: ($('qmProdHook')?.value || '').trim(),
+    content_body: $('qmProdBody')?.value || '',
+    media_link: ($('qmProdMedia')?.value || '').trim(),
+    live_url: ($('qmProdLive')?.value || '').trim(),
+  };
+  if (!body.name) return toast('Vui lòng nhập tên sản phẩm');
+  try {
+    await req(id ? `/api/operation/products/${id}` : '/api/operation/products', {
+      method: id ? 'PATCH' : 'POST',
+      body: JSON.stringify(body),
+    });
+    closeQuickModal();
+    toast('✅ Đã lưu bàn giao sản phẩm!');
+    renderOperationHubView();
+  } catch (e) { toast(e.message); }
+};
+
+window.quickUpdateOpsProductStatus = async (prodId, newStatus) => {
+  const pr = (OPS_CACHE.products || []).find(x => x.id === prodId);
+  if (!pr) return;
+  try {
+    await req(`/api/operation/products/${prodId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ...pr, status: newStatus }),
+    });
+    toast('✅ Đã cập nhật trạng thái sản phẩm!');
+    renderOperationHubView();
+  } catch (e) { toast(e.message); }
+};
+
+window.copyOpsProductContent = async prodId => {
+  const pr = (OPS_CACHE.products || []).find(x => x.id === prodId);
+  if (!pr) return;
+  const txt = `${pr.name}${pr.sku_or_price ? ' (' + pr.sku_or_price + ')' : ''}\n${pr.insight_hook ? 'Hook: ' + pr.insight_hook + '\n' : ''}\n${pr.content_body || ''}`.trim();
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast('📋 Đã copy trọn bộ nội dung sản phẩm!');
+  } catch (e) { toast(e.message); }
+};
+
+window.deleteOpsProductItem = async (prodId, name) => {
+  if (!confirm(`Xóa sản phẩm "${name}" khỏi danh sách bàn giao?`)) return;
+  try {
+    await req(`/api/operation/products/${prodId}`, { method: 'DELETE' });
+    toast('Đã xóa sản phẩm');
+    renderOperationHubView();
+  } catch (e) { toast(e.message); }
+};

@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "Content Hub SidePanel v2 (Server Sync + Multi-Media)",
+  "version": "2.0.0",
+  "description": "Chrome SidePanel kết nối Content Hub Server, đồng bộ trạng thái Profile Chrome và đổ ảnh/video/caption 1 chạm vào Facebook, Instagram, Threads, TikTok.",
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs",
+    "alarms"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Mở Content Hub SidePanel"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.facebook.com/*",
+        "https://*.instagram.com/*",
+        "https://*.threads.net/*",
+        "https://*.threads.com/*",
+        "https://*.tiktok.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

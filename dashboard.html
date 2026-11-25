@@ -1,0 +1,962 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Content Workspace · Notion & Linear Style</title>
+  
+  <!-- Modern Typography: Inter & Plus Jakarta Sans -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
+
+  <!-- Lucide Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+
+  <!-- 0. LOGIN OVERLAY (MULTI-USER SERVER AUTH) -->
+  <div id="loginOverlay" class="login-overlay">
+    <div class="login-card">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <div class="workspace-avatar" style="width:34px;height:34px;font-size:15px;">K</div>
+        <div>
+          <h2>Khải Hoàn Content OS</h2>
+          <div style="font-size:12px;color:var(--text-muted);">Đăng nhập tài khoản nội bộ để làm việc</div>
+        </div>
+      </div>
+      <div id="loginError" style="display:none;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.35);color:#fca5a5;padding:8px 12px;border-radius:var(--radius-md);font-size:12px;"></div>
+      <div class="brand-field-group">
+        <label>Tên đăng nhập</label>
+        <input id="loginUsername" class="brand-input" placeholder="admin" autocomplete="username">
+      </div>
+      <div class="brand-field-group">
+        <label>Mật khẩu</label>
+        <input id="loginPassword" type="password" class="brand-input" placeholder="••••••••" autocomplete="current-password" onkeydown="if(event.key==='Enter') doLogin()">
+      </div>
+      <button class="btn-notion primary" style="justify-content:center;padding:10px;" onclick="doLogin()">
+        <i data-lucide="log-in"></i> Đăng nhập hệ thống
+      </button>
+      <div style="font-size:11px;color:var(--text-dim);text-align:center;">
+        Tài khoản mặc định lần đầu: <code>admin</code> / <code>admin123</code> (nên đổi sau khi đăng nhập)
+      </div>
+    </div>
+  </div>
+
+  <!-- 1. NOTION SIDEBAR (PHÂN TẦNG WORKSPACE VÀ TỪNG TIỆM) -->
+  <aside class="notion-sidebar">
+    <div class="sidebar-header">
+      <div class="workspace-avatar">K</div>
+      <span>Khải Hoàn Content OS</span>
+    </div>
+
+    <div class="sidebar-scroll">
+      <!-- MODULE 1: CONTENT HUB -->
+      <div id="sidebarContentSection">
+        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('content')">
+          <span><span id="sbSecCaret_content" class="sb-sec-caret">▾</span> CONTENT HUB</span>
+        </div>
+        <div id="sbSecBody_content" style="display:flex;flex-direction:column;gap:2px;">
+          <div class="nav-item active" data-nav="home" onclick="selectWorkspaceView('home')">
+            <i data-lucide="layout-dashboard"></i>
+            <span>Trang chủ</span>
+          </div>
+          <div class="nav-item" data-nav="all" onclick="selectWorkspaceView('all')">
+            <i data-lucide="layers"></i>
+            <span>Tất cả bài viết</span>
+            <span class="count" id="countAllPosts">0</span>
+          </div>
+          <div class="nav-item" data-nav="review" onclick="selectWorkspaceView('review')">
+            <i data-lucide="clock"></i>
+            <span>Chờ duyệt (Review)</span>
+            <span class="count" id="countReviewPosts" style="color:var(--tag-yellow);">0</span>
+          </div>
+          <div class="nav-item" data-nav="approved" onclick="selectWorkspaceView('approved')">
+            <i data-lucide="check-circle-2"></i>
+            <span>Sẵn sàng đăng</span>
+            <span class="count" id="countApprovedPosts" style="color:var(--tag-green);">0</span>
+          </div>
+          <div class="nav-item" data-nav="trash" onclick="selectWorkspaceView('trash')">
+            <i data-lucide="trash-2"></i>
+            <span>Thùng rác</span>
+            <span class="count" id="countTrashPosts">0</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- NESTED TREE: KHO TRI THỨC & SKILL -->
+      <div id="sidebarKnowledgeSection">
+        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('knowledge')">
+          <span><span id="sbSecCaret_knowledge" class="sb-sec-caret">▾</span> KHO TRI THỨC & SKILL</span>
+          <button onclick="event.stopPropagation(); if(typeof kbOpenCategoryModal==='function') kbOpenCategoryModal('','');" class="cal-add-btn" style="opacity:1;" title="Tạo Category Tri thức mới">
+            <i data-lucide="plus" style="width:14px;height:14px;"></i>
+          </button>
+        </div>
+        <div id="sbSecBody_knowledge">
+          <div id="sidebarKnowledgeTree" style="display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>
+
+      <!-- NESTED PAGES: DANH SÁCH TIỆM / BRANDS -->
+      <div id="sidebarShopsSection">
+        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('shops')">
+          <span><span id="sbSecCaret_shops" class="sb-sec-caret">▾</span> TIỆM / PAGES</span>
+          <button id="btnAddShopSidebar" onclick="event.stopPropagation(); promptAddShop()" class="cal-add-btn" style="opacity:1;" title="Thêm Tiệm mới">
+            <i data-lucide="plus" style="width:14px;height:14px;"></i>
+          </button>
+        </div>
+        <div id="sbSecBody_shops">
+          <div id="sidebarShopsList" style="display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>
+
+      <!-- MODULE 2, 3, 4: OPERATION, DEV, PRIVATE NOTES, ADMIN -->
+      <div>
+        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('ops')">
+          <span><span id="sbSecCaret_ops" class="sb-sec-caret">▾</span> VẬN HÀNH & NGHIỆP VỤ</span>
+        </div>
+        <div id="sbSecBody_ops" style="display:flex;flex-direction:column;gap:2px;">
+          <div id="navTabOperation" class="nav-item" data-nav="operation" style="display:none;" onclick="selectWorkspaceView('operation')">
+            <i data-lucide="workflow" style="color:#fbbf24;"></i>
+            <span>Vận hành (Operation)</span>
+            <span class="count" id="countOpsPending" style="color:var(--tag-yellow);">0</span>
+          </div>
+          <div id="navTabDev" class="nav-item" data-nav="dev" style="display:none;" onclick="selectWorkspaceView('dev')">
+            <i data-lucide="code-2"></i>
+            <span>Dev & IT Hub</span>
+            <span class="count" id="countDevTasks">0</span>
+          </div>
+          <div id="navTabPrivateNotes" class="nav-item" data-nav="private_notes" style="display:none;" onclick="selectWorkspaceView('private_notes')">
+            <i data-lucide="lock"></i>
+            <span>Góc riêng của tôi</span>
+            <span class="count" id="countPersonalNotes">0</span>
+          </div>
+          <div id="navTabAdminUsers" class="nav-item" data-nav="admin_users" style="display:none;" onclick="selectWorkspaceView('admin_users')">
+            <i data-lucide="users"></i>
+            <span>Quản trị nhân sự</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="sidebar-footer">
+      <div id="sidebarUserCard" class="user-footer-card" style="display:none;">
+        <div id="userAvatarInitial" class="user-avatar-sm">A</div>
+        <div style="min-width:0;flex:1;">
+          <div id="userDisplayName" style="font-size:12.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Admin</div>
+          <span id="userRoleBadge" class="role-badge role-admin">admin</span>
+        </div>
+        <button class="btn-notion" style="padding:4px 6px;" title="Đổi mật khẩu" onclick="promptChangePassword()">
+          <i data-lucide="key-round" style="width:12px;height:12px;"></i>
+        </button>
+        <button class="btn-notion danger" style="padding:4px 6px;" title="Đăng xuất" onclick="doLogout()">
+          <i data-lucide="log-out" style="width:12px;height:12px;"></i>
+        </button>
+      </div>
+      <div id="navAdminLogs" class="nav-item" style="display:none;" onclick="openAdminLogsDrawer()">
+        <i data-lucide="shield-check"></i>
+        <span>Nhật ký & MCP Server</span>
+      </div>
+      <div id="navChromeProfiles" class="nav-item" onclick="drawerProfiles.classList.add('open')">
+        <i data-lucide="chrome"></i>
+        <span>Google Chrome Profiles</span>
+      </div>
+      <div id="navMcpInbox" class="nav-item" onclick="drawerAiChat.classList.add('open')">
+        <i data-lucide="plug-zap"></i>
+        <span>Hộp thư MCP Agent</span>
+      </div>
+      <div id="navInstallKit" class="nav-item" onclick="openInstallKitModal()" style="color:#93c5fd;">
+        <i data-lucide="download-cloud" style="color:#60a5fa;"></i>
+        <span>Tải Extension & File MCP</span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 2. MAIN NOTION WORKSPACE -->
+  <div class="notion-main">
+    <!-- TOP TOOLBAR -->
+    <header class="main-topbar">
+      <div class="breadcrumbs">
+        <span>Khải Hoàn Content OS</span>
+        <span class="divider">/</span>
+        <strong id="breadcrumbCurrent" style="color:var(--text);font-weight:600;">Tất cả bài viết</strong>
+      </div>
+
+      <div class="topbar-right">
+        <span class="pulse-badge">
+          <span class="pulse-dot"></span>
+          MCP :8896
+        </span>
+        <button id="btnBatchApproveTop" class="btn-notion" style="display:none;color:var(--tag-yellow);" onclick="batchApproveCurrentView()">
+          <i data-lucide="check-check"></i> Duyệt cả tuần (1 chạm)
+        </button>
+        <button id="btnNewDocTop" class="btn-notion primary" onclick="createNewPostDoc()">
+          <i data-lucide="plus"></i> Thêm bài mới
+        </button>
+      </div>
+    </header>
+
+    <!-- DOCUMENT / DATABASE CANVAS -->
+    <div class="doc-container">
+      <div class="page-header-row">
+        <div class="page-icon-badge" id="pageHeaderIcon">📋</div>
+        <div>
+          <h1 class="page-h1" id="pageHeaderTitle">Kế Hoạch & Soạn Bài Đa Kênh</h1>
+          <p class="page-subtext" id="pageHeaderDesc">Không gian tập trung để biên tập nội dung Facebook, Instagram & Threads. Tự động lấy ảnh từ Eagle và nạp bài vào Chrome.</p>
+        </div>
+      </div>
+
+      <!-- SHOP SUB-TABS (Chỉ hiện khi đang xem 1 Profile cụ thể) -->
+      <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;">
+        <div class="shop-nav-tab active" data-subtab="plan" onclick="switchShopSubTab('plan')">
+          <i data-lucide="calendar"></i> Kế hoạch bài viết
+        </div>
+        <div class="shop-nav-tab" data-subtab="shop_notes" onclick="switchShopSubTab('shop_notes')">
+          <i data-lucide="notebook-pen"></i> Ghi chú & Cấu trúc
+        </div>
+        <div class="shop-nav-tab" data-subtab="brand_voice" onclick="switchShopSubTab('brand_voice')">
+          <i data-lucide="tv"></i> Kênh Social & Brand Voice
+        </div>
+      </div>
+
+      <!-- PROFILE MULTI-CHANNEL FILTER BAR (Hiện các kênh FB/Threads/TikTok/IG chung 1 Profile) -->
+      <div id="profileChannelBar" class="channel-filter-bar" style="display:none;"></div>
+
+      <!-- VIEW CONTROLS & FILTER BAR (Dành cho Kế hoạch bài viết) -->
+      <div id="planControlsMount">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:12px;">
+          <!-- DATABASE TABS (TABLE, KANBAN, CALENDAR) -->
+          <div class="db-tabs-capsule">
+            <div class="db-tab active" data-view="table" onclick="switchDbTab('table')">
+              <i data-lucide="table"></i> Bảng danh sách (Table)
+            </div>
+            <div class="db-tab" data-view="kanban" onclick="switchDbTab('kanban')">
+              <i data-lucide="kanban"></i> Tiến độ (Kanban)
+            </div>
+            <div class="db-tab" data-view="calendar" onclick="switchDbTab('calendar')">
+              <i data-lucide="calendar-days"></i> Lịch đăng bài (Calendar)
+            </div>
+          </div>
+        </div>
+
+        <!-- NOTION SEARCH & MULTI-FILTER BAR -->
+        <div class="filter-bar">
+          <div class="search-input-wrap">
+            <i data-lucide="search"></i>
+            <input type="text" id="filterSearchInput" placeholder="Tìm theo tiêu đề hoặc nội dung..." oninput="onFilterChanged()">
+          </div>
+          <div class="filter-controls">
+            <select id="filterPlatform" onchange="onFilterChanged()" class="filter-select">
+              <option value="">📱 Mọi kênh</option>
+              <option value="fb">Facebook</option>
+              <option value="ig">Instagram</option>
+              <option value="threads">Threads</option>
+              <option value="tiktok">TikTok</option>
+              <option value="web">Website</option>
+            </select>
+            <select id="filterPillar" onchange="onFilterChanged()" class="filter-select">
+              <option value="">🏛️ Tuyến bài</option>
+              <option value="knowledge">Chuyên môn</option>
+              <option value="before_after">Before & After</option>
+              <option value="trend">Bắt trend</option>
+              <option value="promo">Ưu đãi</option>
+              <option value="lifestyle">Đời thường</option>
+            </select>
+            <select id="filterStatus" onchange="onFilterChanged()" class="filter-select">
+              <option value="">🚥 Trạng thái</option>
+              <option value="idea">Ý tưởng</option>
+              <option value="draft">Bản nháp</option>
+              <option value="review">Chờ duyệt</option>
+              <option value="approved">Đã duyệt</option>
+              <option value="filled">Sẵn sàng đăng</option>
+              <option value="posted">Đã lên sóng</option>
+            </select>
+            <select id="filterGroupBy" onchange="onFilterChanged()" class="filter-select" title="Nhóm bảng theo cột">
+              <option value="">📑 Nhóm: Không</option>
+              <option value="status">Nhóm: Trạng thái</option>
+              <option value="profile_id">Nhóm: Tiệm / Page</option>
+              <option value="pillar">Nhóm: Tuyến bài</option>
+            </select>
+            <button id="btnClearFilters" class="btn-notion" style="display:none;padding:5px 9px;font-size:11.5px;" onclick="clearFilters()">
+              <i data-lucide="x"></i> Bỏ lọc
+            </button>
+            <span id="filterCountBadge" class="filter-count"></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- MAIN DATABASE OR BRAND VOICE VIEW CONTAINER -->
+      <div id="dbViewMount"></div>
+    </div>
+  </div>
+
+  <!-- 3. NOTION SIDE PEEK CANVAS (TRANG SOẠN THẢO CONTENT CHUYÊN SÂU) -->
+  <div id="sidePeekBackdrop" class="side-peek-backdrop" onclick="closeSidePeek()"></div>
+  <aside id="sidePeekDoc" class="side-peek-panel">
+    <div class="peek-header">
+      <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
+        <i data-lucide="file-text" style="width:16px;height:16px;color:#60a5fa;"></i>
+        <span>Trang bài viết</span>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn-notion" onclick="duplicateCurrentDoc()" title="Tạo bản sao bài viết này">
+          <i data-lucide="copy"></i> Nhân bản
+        </button>
+        <button class="btn-notion danger" onclick="deleteCurrentDoc()">
+          <i data-lucide="trash-2"></i> Xóa bài
+        </button>
+        <button class="btn-notion" onclick="closeSidePeek()">Đóng</button>
+      </div>
+    </div>
+
+    <div class="peek-body">
+      <!-- Title -->
+      <input id="docTitle" class="doc-title-input" placeholder="Tiêu đề bài viết (hoặc đặt Hook đầu bài)...">
+
+      <!-- Properties list like Notion -->
+      <div class="props-block">
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="store"></i> Profile / Tiệm</div>
+          <div class="prop-field"><select id="docProfile"></select></div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="tv"></i> Kênh đăng cụ thể</div>
+          <div class="prop-field"><select id="docChannel"></select></div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="share-2"></i> Nền tảng</div>
+          <div class="prop-field">
+            <select id="docPlatform">
+              <option value="fb">Facebook Page</option>
+              <option value="ig">Instagram</option>
+              <option value="threads">Threads</option>
+              <option value="tiktok">TikTok Video</option>
+              <option value="web">Website SEO</option>
+            </select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="tag"></i> Tuyến bài (Pillar)</div>
+          <div class="prop-field">
+            <select id="docPillar">
+              <option value="knowledge">Chuyên môn & Kiến thức</option>
+              <option value="before_after">Before & After / Feedback</option>
+              <option value="trend">Bắt trend & Hài hước</option>
+              <option value="promo">Ưu đãi & Khuyến mãi</option>
+              <option value="lifestyle">Đời thường & Không gian</option>
+            </select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="calendar"></i> Lịch đăng</div>
+          <div class="prop-field" style="display:flex;gap:8px;">
+            <input id="docDate" type="date">
+            <input id="docTime" type="time" style="width:95px;">
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="activity"></i> Trạng thái</div>
+          <div class="prop-field">
+            <select id="docStatus">
+              <option value="idea">💡 Ý tưởng (idea)</option>
+              <option value="draft">📝 Bản nháp (draft)</option>
+              <option value="review">⏳ Chờ duyệt (review)</option>
+              <option value="approved">✅ Đã duyệt (approved)</option>
+              <option value="filled">⚡ Sẵn sàng đăng (filled)</option>
+              <option value="posted">🎉 Đã lên sóng (posted)</option>
+            </select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="layout-grid"></i> Định dạng bài</div>
+          <div class="prop-field">
+            <select id="docFormat">
+              <option value="single_image">Ảnh đơn</option>
+              <option value="carousel">Carousel (Nhiều ảnh)</option>
+              <option value="video_reels">Video / Reels / TikTok</option>
+              <option value="text_only">Chỉ văn bản (Text / Threads)</option>
+              <option value="seo_article">Bài viết SEO Website</option>
+            </select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="user-check"></i> Người phụ trách</div>
+          <div class="prop-field">
+            <select id="docAssignee"></select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="image"></i> Media (Ảnh / Video)</div>
+          <div class="prop-field" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <label class="btn-notion primary" style="cursor:pointer;">
+              <i data-lucide="upload"></i> Tải ảnh/video lên Server
+              <input id="docMediaFileInput" type="file" multiple accept="image/*,video/*" style="display:none;" onchange="uploadPostMedia(this.files)">
+            </label>
+            <button id="btnBrowseEagle" class="btn-notion" type="button" onclick="openEaglePickerModal()">
+              <i data-lucide="folder-search"></i> Chọn từ Eagle
+            </button>
+            <input id="docImagePath" type="hidden">
+            <input id="docEagleId" type="hidden">
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="workflow"></i> Bàn giao Vận hành</div>
+          <div class="prop-field">
+            <select id="docOpsHandoff">
+              <option value="">— Chưa đẩy sang Operation —</option>
+              <option value="ads">📣 Đẩy chạy Ads (FB/GG/TikTok)</option>
+              <option value="traffic">🚀 Giao việc bơm Traffic</option>
+              <option value="seeding">💬 Giao việc Seeding bình luận</option>
+              <option value="ads_seeding">🔥 Chạy Ads + Seeding</option>
+            </select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="sparkles"></i> Nguồn tạo (Agent)</div>
+          <div class="prop-field">
+            <select id="docOwnerAgent">
+              <option value="human">Nhân sự biên tập</option>
+              <option value="anti">Antigravity (MCP)</option>
+              <option value="gpt">GPT Desktop (MCP)</option>
+            </select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="arrow-right-left"></i> Đang tới lượt</div>
+          <div class="prop-field">
+            <select id="docNextActor">
+              <option value="human">👤 Tới lượt Sếp / Nhân sự</option>
+              <option value="anti">🤖 Tới lượt Anti</option>
+              <option value="gpt">💬 Tới lượt GPT</option>
+              <option value="done">✅ Hoàn tất</option>
+            </select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="compass"></i> Góc tiếp cận / Tone riêng</div>
+          <div class="prop-field"><input id="docAngleNote" placeholder="Để trống = theo Page. Hoặc ghi: Đổi sang PAS, giọng trẻ trung..."></div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="clipboard-check"></i> Ghi chú bàn giao</div>
+          <div class="prop-field"><input id="docHandoffNote" placeholder="Bên vừa làm tóm tắt kết quả / lời nhắn..."></div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="message-square"></i> Ghi chú duyệt</div>
+          <div class="prop-field"><input id="docNotes" placeholder="Ghi chú phản hồi, yêu cầu sửa..."></div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="link"></i> Link bài đã đăng</div>
+          <div class="prop-field"><input id="docPostUrl" placeholder="https://facebook.com/..."></div>
+        </div>
+      </div>
+
+      <!-- MULTI-MEDIA GALLERY PREVIEW (CAROUSEL + VIDEO + EAGLE) -->
+      <div id="docMediaGalleryWrap" style="display:none;flex-direction:column;gap:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-muted);font-weight:600;">
+          <span id="docMediaCountLabel">Media đính kèm (0)</span>
+          <button type="button" class="btn-notion danger" onclick="clearAllMedia()" style="font-size:11px;padding:2px 8px;">Xóa hết media</button>
+        </div>
+        <div id="docMediaGallery" class="media-gallery-strip"></div>
+      </div>
+
+      <!-- WRITING CANVAS (NƠI CONTENT & AGENT VIẾT BÀI) -->
+      <div class="editor-section">
+        <div class="editor-toolbar">
+          <span>NỘI DUNG BÀI VIẾT (CAPTION / KỊCH BẢN)</span>
+          <div class="char-counter">
+            <select id="docSkillQuickSelect" class="filter-select" style="padding:2px 7px;font-size:11px;max-width:165px;" onchange="applyDocSkillTemplate(this.value)" title="Nạp khung cấu trúc mẫu từ Skill của nền tảng đang chọn">
+              <option value="">⚡ Nạp Skill mẫu...</option>
+            </select>
+            <span id="charCountBadge" class="char-badge">0 ký tự</span>
+            <span id="threadsLimitBadge" style="font-size:11.5px;color:var(--text-dim);">(Threads max 500)</span>
+            <button id="btnQueueMcpAgent" class="btn-notion" onclick="queueToMcpAgent()" style="display:none;padding:2px 8px;font-size:11px;color:#c084fc;border-color:rgba(168,85,247,0.35);" title="Đẩy bài vào hộp thư MCP để Antigravity / GPT xử lý">
+              <i data-lucide="plug-zap" style="width:12px;height:12px;"></i> Gửi MCP Agent
+            </button>
+            <button class="btn-notion" onclick="togglePreviewMode()" id="btnTogglePreview" style="padding:2px 8px;font-size:11px;">
+              Xem trước
+            </button>
+          </div>
+        </div>
+
+        <div id="docAuditStrip" class="lint-grid" style="margin-bottom:8px;"></div>
+
+        <!-- THE EDITABLE CANVAS -->
+        <textarea id="docCaption" class="notion-textarea-canvas" placeholder="Bắt đầu viết nội dung hoặc kịch bản video tại đây... Tự do xuống dòng, viết Hook 3 dòng đầu..."></textarea>
+        
+        <div id="docPreviewBox" class="preview-box"></div>
+      </div>
+
+      <!-- REVISION HISTORY (LỊCH SỬ BẢN NHÁP CŨ — KHÔI PHỤC 1 CLICK) -->
+      <div id="docRevisionsWrap" style="display:none;flex-direction:column;gap:6px;background:#12141d;border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 12px;">
+        <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;">
+          <span id="docRevisionsCount">🕒 Lịch sử phiên bản trước (0)</span>
+          <span style="font-size:10.5px;color:var(--text-dim);">Tự lưu mỗi khi đổi nội dung để giữ mạch sáng tạo</span>
+        </div>
+        <div id="docRevisionsList" style="display:flex;flex-direction:column;gap:5px;max-height:160px;overflow-y:auto;"></div>
+      </div>
+
+      <!-- COMMENTS THREAD (TRAO ĐỔI & DUYỆT BÀI) -->
+      <div class="comments-section">
+        <div style="font-size:12px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
+          <i data-lucide="messages-square" style="width:14px;height:14px;color:#60a5fa;"></i>
+          <span>TRAO ĐỔI & DUYỆT BÀI</span>
+        </div>
+        <div id="docCommentsList" style="display:flex;flex-direction:column;gap:8px;max-height:220px;overflow-y:auto;"></div>
+        <div style="display:flex;gap:8px;">
+          <input id="docCommentInput" class="brand-input" style="flex:1;padding:7px 10px;font-size:12.5px;" placeholder="Viết bình luận, yêu cầu chỉnh sửa..." onkeydown="if(event.key==='Enter') submitPostComment()">
+          <button class="btn-notion primary" onclick="submitPostComment()">
+            <i data-lucide="send"></i> Gửi
+          </button>
+        </div>
+      </div>
+
+      <!-- FOOTER ACTIONS -->
+      <div class="peek-footer-actions">
+        <button id="btnFillDocChrome" class="btn-notion primary" style="padding:8px 16px;">
+          <i data-lucide="zap"></i> Mở Chrome & Điền Bài
+        </button>
+        <button id="btnMarkDocPosted" class="btn-notion" style="color:var(--tag-green);border-color:var(--tag-green-border);" onclick="markDocPosted()">
+          <i data-lucide="check"></i> Đã đăng (Gắn #Da_Dang)
+        </button>
+        <span id="autoSaveIndicator" style="margin-left:auto;font-size:12px;color:var(--tag-green);display:flex;align-items:center;gap:5px;font-weight:500;">
+          <span class="pulse-dot"></span> Đã tự động lưu
+        </span>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 4. DRAWER: LIVE DEVICES & CHROME PROFILES -->
+  <aside id="drawerProfiles" class="drawer-overlay" style="width:500px;">
+    <div class="sidebar-header" style="justify-content:space-between;">
+      <strong style="display:flex;align-items:center;gap:8px;">
+        <i data-lucide="chrome" style="color:#60a5fa;"></i> Thiết Bị Chrome & Trạng Thái Profile
+      </strong>
+      <button class="btn-notion" onclick="drawerProfiles.classList.remove('open')">Đóng</button>
+    </div>
+    <div style="padding:18px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:14px;">
+      <div style="font-size:11.5px;font-weight:700;color:#34d399;text-transform:uppercase;letter-spacing:.05em;">
+        🖥️ Máy Nhân Viên & Chrome Profile Đang Gắn (SidePanel v2)
+      </div>
+      <div id="liveDevicesContainer" style="display:flex;flex-direction:column;gap:8px;"></div>
+      <div style="border-top:1px solid var(--border);padding-top:12px;display:flex;align-items:center;justify-content:space-between;">
+        <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);text-transform:uppercase;">Danh sách Tiệm / Brand</span>
+        <button class="btn-notion primary" onclick="promptAddShop()">
+          <i data-lucide="plus"></i> Thêm Tiệm Mới
+        </button>
+      </div>
+      <div id="profilesListContainer" style="display:flex;flex-direction:column;gap:10px;"></div>
+    </div>
+  </aside>
+
+  <!-- 5. DRAWER: AI CHAT (ANTI ↔ GPT) -->
+  <aside id="drawerAiChat" class="drawer-overlay">
+    <div class="sidebar-header" style="justify-content:space-between;">
+      <strong style="display:flex;align-items:center;gap:8px;">
+        <i data-lucide="bot" style="color:#c084fc;"></i> Hộp Thoại Anti ↔ GPT
+      </strong>
+      <button class="btn-notion" onclick="drawerAiChat.classList.remove('open')">Đóng</button>
+    </div>
+    <div style="padding:18px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:12px;">
+      <div id="aiChatFeed" style="display:flex;flex-direction:column;gap:10px;max-height:65vh;overflow-y:auto;"></div>
+      <div style="display:flex;flex-direction:column;gap:8px;border-top:1px solid var(--border);padding-top:12px;">
+        <textarea id="aiMsgInput" class="notion-textarea-canvas" style="min-height:80px;background:#171922;border:1px solid var(--border);padding:10px;border-radius:var(--radius-md);" placeholder="Nhắn lệnh cho Agent..."></textarea>
+        <button class="btn-notion primary" onclick="sendAiMessage()">
+          <i data-lucide="send"></i> Gửi lệnh
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 6. MODAL: EAGLE VISUAL IMAGE GALLERY PICKER -->
+  <div id="eagleModalBackdrop" class="eagle-modal-backdrop" onclick="closeEaglePickerModal()">
+    <div class="eagle-modal" onclick="event.stopPropagation()">
+      <div class="eagle-modal-header">
+        <div style="display:flex;align-items:center;gap:10px;">
+          <i data-lucide="image" style="color:#60a5fa;width:18px;height:18px;"></i>
+          <strong style="font-size:14px;">Kho Ảnh Eagle (Chưa Đăng)</strong>
+          <span id="eagleModalTagBadge" class="pill" style="font-size:11px;">#all</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button class="btn-notion" onclick="loadEagleModalImages()">
+            <i data-lucide="refresh-cw"></i> Quét lại
+          </button>
+          <button class="btn-notion" onclick="closeEaglePickerModal()">Đóng</button>
+        </div>
+      </div>
+      <div class="eagle-modal-body">
+        <div id="eagleGridMount" class="eagle-grid">
+          <div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-muted);">Đang tải ảnh từ Eagle DAM...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 7. MODAL: DUPLICATE POST MODAL -->
+  <div id="duplicateModalBackdrop" class="eagle-modal-backdrop" onclick="closeDuplicateModal()">
+    <div class="eagle-modal" style="width:440px;" onclick="event.stopPropagation()">
+      <div class="eagle-modal-header">
+        <strong style="display:flex;align-items:center;gap:8px;font-size:14px;">
+          <i data-lucide="copy" style="color:#c084fc;width:16px;height:16px;"></i> Nhân Bản Bài Viết
+        </strong>
+        <button class="btn-notion" onclick="closeDuplicateModal()">✕</button>
+      </div>
+      <div style="padding:20px;display:flex;flex-direction:column;gap:14px;">
+        <div style="font-size:12.5px;color:var(--text-muted);" id="duplicatePostTitle"></div>
+        <div>
+          <label style="font-size:11.5px;font-weight:600;color:var(--text-dim);display:block;margin-bottom:6px;">Sao chép sang nền tảng:</label>
+          <select id="duplicatePlatformSelect" class="filter-select" style="width:100%;">
+            <option value="">Giữ nguyên nền tảng</option>
+            <option value="fb">Facebook Page</option>
+            <option value="ig">Instagram</option>
+            <option value="threads">Threads</option>
+            <option value="tiktok">TikTok Video</option>
+            <option value="web">Website SEO</option>
+          </select>
+        </div>
+        <div>
+          <label style="font-size:11.5px;font-weight:600;color:var(--text-dim);display:block;margin-bottom:6px;">Lịch ngày đăng mới:</label>
+          <input type="date" id="duplicateDateInput" class="brand-input" style="width:100%;">
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+          <button class="btn-notion" onclick="closeDuplicateModal()">Hủy</button>
+          <button class="btn-notion primary" onclick="confirmDuplicatePost()">
+            <i data-lucide="check"></i> Tạo Bản Sao
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: DOWNLOAD EXTENSION PACK & MCP CONFIG (ANTI / GPT) -->
+  <div id="installKitModalBackdrop" class="eagle-modal-backdrop" onclick="closeInstallKitModal()">
+    <div class="eagle-modal" style="width:680px;max-width:94vw;" onclick="event.stopPropagation()">
+      <div class="eagle-modal-header">
+        <strong style="display:flex;align-items:center;gap:8px;font-size:14.5px;">
+          <i data-lucide="download-cloud" style="color:#60a5fa;width:17px;height:17px;"></i> Bộ Cài Kết Nối Nhanh (Extension + MCP Anti/GPT)
+        </strong>
+        <button class="btn-notion" onclick="closeInstallKitModal()">✕</button>
+      </div>
+      <div style="padding:20px;display:flex;flex-direction:column;gap:16px;max-height:80vh;overflow-y:auto;">
+        <!-- CARD 1: CHROME EXTENSION PACK -->
+        <div style="background:#171922;border:1px solid var(--border);border-radius:var(--radius-lg);padding:16px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:9px;">
+              <i data-lucide="chrome" style="color:#60a5fa;width:18px;height:18px;"></i>
+              <div>
+                <div style="font-weight:700;font-size:13.5px;color:var(--text);">1. Pack Chrome Extension (SidePanel Master)</div>
+                <div style="font-size:11.5px;color:var(--text-muted);">Đã gán sẵn địa chỉ server <code id="kitHubUrlBadge" style="color:#93c5fd;">...</code> bên trong — giải nén là chạy luôn.</div>
+              </div>
+            </div>
+            <button class="btn-notion primary" onclick="downloadExtensionPack()">
+              <i data-lucide="package"></i> Tải Pack Extension (.zip)
+            </button>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-dim);background:#111319;border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:9px 12px;line-height:1.6;">
+            <strong>Cách cài (1 lần trên Profile Chrome chính):</strong><br>
+            1. Giải nén file <code>ContentHub_Chrome_Extension.zip</code>.<br>
+            2. Mở <code>chrome://extensions/</code> → Bật <strong>Developer mode</strong> → Bấm <strong>Load unpacked</strong> → Chọn thư mục vừa giải nén.<br>
+            3. Ghim icon <strong>Content Hub Master</strong> lên thanh Chrome là kết nối trực tiếp vào Tool!
+          </div>
+        </div>
+
+        <!-- CARD 2: MCP CONFIG FILE FOR ANTI & GPT -->
+        <div style="background:#171922;border:1px solid var(--border);border-radius:var(--radius-lg);padding:16px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:9px;">
+              <i data-lucide="plug-zap" style="color:#c084fc;width:18px;height:18px;"></i>
+              <div>
+                <div style="font-weight:700;font-size:13.5px;color:var(--text);">2. File Kết Nối MCP cho Antigravity &amp; GPT Desktop</div>
+                <div style="font-size:11.5px;color:var(--text-muted);">Chứa sẵn cổng MCP Streamable HTTP &amp; Bearer Token xác thực tự động.</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn-notion" onclick="copyKitMcpUrl()">
+                <i data-lucide="link"></i> Copy URL
+              </button>
+              <button class="btn-notion" onclick="copyKitMcpJson()">
+                <i data-lucide="copy"></i> Copy JSON
+              </button>
+              <button class="btn-notion primary" onclick="downloadMcpConfigFile()">
+                <i data-lucide="file-json"></i> Tải File MCP (.json)
+              </button>
+            </div>
+          </div>
+          <pre id="kitMcpJsonPreview" style="margin:0;background:#0e1015;border:1px solid var(--border);border-radius:var(--radius-md);padding:12px;font-size:11.5px;color:#d8b4fe;overflow-x:auto;font-family:ui-monospace,Consolas,monospace;line-height:1.5;">Đang tải cấu hình MCP...</pre>
+          <div style="font-size:11.5px;color:var(--text-dim);line-height:1.55;">
+            • <strong>Antigravity Desktop / Cursor / Claude Desktop</strong>: Mở file cấu hình MCP (<code>mcp_config.json</code>) và dán/import file <code>content-hub-mcp.json</code> này.<br>
+            • <strong>ChatGPT Desktop / GPT Connectors</strong>: Dán URL MCP + Header <code>Authorization</code> ở trên là GPT tự nhận toàn bộ 13 công cụ Content Hub.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 8. MODAL: ADMIN USERS & RBAC MANAGEMENT -->
+  <div id="usersModalBackdrop" class="eagle-modal-backdrop" onclick="closeUsersModal()">
+    <div class="eagle-modal" style="width:760px;" onclick="event.stopPropagation()">
+      <div class="eagle-modal-header">
+        <strong style="display:flex;align-items:center;gap:8px;font-size:14px;">
+          <i data-lucide="users" style="color:#60a5fa;width:18px;height:18px;"></i> Quản Lý Nhân Sự & Phân Quyền
+        </strong>
+        <button class="btn-notion" onclick="closeUsersModal()">Đóng</button>
+      </div>
+      <div class="eagle-modal-body" style="display:flex;flex-direction:column;gap:18px;">
+        <div style="background:#171922;border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;display:flex;flex-direction:column;gap:10px;">
+          <div style="font-size:12.5px;font-weight:700;color:var(--text);">+ Tạo tài khoản nhân viên mới</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:8px;">
+            <input id="newUserUsername" class="brand-input" placeholder="Username (vd: tay_content)">
+            <input id="newUserDisplayName" class="brand-input" placeholder="Tên hiển thị (vd: Tây)">
+            <input id="newUserPassword" type="password" class="brand-input" placeholder="Mật khẩu (>= 4 ký tự)">
+            <select id="newUserRole" class="filter-select" style="width:100%;">
+              <option value="content">Content (Biên tập)</option>
+              <option value="editor">Editor (Quay & Dựng)</option>
+              <option value="manager">Manager (Duyệt bài)</option>
+              <option value="ads">Ads (Quảng cáo)</option>
+              <option value="admin">Admin (Toàn quyền)</option>
+            </select>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div id="newUserShopsCheckboxes" style="display:flex;gap:10px;flex-wrap:wrap;font-size:12px;color:var(--text-muted);"></div>
+            <button class="btn-notion primary" onclick="createStaffUser()">
+              <i data-lucide="user-plus"></i> Tạo tài khoản
+            </button>
+          </div>
+          <div style="font-size:11px;color:var(--text-dim);">* Để trống danh sách Tiệm = được truy cập tất cả các Tiệm.</div>
+        </div>
+        <div id="usersListTableMount" style="display:flex;flex-direction:column;gap:8px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 9. DRAWER: ACTIVITY LOGS & MCP SERVER SETTINGS -->
+  <aside id="drawerAdminLogs" class="drawer-overlay" style="width:520px;">
+    <div class="sidebar-header" style="justify-content:space-between;">
+      <strong style="display:flex;align-items:center;gap:8px;">
+        <i data-lucide="shield-check" style="color:#34d399;"></i> Nhật Ký & Cấu Hình MCP Server
+      </strong>
+      <button class="btn-notion" onclick="drawerAdminLogs.classList.remove('open')">Đóng</button>
+    </div>
+    <div style="padding:18px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:16px;">
+      <div id="adminMcpSettingsBox" style="display:none;background:#171922;border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;flex-direction:column;gap:10px;">
+        <div style="font-size:12.5px;font-weight:700;color:#60a5fa;display:flex;align-items:center;gap:6px;">
+          <i data-lucide="plug-zap" style="width:14px;height:14px;"></i> Cổng MCP Endpoint (Cho Antigravity / GPT)
+        </div>
+        <div style="font-size:11.5px;color:var(--text-muted);">URL: <code id="adminMcpUrl" style="color:var(--text);"></code></div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input id="adminMcpTokenInput" class="brand-input" readonly style="flex:1;font-family:ui-monospace,monospace;font-size:11.5px;">
+          <button class="btn-notion" onclick="copyMcpToken()" title="Copy Token"><i data-lucide="copy"></i></button>
+          <button class="btn-notion danger" onclick="rotateMcpToken()" title="Tạo Token mới"><i data-lucide="refresh-cw"></i></button>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--border-subtle);padding-top:10px;">
+          <span id="adminBackupInfo" style="font-size:11.5px;color:var(--text-muted);">Backup tự động hàng ngày</span>
+          <button class="btn-notion" onclick="triggerManualBackup()">
+            <i data-lucide="database-backup"></i> Backup DB ngay
+          </button>
+        </div>
+      </div>
+
+      <!-- INTEGRATION ACCESS TOKENS (POS, ZALO, N8N, WEBSITE) -->
+      <div id="adminApiTokensBox" style="display:none;background:#171922;border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;flex-direction:column;gap:10px;">
+        <div style="font-size:12.5px;font-weight:700;color:#34d399;display:flex;align-items:center;gap:6px;">
+          <i data-lucide="key-round" style="width:14px;height:14px;"></i> Access Token cho Tool Ngoài (POS, Zalo, n8n, Web)
+        </div>
+        <div style="font-size:11.5px;color:var(--text-muted);">
+          Cấp khóa API riêng cho từng hệ thống ngoài để lấy hoặc nạp dữ liệu vào <code>/api/*</code> qua header <code>Authorization: Bearer ch_pat_...</code> hoặc <code>X-API-Key</code>.
+        </div>
+        <div style="display:flex;gap:6px;">
+          <input id="newApiTokenName" class="brand-input" style="flex:1;font-size:12px;" placeholder="Tên hệ thống (vd: POS Spa, Zalo Gateway, n8n)">
+          <button class="btn-notion primary" style="white-space:nowrap;" onclick="createIntegrationToken()">
+            <i data-lucide="plus"></i> Tạo Token
+          </button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="api-scope-cb" value="content:read" checked> Đọc Content</label>
+          <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="api-scope-cb" value="content:write" checked> Nạp/Sửa Content</label>
+          <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="api-scope-cb" value="dev:read"> Đọc Dev</label>
+          <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="api-scope-cb" value="dev:write"> Tạo Task Dev</label>
+          <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="api-scope-cb" value="admin"> Toàn quyền</label>
+        </div>
+        <div id="newlyCreatedTokenBox" style="display:none;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.35);border-radius:var(--radius-md);padding:10px;flex-direction:column;gap:8px;">
+          <div style="font-size:11.5px;font-weight:700;color:#34d399;">✅ Token mới tạo (chỉ hiển thị 1 lần duy nhất — hãy copy ngay):</div>
+          <div style="display:flex;gap:6px;">
+            <input id="newlyCreatedTokenVal" class="brand-input" readonly style="flex:1;font-family:ui-monospace,monospace;font-size:11.5px;color:#34d399;">
+            <button class="btn-notion primary" onclick="copyNewApiToken()" title="Copy Token"><i data-lucide="copy"></i> Copy</button>
+            <button class="btn-notion" onclick="copyApiCurlSample()" title="Copy lệnh curl mẫu cho POS">cURL mẫu</button>
+          </div>
+        </div>
+        <div id="adminApiTokensList" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong style="font-size:12.5px;color:var(--text-muted);">NHẬT KÝ THAO TÁC GẦN ĐÂY</strong>
+        <button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="loadAdminLogs()">Làm mới</button>
+      </div>
+      <div id="adminLogsFeed" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </aside>
+
+  <!-- 10. MODAL: DEV TASK CREATE / EDIT -->
+  <div id="devTaskModalBackdrop" class="eagle-modal-backdrop" onclick="closeDevTaskModal()">
+    <div class="eagle-modal" style="width:620px;" onclick="event.stopPropagation()">
+      <div class="eagle-modal-header">
+        <strong style="display:flex;align-items:center;gap:8px;font-size:14px;">
+          <i data-lucide="code-2" style="color:#22d3ee;width:18px;height:18px;"></i>
+          <span id="devModalTitleLabel">Task Kỹ Thuật (Dev & IT)</span>
+        </strong>
+        <div style="display:flex;gap:6px;">
+          <button id="btnDeleteDevTask" class="btn-notion danger" style="display:none;" onclick="deleteCurrentDevTask()">Xóa</button>
+          <button class="btn-notion" onclick="closeDevTaskModal()">Đóng</button>
+        </div>
+      </div>
+      <div class="eagle-modal-body" style="display:flex;flex-direction:column;gap:12px;">
+        <input id="devTaskId" type="hidden">
+        <input id="devTaskTitle" class="brand-input" style="font-size:15px;font-weight:700;" placeholder="Tên task / bug / tính năng cần làm...">
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+          <div>
+            <label style="font-size:11px;color:var(--text-dim);">Module</label>
+            <select id="devTaskModule" class="filter-select" style="width:100%;margin-top:3px;">
+              <option value="Content Hub">Content Hub</option>
+              <option value="POS">POS</option>
+              <option value="Web">Website</option>
+              <option value="Shopee Tool">Shopee Tool</option>
+              <option value="Automation">Automation / MCP</option>
+              <option value="Khác">Khác</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--text-dim);">Loại việc</label>
+            <select id="devTaskType" class="filter-select" style="width:100%;margin-top:3px;">
+              <option value="feature">Feature (Tính năng)</option>
+              <option value="bug">Bug (Sửa lỗi)</option>
+              <option value="automation">Automation</option>
+              <option value="infra">Infra / Server</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--text-dim);">Ưu tiên</label>
+            <select id="devTaskPriority" class="filter-select" style="width:100%;margin-top:3px;">
+              <option value="high">🔴 Cao</option>
+              <option value="medium">🟡 Trung bình</option>
+              <option value="low">⚪ Thấp</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+          <div>
+            <label style="font-size:11px;color:var(--text-dim);">Trạng thái</label>
+            <select id="devTaskStatus" class="filter-select" style="width:100%;margin-top:3px;">
+              <option value="backlog">📋 Backlog</option>
+              <option value="in_progress">🔨 Đang làm</option>
+              <option value="testing">🧪 Testing</option>
+              <option value="done">✅ Done</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--text-dim);">Người phụ trách</label>
+            <select id="devTaskAssignee" class="filter-select" style="width:100%;margin-top:3px;"></select>
+          </div>
+          <div>
+            <label style="font-size:11px;color:var(--text-dim);">Deadline</label>
+            <input id="devTaskDue" type="date" class="brand-input" style="width:100%;margin-top:3px;padding:5px 8px;">
+          </div>
+        </div>
+        <div>
+          <label style="font-size:11px;color:var(--text-dim);">Link Git / Branch / Tài liệu</label>
+          <input id="devTaskGit" class="brand-input" style="width:100%;margin-top:3px;" placeholder="https://github.com/...">
+        </div>
+        <div>
+          <label style="font-size:11px;color:var(--text-dim);">Mô tả yêu cầu & tiêu chí hoàn thành</label>
+          <textarea id="devTaskDesc" class="notion-textarea-canvas" style="min-height:110px;margin-top:3px;" placeholder="Mô tả chi tiết kỹ thuật..."></textarea>
+        </div>
+        <div>
+          <label style="font-size:11px;color:var(--text-dim);">Ghi chú Test / QA</label>
+          <input id="devTaskTestNotes" class="brand-input" style="width:100%;margin-top:3px;" placeholder="Kết quả test hoặc lỗi còn tồn đọng...">
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button class="btn-notion" onclick="closeDevTaskModal()">Hủy</button>
+          <button class="btn-notion primary" onclick="saveDevTaskModal()"><i data-lucide="save"></i> Lưu Task</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 11. MODAL: EDIT USER PERMISSIONS (TABS + SHOPS) -->
+  <div id="editPermModalBackdrop" class="eagle-modal-backdrop" onclick="closeEditPermModal()">
+    <div class="eagle-modal" style="width:520px;" onclick="event.stopPropagation()">
+      <div class="eagle-modal-header">
+        <strong style="display:flex;align-items:center;gap:8px;font-size:14px;">
+          <i data-lucide="sliders-horizontal" style="color:#60a5fa;width:16px;height:16px;"></i>
+          <span id="editPermTitle">Chỉnh sửa phân quyền</span>
+        </strong>
+        <button class="btn-notion" onclick="closeEditPermModal()">Đóng</button>
+      </div>
+      <div class="eagle-modal-body" style="display:flex;flex-direction:column;gap:14px;">
+        <input id="editPermUserId" type="hidden">
+        <div>
+          <label style="font-size:12px;font-weight:600;color:var(--text-muted);display:block;margin-bottom:6px;">Vai trò (Role)</label>
+          <select id="editPermRole" class="filter-select" style="width:100%;">
+            <option value="content">Content (Biên tập)</option>
+            <option value="editor">Editor (Quay & Dựng)</option>
+            <option value="dev">Dev (Kỹ thuật & IT)</option>
+            <option value="manager">Manager (Quản lý & Duyệt)</option>
+            <option value="ads">Ads (Quảng cáo)</option>
+            <option value="admin">Admin (Toàn quyền)</option>
+          </select>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600;color:var(--text-muted);display:block;margin-bottom:6px;">Các Tab được phép truy cập (Tick bật / tắt)</label>
+          <div id="editPermTabsBox" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600;color:var(--text-muted);display:block;margin-bottom:6px;">Các Tiệm / Page được phép xem (bỏ trống = tất cả)</label>
+          <div id="editPermShopsBox" style="display:flex;gap:8px;flex-wrap:wrap;"></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;padding-top:8px;border-top:1px solid var(--border);">
+          <button class="btn-notion" onclick="closeEditPermModal()">Hủy</button>
+          <button class="btn-notion primary" onclick="saveEditPermissions()"><i data-lucide="check"></i> Lưu phân quyền</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 12. MODAL: CALENDAR DAY POSTS LIST -->
+  <div id="dayPostsModalBackdrop" class="eagle-modal-backdrop" onclick="closeDayPostsModal()">
+    <div class="eagle-modal" style="width:520px;" onclick="event.stopPropagation()">
+      <div class="eagle-modal-header">
+        <strong style="display:flex;align-items:center;gap:8px;font-size:14px;">
+          <i data-lucide="calendar-days" style="color:#60a5fa;width:16px;height:16px;"></i>
+          <span id="dayPostsModalTitle">Bài viết trong ngày</span>
+        </strong>
+        <div style="display:flex;gap:6px;">
+          <button id="dayPostsModalAddBtn" class="btn-notion primary" style="font-size:11.5px;padding:4px 10px;">+ Thêm bài</button>
+          <button class="btn-notion" onclick="closeDayPostsModal()">Đóng</button>
+        </div>
+      </div>
+      <div id="dayPostsModalBody" class="eagle-modal-body" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </div>
+
+  <!-- 13. MODAL: ADD SHOP / CHANGE PASSWORD / MARK POSTED (REPLACES BROWSER PROMPT) -->
+  <div id="quickModalBackdrop" class="eagle-modal-backdrop" onclick="closeQuickModal()">
+    <div class="eagle-modal" style="width:440px;" onclick="event.stopPropagation()">
+      <div class="eagle-modal-header">
+        <strong id="quickModalTitle" style="font-size:14px;">Thao tác</strong>
+        <button class="btn-notion" onclick="closeQuickModal()">✕</button>
+      </div>
+      <div id="quickModalBody" class="eagle-modal-body" style="display:flex;flex-direction:column;gap:12px;"></div>
+    </div>
+  </div>
+
+  <div id="toast"></div>
+
+  <script src="/static/js/core_content.js"></script>
+  <script src="/static/js/studio.js"></script>
+  <script src="/static/js/review.js"></script>
+  <script src="/static/js/operation.js"></script>
+  <script src="/static/js/dev.js"></script>
+  <script src="/static/js/admin.js"></script>
+  <script src="/static/js/notes.js"></script>
+</body>
+</html>

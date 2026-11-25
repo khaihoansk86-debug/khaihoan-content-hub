@@ -1,0 +1,2150 @@
+#!/usr/bin/env python3
+"""
+Content Hub macOS — Unified MCP Gateway (Anti + GPT), Realtime SSE, and Notion-like Local Web Dashboard.
+- MCP Streamable HTTP: http://127.0.0.1:8896/mcp
+- Notion-like Board UI: http://127.0.0.1:8896/
+- Realtime Event Stream (SSE): http://127.0.0.1:8896/api/events
+- REST API for UI / SidePanel / GPT Actions: http://127.0.0.1:8896/api/*
+"""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+import os
+import zipfile
+from pathlib import Path
+from typing import Any, AsyncGenerator
+import uvicorn
+from mcp import types
+from mcp.server import Server
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+
+
+def _load_dotenv(env_path: Path) -> None:
+    """Load simple KEY=VALUE pairs from .env without overriding already-set env vars."""
+    if not env_path.is_file():
+        return
+    for raw in env_path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        if k and k not in os.environ:
+            os.environ[k] = v
+
+
+_load_dotenv(Path(__file__).resolve().parent / ".env")
+
+import auth
+import hub
+import media
+
+HOST = os.environ.get("CONTENT_HUB_HOST", "0.0.0.0")
+PORT = int(os.environ.get("CONTENT_HUB_PORT", "8896"))
+DASHBOARD_HTML = Path(__file__).resolve().parent / "dashboard.html"
+AUTH_REQUIRED = os.environ.get("CONTENT_HUB_AUTH_REQUIRED", "1") != "0"
+MCP_REQUIRE_LOCAL_TOKEN = os.environ.get("CONTENT_HUB_MCP_REQUIRE_LOCAL_TOKEN", "0") == "1"
+
+# Global SSE subscriber set for zero-reload realtime updates to Dashboard & SidePanel
+_SSE_CLIENTS: set[asyncio.Queue[str]] = set()
+
+
+async def broadcast_event(event_type: str, data: dict[str, Any] | None = None) -> None:
+    payload = json.dumps({"type": event_type, "data": data or {}, "ts": hub._now()}, ensure_ascii=False)
+    msg = f"event: {event_type}\ndata: {payload}\n\n"
+    dead = set()
+    for q in _SSE_CLIENTS:
+        try:
+            q.put_nowait(msg)
+        except Exception:
+            dead.add(q)
+    _SSE_CLIENTS.difference_update(dead)
+
+
+# ---------------------------------------------------------------------------
+# MCP Server Tools (Anti & GPT desktop interoperability)
+# ---------------------------------------------------------------------------
+
+TOOLS: list[types.Tool] = [
+    types.Tool(
+        name="hub_discover_chrome_profiles",
+        description="Quét toàn bộ Profile thật trong Google Chrome chính của máy Mac (đọc Local State để bắt tên Profile & email).",
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+    ),
+    types.Tool(
+        name="hub_list_profiles",
+        description="Liệt kê các Profile MXH đã gắn (mapping Chrome Profile <-> Account FB/IG/Threads <-> Eagle tag).",
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+    ),
+    types.Tool(
+        name="hub_upsert_profile",
+        description="Tạo hoặc cập nhật Profile MXH gắn với Chrome Profile thật của máy Mac.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string"},
+                "name": {"type": "string"},
+                "chrome_profile_dir": {"type": "string", "description": "VD: Default, Profile 1, Profile 2"},
+                "chrome_profile_name": {"type": "string"},
+                "eagle_tag": {"type": "string"},
+                "brand_voice": {"type": "string"},
+                "accounts": {"type": "object", "description": "VD: {\"fb\":\"Tên Page\",\"ig\":\"@handle\",\"threads\":\"@handle\"}"},
+                "urls": {"type": "object"},
+            },
+            "required": ["profile_id", "name", "chrome_profile_dir"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_open_chrome_profile",
+        description="Mở đúng Profile trong Google Chrome chính của máy Mac (kèm cổng CDP) để đăng nhập cứng hoặc chuyển tiệm nhanh.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "chrome_profile_dir": {"type": "string"},
+                "url": {"type": "string"},
+            },
+            "required": ["chrome_profile_dir"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_morning_brief",
+        description="Báo cáo kế hoạch sáng nay: số bài đã duyệt, đang chờ, đã đăng, các page còn thiếu bài và tin nhắn giữa Anti & GPT.",
+        input_schema={
+            "type": "object",
+            "properties": {"date": {"type": "string", "description": "YYYY-MM-DD, để trống = hôm nay"}},
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_eagle_fetch_images",
+        description="Quét ảnh chưa đăng (loại trừ tag Da_Dang) từ Eagle trên máy Mac theo tag.",
+        input_schema={
+            "type": "object",
+            "properties": {"tag": {"type": "string"}, "limit": {"type": "integer"}},
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_posts",
+        description="Đọc bảng kế hoạch (cấu trúc Calendar/Notion) lọc theo ngày, profile_id hoặc status.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "date": {"type": "string"},
+                "profile_id": {"type": "string"},
+                "status": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_upsert_post",
+        description="Tạo hoặc cập nhật 1 dòng trong bảng kế hoạch (status: idea|draft|review|approved|filled|posted).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string"},
+                "profile_id": {"type": "string"},
+                "platform": {"type": "string", "enum": ["fb", "ig", "threads", "tiktok", "web"]},
+                "title": {"type": "string"},
+                "caption": {"type": "string"},
+                "pillar": {"type": "string", "description": "Tuyến bài: knowledge | before_after | trend | promo | lifestyle"},
+                "eagle_id": {"type": "string"},
+                "image_path": {"type": "string"},
+                "scheduled_date": {"type": "string"},
+                "scheduled_time": {"type": "string"},
+                "status": {"type": "string", "enum": list(hub.VALID_STATUSES)},
+                "owner_agent": {"type": "string", "description": "anti | gpt | human"},
+                "next_actor": {"type": "string", "enum": list(hub.VALID_NEXT_ACTORS), "description": "Lượt xử lý tiếp theo: human | anti | gpt | done"},
+                "handoff_note": {"type": "string", "description": "Tóm tắt ngắn việc vừa làm để bên tiếp theo đọc và làm tiếp"},
+                "angle_note": {"type": "string", "description": "Góc tiếp cận / Công thức / Tone riêng của bài này (override mặc định Page khi cần đổi hướng)"},
+                "notes": {"type": "string"},
+            },
+            "required": ["profile_id", "platform"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_duplicate_post",
+        description="Nhân bản 1 bài viết sang nền tảng khác hoặc ngày khác.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string"},
+                "target_platform": {"type": "string", "enum": ["fb", "ig", "threads", "tiktok", "web"]},
+                "target_date": {"type": "string", "description": "YYYY-MM-DD"},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_batch_approve_plan",
+        description="Phê duyệt nhanh bài viết đang ở trạng thái review (chờ duyệt) cho 1 ngày hoặc 1 tiệm trong 1 click.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "date": {"type": "string", "description": "YYYY-MM-DD (để trống = tất cả)"},
+                "profile_id": {"type": "string", "description": "Tiệm cần duyệt (để trống = tất cả)"},
+                "only_review": {"type": "boolean", "description": "Chỉ duyệt bài review (true) hay cả draft (false)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_fill_post",
+        description="Mở đúng Profile Chrome chính của máy Mac, nạp ảnh Eagle & gõ caption như người thật.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string"},
+                "auto_publish": {"type": "boolean"},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_mark_posted",
+        description="Đánh dấu bài đã đăng trên bảng kế hoạch và tự động gắn tag Da_Dang trong Eagle.",
+        input_schema={
+            "type": "object",
+            "properties": {"post_id": {"type": "string"}, "post_url": {"type": "string"}},
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="agent_post_message",
+        description="Cổng giao tiếp Anti <-> GPT: gửi tin nhắn bàn giao, yêu cầu viết/duyệt caption hoặc kiểm tra ảnh.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "sender": {"type": "string", "description": "anti | gpt | human"},
+                "recipient": {"type": "string", "description": "anti | gpt | all"},
+                "topic": {"type": "string"},
+                "post_id": {"type": "string"},
+                "content": {"type": "string"},
+            },
+            "required": ["sender", "recipient", "content"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="agent_read_messages",
+        description="Cổng giao tiếp Anti <-> GPT: đọc tin nhắn từ agent còn lại gửi tới mình.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "recipient": {"type": "string", "description": "anti | gpt | all"},
+                "unread_only": {"type": "boolean"},
+                "mark_read": {"type": "boolean"},
+                "limit": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_dev_tasks",
+        description="Liệt kê các task kỹ thuật trong Dev & IT Hub (lọc theo status, module, task_type).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": ["backlog", "in_progress", "testing", "done"]},
+                "module": {"type": "string"},
+                "task_type": {"type": "string", "enum": ["feature", "bug", "automation", "infra"]},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_upsert_dev_task",
+        description="Tạo hoặc cập nhật 1 task trong Dev & IT Hub (Bug, Feature, Automation, Infra).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "title": {"type": "string"},
+                "module": {"type": "string"},
+                "task_type": {"type": "string", "enum": ["feature", "bug", "automation", "infra"]},
+                "priority": {"type": "string", "enum": ["high", "medium", "low"]},
+                "status": {"type": "string", "enum": ["backlog", "in_progress", "testing", "done"]},
+                "due_date": {"type": "string"},
+                "git_link": {"type": "string"},
+                "description": {"type": "string"},
+                "test_notes": {"type": "string"},
+            },
+            "required": ["title"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_shop_notes",
+        description="Đọc các trang Ghi chú & Cấu trúc nội bộ của 1 Tiệm (không truy cập ghi chú riêng tư cá nhân).",
+        input_schema={
+            "type": "object",
+            "properties": {"profile_id": {"type": "string"}},
+            "required": ["profile_id"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_upsert_shop_note",
+        description="Tạo hoặc cập nhật 1 trang Ghi chú / Cấu trúc / SOP cho 1 Tiệm.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "note_id": {"type": "string"},
+                "profile_id": {"type": "string"},
+                "title": {"type": "string"},
+                "category": {"type": "string", "enum": ["note", "structure", "checklist", "sop"]},
+                "content": {"type": "string"},
+                "is_pinned": {"type": "boolean"},
+            },
+            "required": ["profile_id", "title"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_devices",
+        description="Xem trạng thái các máy/Chrome Profile nhân viên đang gắn Tiệm (Online/Offline, tài khoản MXH, cảnh báo out nick).",
+        input_schema={
+            "type": "object",
+            "properties": {"profile_id": {"type": "string"}},
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_skills",
+        description="Đọc bộ Skill / Khuôn mẫu tối ưu viết bài cho từng nền tảng (fb, threads, ig, tiktok).",
+        input_schema={
+            "type": "object",
+            "properties": {"platform": {"type": "string", "enum": ["fb", "ig", "threads", "tiktok", "web"]}},
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_upsert_skill",
+        description="Tạo hoặc cập nhật 1 Skill viết bài riêng cho nền tảng (FB/Threads/IG/TikTok).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "skill_id": {"type": "string"},
+                "platform": {"type": "string", "enum": ["fb", "ig", "threads", "tiktok", "web"]},
+                "name": {"type": "string"},
+                "description": {"type": "string"},
+                "template": {"type": "string"},
+                "prompt_guide": {"type": "string"},
+                "rules": {"type": "object"},
+            },
+            "required": ["platform", "name"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_batch_create_posts",
+        description="Lên bài hàng loạt cho nhiều Page/Profile cùng lúc trong 1 lần gọi (mỗi phần tử gồm profile_id, platform, title, caption, scheduled_date, scheduled_time, status, owner_agent, next_actor, handoff_note).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                }
+            },
+            "required": ["items"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_get_workbench",
+        description="Lấy toàn bộ bức tranh Bàn Làm Việc Chung trong 1 lệnh cho Anti hoặc GPT: việc tới lượt mình (next_actor), kết quả gần đây của 3 bên, danh mục Kho Tri Thức (E-E-A-T/Prompt/Voice/SOP), Skill nền tảng và thông tin các Page.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "actor": {"type": "string", "enum": ["anti", "gpt", "human", ""], "description": "Lọc việc đang tới lượt ai ('anti' hoặc 'gpt')"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_knowledge_categories",
+        description="Liệt kê toàn bộ cây Category đa cấp (cha/con/cháu kiểu Notion) trong Kho Tri Thức.",
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+    ),
+    types.Tool(
+        name="hub_upsert_knowledge_category",
+        description="Tạo hoặc cập nhật 1 Category (hoặc Sub-category nhiều cấp với parent_id) trong Kho Tri Thức.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "category_id": {"type": "string"},
+                "name": {"type": "string"},
+                "icon": {"type": "string"},
+                "parent_id": {"type": "string", "description": "ID của danh mục cha (để trống = nhóm gốc)"},
+                "description": {"type": "string"},
+                "sort_order": {"type": "integer"},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_knowledge",
+        description="Đọc Kho Tri Thức, Prompt Kế Hoạch, Chuẩn E-E-A-T, Skill Giọng Văn & SOP dùng chung giữa Người, Anti và GPT.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "category": {"type": "string", "description": "ID của category (bất kỳ nhóm gốc/nhóm con nào)"},
+                "search": {"type": "string"},
+                "include_children": {"type": "boolean", "description": "Bao gồm cả tài liệu nằm trong các danh mục con"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_upsert_knowledge",
+        description="Tạo hoặc cập nhật 1 mục trong Kho Tri Thức thuộc bất kỳ category/sub-category nào.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "knowledge_id": {"type": "string"},
+                "category": {"type": "string", "description": "ID category đích (từ hub_list_knowledge_categories)"},
+                "title": {"type": "string"},
+                "tags": {"type": "string"},
+                "content": {"type": "string"},
+                "updated_by": {"type": "string", "description": "anti | gpt | human"},
+            },
+            "required": ["title", "content"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_handoff_work",
+        description="Cập nhật kết quả lên Bàn Làm Việc và chuyền lượt cho bên tiếp theo (next_actor: human | anti | gpt | done) kèm ghi chú bàn giao handoff_note.",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string"},
+                "next_actor": {"type": "string", "enum": ["human", "anti", "gpt", "done"]},
+                "handoff_note": {"type": "string"},
+                "owner_agent": {"type": "string"},
+                "status": {"type": "string", "enum": list(hub.VALID_STATUSES)},
+                "title": {"type": "string"},
+                "caption": {"type": "string"},
+                "angle_note": {"type": "string"},
+                "notes": {"type": "string"},
+            },
+            "required": ["post_id", "next_actor"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_get_post_context",
+        description="1 lệnh lấy trọn bộ ngữ cảnh để sửa/viết lại 1 bài: nội dung hiện tại, góc/tone riêng (angle_note), lịch sử bản nháp cũ (revisions), comment góp ý của Sếp, Brand Voice Page, Skill đúng nền tảng & chuẩn E-E-A-T.",
+        input_schema={
+            "type": "object",
+            "properties": {"post_id": {"type": "string"}},
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+    ),
+]
+
+
+async def _dispatch_async(name: str, args: dict) -> object:
+    if name == "hub_discover_chrome_profiles":
+        return hub.discover_chrome_profiles()
+    if name == "hub_list_profiles":
+        return hub.list_profiles()
+    if name == "hub_upsert_profile":
+        res = hub.upsert_profile(
+            profile_id=args["profile_id"],
+            name=args["name"],
+            chrome_profile_dir=args["chrome_profile_dir"],
+            chrome_profile_name=args.get("chrome_profile_name", ""),
+            eagle_tag=args.get("eagle_tag", ""),
+            brand_voice=args.get("brand_voice", ""),
+            accounts=args.get("accounts"),
+            urls=args.get("urls"),
+        )
+        await broadcast_event("profiles_updated", res)
+        return res
+    if name == "hub_open_chrome_profile":
+        return hub.launch_real_chrome(args["chrome_profile_dir"], args.get("url", "https://www.facebook.com/"))
+    if name == "hub_morning_brief":
+        return hub.morning_brief(args.get("date", ""))
+    if name == "hub_eagle_fetch_images":
+        return hub.eagle_fetch_unused(tag=args.get("tag", ""), limit=int(args.get("limit", 15)))
+    if name == "hub_list_posts":
+        return hub.list_posts(date_str=args.get("date", ""), profile_id=args.get("profile_id", ""), status=args.get("status", ""))
+    if name == "hub_upsert_post":
+        res = hub.upsert_post(
+            profile_id=args["profile_id"],
+            platform_name=args["platform"],
+            caption=args.get("caption", ""),
+            title=args.get("title", ""),
+            pillar=args.get("pillar", "knowledge"),
+            eagle_id=args.get("eagle_id", ""),
+            image_path=args.get("image_path", ""),
+            scheduled_date=args.get("scheduled_date", ""),
+            scheduled_time=args.get("scheduled_time", "09:00"),
+            status=args.get("status", "draft"),
+            owner_agent=args.get("owner_agent", "anti"),
+            next_actor=args.get("next_actor", ""),
+            handoff_note=args.get("handoff_note", ""),
+            angle_note=args.get("angle_note", ""),
+            notes=args.get("notes", ""),
+            post_id=args.get("post_id", ""),
+        )
+        audit = hub.audit_post_content(res.get("caption", ""), res["platform"])
+        res["audit"] = audit
+        if audit["warnings"]:
+            res["platform_warnings"] = audit["warnings"]
+        await broadcast_event("posts_updated", res)
+        return res
+    if name == "hub_batch_approve_plan":
+        res = hub.batch_approve_posts(
+            date_str=args.get("date", ""),
+            profile_id=args.get("profile_id", ""),
+            only_review=bool(args.get("only_review", True)),
+        )
+        await broadcast_event("posts_updated", res)
+        return res
+    if name == "hub_duplicate_post":
+        res = hub.duplicate_post(
+            post_id=args["post_id"],
+            target_platform=args.get("target_platform", ""),
+            target_date=args.get("target_date", ""),
+        )
+        await broadcast_event("posts_updated", res)
+        return res
+    if name == "hub_fill_post":
+        res = hub.fill_post_in_real_chrome(post_id=args["post_id"], auto_publish=bool(args.get("auto_publish", False)))
+        await broadcast_event("posts_updated", res)
+        return res
+    if name == "hub_mark_posted":
+        post = hub.update_post(args["post_id"], {"status": "posted", "post_url": args.get("post_url", "")})
+        if post.get("eagle_id"):
+            try:
+                hub.eagle_mark_posted(post["eagle_id"], args.get("post_url", ""))
+            except Exception:
+                pass
+        await broadcast_event("posts_updated", post)
+        return post
+    if name == "agent_post_message":
+        res = hub.post_agent_message(
+            sender=args["sender"],
+            recipient=args["recipient"],
+            content=args["content"],
+            topic=args.get("topic", ""),
+            post_id=args.get("post_id", ""),
+        )
+        await broadcast_event("message_created", res)
+        return res
+    if name == "agent_read_messages":
+        return hub.read_agent_messages(
+            recipient=args.get("recipient", ""),
+            unread_only=bool(args.get("unread_only", False)),
+            mark_read=bool(args.get("mark_read", False)),
+            limit=int(args.get("limit", 30)),
+        )
+    if name == "hub_list_dev_tasks":
+        return hub.list_dev_tasks(
+            status=args.get("status", ""),
+            module=args.get("module", ""),
+            task_type=args.get("task_type", ""),
+        )
+    if name == "hub_upsert_dev_task":
+        res = hub.upsert_dev_task(
+            title=args["title"],
+            module=args.get("module", "Content Hub"),
+            task_type=args.get("task_type", "feature"),
+            priority=args.get("priority", "medium"),
+            status=args.get("status", "backlog"),
+            due_date=args.get("due_date", ""),
+            git_link=args.get("git_link", ""),
+            description=args.get("description", ""),
+            test_notes=args.get("test_notes", ""),
+            created_by="mcp_agent",
+            task_id=args.get("task_id", ""),
+        )
+        await broadcast_event("dev_updated", res)
+        return res
+    if name == "hub_list_shop_notes":
+        return hub.list_notes(scope="shop", profile_id=args["profile_id"])
+    if name == "hub_upsert_shop_note":
+        res = hub.upsert_note(
+            scope="shop",
+            owner_user_id="mcp_agent",
+            profile_id=args["profile_id"],
+            title=args["title"],
+            category=args.get("category", "structure"),
+            content=args.get("content", ""),
+            is_pinned=bool(args.get("is_pinned", False)),
+            note_id=args.get("note_id", ""),
+        )
+        await broadcast_event("notes_updated", {"scope": "shop", "profile_id": args["profile_id"], "id": res["id"]})
+        return res
+    if name == "hub_list_devices":
+        return hub.list_device_bindings(profile_id=args.get("profile_id", ""))
+    if name == "hub_list_skills":
+        return hub.list_platform_skills(platform_name=args.get("platform", ""))
+    if name == "hub_upsert_skill":
+        res = hub.upsert_platform_skill(
+            platform_name=args["platform"],
+            name=args["name"],
+            description=args.get("description", ""),
+            template=args.get("template", ""),
+            rules=args.get("rules"),
+            prompt_guide=args.get("prompt_guide", ""),
+            skill_id=args.get("skill_id", ""),
+        )
+        await broadcast_event("profiles_updated", res)
+        return res
+    if name == "hub_batch_create_posts":
+        created = hub.batch_create_posts(args.get("items") or [], default_owner="mcp_agent")
+        warned = []
+        for p in created:
+            au = hub.audit_post_content(p.get("caption", ""), p["platform"])
+            if au["warnings"]:
+                warned.append({"post_id": p["id"], "platform": p["platform"], "warnings": au["warnings"]})
+        await broadcast_event("posts_updated", {"batch_count": len(created)})
+        return {"created_count": len(created), "posts": created, "platform_warnings": warned}
+    if name == "hub_get_post_context":
+        return hub.get_post_context(args["post_id"])
+    if name == "hub_get_workbench":
+        return hub.get_workbench_snapshot(actor=args.get("actor", ""))
+    if name == "hub_list_knowledge_categories":
+        return hub.list_knowledge_categories()
+    if name == "hub_upsert_knowledge_category":
+        res = hub.upsert_knowledge_category(
+            name=args["name"],
+            icon=args.get("icon", "📁"),
+            parent_id=args.get("parent_id", ""),
+            description=args.get("description", ""),
+            sort_order=int(args.get("sort_order", 0)),
+            category_id=args.get("category_id", ""),
+        )
+        await broadcast_event("profiles_updated", res)
+        return res
+    if name == "hub_list_knowledge":
+        return hub.list_knowledge(
+            category=args.get("category", ""),
+            search=args.get("search", ""),
+            include_children=bool(args.get("include_children", False)),
+        )
+    if name == "hub_upsert_knowledge":
+        res = hub.upsert_knowledge(
+            title=args["title"],
+            category=args.get("category", "eeat"),
+            content=args.get("content", ""),
+            tags=args.get("tags", ""),
+            updated_by=args.get("updated_by", "mcp_agent"),
+            knowledge_id=args.get("knowledge_id", ""),
+        )
+        await broadcast_event("profiles_updated", res)
+        return res
+    if name == "hub_handoff_work":
+        res = hub.handoff_work(
+            post_id=args["post_id"],
+            next_actor=args["next_actor"],
+            handoff_note=args.get("handoff_note", ""),
+            owner_agent=args.get("owner_agent", ""),
+            status=args.get("status", ""),
+            title=args.get("title", ""),
+            caption=args.get("caption", ""),
+            angle_note=args.get("angle_note", ""),
+            notes=args.get("notes", ""),
+        )
+        audit = hub.audit_post_content(res.get("caption", ""), res["platform"])
+        res["audit"] = audit
+        if audit["warnings"]:
+            res["platform_warnings"] = audit["warnings"]
+        await broadcast_event("posts_updated", res)
+        return res
+    raise ValueError(f"Unknown tool: {name}")
+
+
+async def list_tools(context, params):
+    return types.ListToolsResult(tools=TOOLS)
+
+
+async def call_tool(context, params):
+    try:
+        result = await _dispatch_async(params.name, params.arguments or {})
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))],
+            is_error=False,
+        )
+    except Exception as exc:
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=str(exc)[:1000])],
+            is_error=True,
+        )
+
+
+server = Server(
+    "content-hub-mac",
+    version="2.1.0",
+    instructions=(
+        "Content Hub — Kế hoạch & Kho Tri Thức Chung cho Con người, Antigravity (anti) và ChatGPT (gpt). "
+        "Khi sửa/viết lại 1 bài bất kỳ, PHẢI gọi hub_get_post_context để lấy lịch sử bản cũ, comment góp ý, Brand Voice Page, Skill đúng nền tảng & E-E-A-T. "
+        "Luôn ưu tiên yêu cầu sáng tạo mới nhất của người dùng (Tone/Công thức/Angle) hơn văn mẫu cũ, giữ độ mở sáng tạo nhưng tuân thủ giới hạn nền tảng & sửa ngay nếu platform_warnings xuất hiện."
+    ),
+    on_list_tools=list_tools,
+    on_call_tool=call_tool,
+)
+
+
+# ---------------------------------------------------------------------------
+# Auth Helpers & RBAC Guard
+# ---------------------------------------------------------------------------
+
+def _extract_session_token(request) -> str:
+    api_key = request.headers.get("x-api-key", "").strip()
+    if api_key:
+        return api_key
+    auth_hdr = request.headers.get("authorization", "").strip()
+    if auth_hdr.lower().startswith("bearer "):
+        return auth_hdr[7:].strip()
+    return request.cookies.get(auth.COOKIE_NAME, "").strip()
+
+
+def _get_current_user(request) -> dict[str, Any] | None:
+    token = _extract_session_token(request)
+    if not token:
+        return None
+    with hub.get_db() as db:
+        if token.startswith("ch_pat_"):
+            return auth.authenticate_api_token(db, token)
+        return auth.get_user_by_session(db, token)
+
+
+def _require_user(request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    user = _get_current_user(request)
+    if user:
+        if user.get("is_api_token"):
+            ok, reason = auth.check_api_token_request(user, request.method, request.url.path)
+            if not ok:
+                return None, JSONResponse({"error": reason}, status_code=403)
+        return user, None
+    if not AUTH_REQUIRED:
+        with hub.get_db() as db:
+            users = auth.list_users(db)
+            if users:
+                return users[0], None
+    return None, JSONResponse({"error": "Vui lòng đăng nhập hoặc truyền Access Token (Authorization: Bearer ch_pat_... hoặc X-API-Key).", "auth_required": True}, status_code=401)
+
+
+# ---------------------------------------------------------------------------
+# Web Dashboard, Auth, RBAC, Media, Realtime SSE, and REST API
+# ---------------------------------------------------------------------------
+
+async def ui_index(request):
+    return HTMLResponse(DASHBOARD_HTML.read_text(encoding="utf-8"))
+
+
+async def api_health(request):
+    return JSONResponse({
+        "service": "content-hub-server",
+        "version": "3.0.0",
+        "mcp_url": f"http://{request.url.hostname or HOST}:{PORT}/mcp",
+        "auth_required": AUTH_REQUIRED,
+        "tools": len(TOOLS),
+        "sse_clients": len(_SSE_CLIENTS),
+    })
+
+
+async def api_auth_login(request):
+    try:
+        body = await request.json()
+        username = str(body.get("username", "")).strip()
+        password = str(body.get("password", ""))
+        with hub.get_db() as db:
+            user = auth.authenticate(db, username, password)
+            if not user:
+                return JSONResponse({"error": "Sai tên đăng nhập hoặc mật khẩu."}, status_code=401)
+            token = auth.create_session(db, user["id"])
+        hub.log_activity(user["display_name"], "login", "user", user["id"], f"Đăng nhập ({user['role']})", user_id=user["id"])
+        resp = JSONResponse({"user": user, "token": token})
+        resp.set_cookie(
+            key=auth.COOKIE_NAME,
+            value=token,
+            max_age=auth.SESSION_TTL_DAYS * 86400,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+        return resp
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_auth_logout(request):
+    token = _extract_session_token(request)
+    if token:
+        with hub.get_db() as db:
+            auth.revoke_session(db, token)
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(auth.COOKIE_NAME, path="/")
+    return resp
+
+
+async def api_auth_me(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    return JSONResponse({"user": user})
+
+
+async def api_auth_change_password(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        old_pw = str(body.get("old_password", ""))
+        new_pw = str(body.get("new_password", ""))
+        with hub.get_db() as db:
+            verified = auth.authenticate(db, user["username"], old_pw)
+            if not verified:
+                return JSONResponse({"error": "Mật khẩu hiện tại không đúng."}, status_code=400)
+            auth.update_user(db, user["id"], {"password": new_pw})
+        hub.log_activity(user["display_name"], "change_password", "user", user["id"], "Đổi mật khẩu cá nhân", user_id=user["id"])
+        return JSONResponse({"ok": True})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_users_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    with hub.get_db() as db:
+        users = auth.list_users(db)
+    # Non-admins get lightweight assignee directory only
+    if not auth.can_manage_users(user):
+        slim = [{"id": u["id"], "display_name": u["display_name"], "role": u["role"], "role_label": u["role_label"]} for u in users if u["is_active"]]
+        return JSONResponse({"users": slim, "roles": auth.ROLE_LABELS, "tabs": auth.TAB_LABELS})
+    return JSONResponse({"users": users, "roles": auth.ROLE_LABELS, "tabs": auth.TAB_LABELS, "default_tabs": auth.DEFAULT_TABS_BY_ROLE})
+
+
+async def api_users_create(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới có quyền tạo nhân viên."}, status_code=403)
+    try:
+        body = await request.json()
+        with hub.get_db() as db:
+            created = auth.create_user(
+                db,
+                username=body.get("username", ""),
+                display_name=body.get("display_name", ""),
+                password=body.get("password", ""),
+                role=body.get("role", "content"),
+                allowed_profiles=body.get("allowed_profiles") or [],
+                allowed_tabs=body.get("allowed_tabs"),
+            )
+        hub.log_activity(user["display_name"], "create_user", "user", created["id"], f"Tạo tài khoản {created['username']} ({created['role']}) · tabs={created['allowed_tabs']}", user_id=user["id"])
+        return JSONResponse(created)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_users_patch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới có quyền sửa phân quyền nhân viên."}, status_code=403)
+    try:
+        uid = request.path_params["uid"]
+        body = await request.json()
+        with hub.get_db() as db:
+            updated = auth.update_user(db, uid, body)
+        hub.log_activity(user["display_name"], "update_user", "user", uid, f"Cập nhật quyền/thông tin {updated['username']} ({updated['role']})", user_id=user["id"])
+        return JSONResponse(updated)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_users_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới có quyền xóa nhân viên."}, status_code=403)
+    try:
+        uid = request.path_params["uid"]
+        with hub.get_db() as db:
+            res = auth.delete_user(db, uid, actor_id=user["id"])
+        hub.log_activity(user["display_name"], "delete_user", "user", uid, "Xóa tài khoản nhân viên", user_id=user["id"])
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_events(request) -> StreamingResponse:
+    """Server-Sent Events endpoint pushing realtime state updates to Dashboard & SidePanel."""
+    q: asyncio.Queue[str] = asyncio.Queue()
+    _SSE_CLIENTS.add(q)
+
+    async def event_generator() -> AsyncGenerator[str, None]:
+        try:
+            init_data = json.dumps({"status": "connected", "time": hub._now()})
+            yield f"event: ready\ndata: {init_data}\n\n"
+            while True:
+                msg = await q.get()
+                yield msg
+        except (asyncio.CancelledError, GeneratorExit):
+            pass
+        finally:
+            _SSE_CLIENTS.discard(q)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+            "Access-Control-Allow-Origin": "*",
+        },
+    )
+
+
+async def api_state(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    date_str = request.query_params.get("date", "")
+    has_content = auth.can_access_tab(user, "content")
+    has_dev = auth.can_access_tab(user, "dev")
+    has_private = auth.can_access_tab(user, "private_notes")
+
+    all_profiles = hub.list_profiles()
+    visible_profiles = [p for p in all_profiles if auth.can_access_profile(user, p["id"])] if has_content else []
+    visible_pids = {p["id"] for p in visible_profiles}
+
+    posts_day = [p for p in hub.list_posts(date_str=date_str) if p["profile_id"] in visible_pids] if has_content else []
+    all_posts = [p for p in hub.list_posts() if p["profile_id"] in visible_pids] if has_content else []
+    trashed = [p for p in hub.list_trashed_posts() if p["profile_id"] in visible_pids] if has_content else []
+    dev_tasks = hub.list_dev_tasks() if has_dev else []
+    personal_notes = hub.list_notes(scope="personal", owner_user_id=user["id"]) if has_private else []
+    devices = [d for d in hub.list_device_bindings() if (not d["profile_id"] or d["profile_id"] in visible_pids)] if has_content else []
+
+    with hub.get_db() as db:
+        staff_list = [
+            {"id": u["id"], "display_name": u["display_name"], "role": u["role"], "role_label": u["role_label"]}
+            for u in auth.list_users(db)
+            if u["is_active"]
+        ]
+
+    return JSONResponse({
+        "user": user,
+        "users": staff_list,
+        "tab_labels": auth.TAB_LABELS,
+        "role_labels": auth.ROLE_LABELS,
+        "default_tabs": auth.DEFAULT_TABS_BY_ROLE,
+        "brief": hub.morning_brief(date_str) if has_content else {},
+        "profiles": visible_profiles,
+        "all_profiles_admin": all_profiles if auth.can_manage_users(user) else [],
+        "devices": devices,
+        "skills": hub.list_platform_skills() if has_content else [],
+        "knowledge_categories": hub.list_knowledge_categories() if has_content else [],
+        "knowledge": hub.list_knowledge() if has_content else [],
+        "chrome_profiles": hub.discover_chrome_profiles() if user["role"] in ("admin", "manager") else [],
+        "posts": posts_day,
+        "all_posts": all_posts,
+        "trash_count": len(trashed),
+        "dev_tasks": dev_tasks,
+        "ops_stats": hub.get_ops_summary_stats() if auth.can_access_tab(user, "operation") else {},
+        "personal_notes_count": len(personal_notes),
+        "messages": hub.read_agent_messages(limit=50) if user["role"] in ("admin", "manager") else [],
+        "platforms": {k: v["label"] for k, v in hub.PLATFORMS.items()},
+        "statuses": list(hub.VALID_STATUSES),
+        "formats": list(hub.VALID_FORMATS),
+        "mcp_url": f"http://{request.url.hostname or HOST}:{PORT}/mcp",
+    })
+
+
+async def api_profiles(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Bạn không có quyền thêm/sửa cấu hình Tiệm."}, status_code=403)
+    try:
+        body = await request.json()
+        res = hub.upsert_profile(
+            profile_id=body["id"],
+            name=body["name"],
+            chrome_profile_dir=body.get("chrome_profile_dir", "Default"),
+            chrome_profile_name=body.get("chrome_profile_name", ""),
+            eagle_tag=body.get("eagle_tag", ""),
+            brand_voice=body.get("brand_voice", ""),
+            accounts=body.get("accounts"),
+            urls=body.get("urls"),
+            channels=body.get("channels"),
+        )
+        hub.log_activity(user["display_name"], "upsert_profile", "profile", res["id"], f"Cập nhật tiệm {res['name']}", user_id=user["id"])
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_profile_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới có quyền xóa Tiệm/Page."}, status_code=403)
+    try:
+        pid = request.path_params["pid"]
+        res = hub.delete_profile(pid)
+        hub.log_activity(user["display_name"], "delete_profile", "profile", pid, "Xóa tiệm/page", user_id=user["id"])
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_profile_open(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        return JSONResponse(hub.launch_real_chrome(body["chrome_profile_dir"], body.get("url", "https://www.facebook.com/")))
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_profile_detect(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        pid = request.path_params["pid"]
+        detected = await asyncio.to_thread(hub.detect_active_social_accounts)
+        prof = hub.get_profile(pid)
+        if detected:
+            prof = hub.upsert_profile(
+                profile_id=prof["id"],
+                name=prof["name"],
+                chrome_profile_dir=prof["chrome_profile_dir"],
+                chrome_profile_name=prof["chrome_profile_name"],
+                eagle_tag=prof["eagle_tag"],
+                brand_voice=prof["brand_voice"],
+                accounts=detected,
+                urls=prof["urls"],
+            )
+            await broadcast_event("profiles_updated", prof)
+        return JSONResponse({"detected": detected, "profile": prof})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_posts(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "content"):
+        return JSONResponse({"error": "Tài khoản không có quyền truy cập Tab Content."}, status_code=403)
+    try:
+        body = await request.json()
+        if not auth.can_access_profile(user, body["profile_id"]):
+            return JSONResponse({"error": "Bạn không được phân quyền truy cập Tiệm này."}, status_code=403)
+        req_status = body.get("status", "draft")
+        if not auth.can_edit_post_status(user, req_status):
+            return JSONResponse({"error": f"Vai trò '{user['role']}' không được đặt trạng thái '{req_status}'."}, status_code=403)
+        res = hub.upsert_post(
+            profile_id=body["profile_id"],
+            platform_name=body["platform"],
+            caption=body.get("caption", ""),
+            title=body.get("title", ""),
+            pillar=body.get("pillar", "knowledge"),
+            post_format=body.get("post_format", "single_image"),
+            eagle_id=body.get("eagle_id", ""),
+            image_path=body.get("image_path", ""),
+            media=body.get("media"),
+            scheduled_date=body.get("scheduled_date", ""),
+            scheduled_time=body.get("scheduled_time", "09:00"),
+            status=req_status,
+            owner_agent=body.get("owner_agent", user["username"]),
+            assignee_id=body.get("assignee_id", user["id"]),
+            channel_id=body.get("channel_id", ""),
+            notes=body.get("notes", ""),
+            next_actor=body.get("next_actor", ""),
+            handoff_note=body.get("handoff_note", ""),
+            angle_note=body.get("angle_note", ""),
+            post_id=body.get("id", ""),
+        )
+        hub.log_activity(user["display_name"], "create_post", "post", res["id"], f"Tạo bài '{res['title'] or 'Chưa có tiêu đề'}' ({res['platform']})", user_id=user["id"])
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_posts_trash(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    items = [p for p in hub.list_trashed_posts() if auth.can_access_profile(user, p["profile_id"])]
+    return JSONResponse({"items": items})
+
+
+async def api_posts_batch_approve(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_approve_posts(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới có quyền phê duyệt bài."}, status_code=403)
+    try:
+        body = await request.json() if await request.body() else {}
+        res = hub.batch_approve_posts(
+            date_str=body.get("date", ""),
+            profile_id=body.get("profile_id", ""),
+            only_review=bool(body.get("only_review", True)),
+        )
+        hub.log_activity(user["display_name"], "batch_approve", "post", body.get("profile_id", "all"), f"Duyệt nhanh {res['approved_count']} bài", user_id=user["id"])
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_patch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        post_id = request.path_params["post_id"]
+        existing = hub.get_post(post_id)
+        if not auth.can_access_profile(user, existing["profile_id"]):
+            return JSONResponse({"error": "Bạn không có quyền sửa bài của Tiệm này."}, status_code=403)
+        body = await request.json()
+        if "status" in body and body["status"] != existing["status"]:
+            if not auth.can_edit_post_status(user, body["status"]):
+                return JSONResponse({"error": f"Vai trò '{user['role']}' không được chuyển sang trạng thái '{body['status']}'."}, status_code=403)
+        res = hub.update_post(post_id, body)
+        if "status" in body and body["status"] != existing["status"]:
+            hub.log_activity(user["display_name"], "status_change", "post", post_id, f"{existing['status']} → {res['status']}: {res['title'] or post_id}", user_id=user["id"])
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_duplicate(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        post_id = request.path_params["post_id"]
+        existing = hub.get_post(post_id)
+        if not auth.can_access_profile(user, existing["profile_id"]):
+            return JSONResponse({"error": "Không có quyền truy cập Tiệm này."}, status_code=403)
+        body = await request.json() if await request.body() else {}
+        res = hub.duplicate_post(
+            post_id=post_id,
+            target_platform=body.get("target_platform", ""),
+            target_date=body.get("target_date", ""),
+        )
+        hub.log_activity(user["display_name"], "duplicate_post", "post", res["id"], f"Nhân bản từ {post_id} → {res['platform']}", user_id=user["id"])
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        post_id = request.path_params["post_id"]
+        existing = hub.get_post(post_id)
+        if not auth.can_delete_post(user, existing):
+            return JSONResponse({"error": "Bạn không có quyền xóa bài viết này."}, status_code=403)
+        res = hub.delete_post(post_id)
+        hub.log_activity(user["display_name"], "trash_post", "post", post_id, f"Chuyển vào thùng rác: {existing['title'] or post_id}", user_id=user["id"])
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_restore(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_approve_posts(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới có quyền khôi phục bài."}, status_code=403)
+    try:
+        post_id = request.path_params["post_id"]
+        res = hub.restore_post(post_id)
+        hub.log_activity(user["display_name"], "restore_post", "post", post_id, f"Khôi phục bài: {res['title'] or post_id}", user_id=user["id"])
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_permanent_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới có quyền xóa vĩnh viễn."}, status_code=403)
+    try:
+        post_id = request.path_params["post_id"]
+        res = hub.permanent_delete_post(post_id)
+        hub.log_activity(user["display_name"], "permanent_delete", "post", post_id, "Xóa vĩnh viễn khỏi thùng rác", user_id=user["id"])
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_restore_revision(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        post_id = request.path_params["post_id"]
+        existing = hub.get_post(post_id)
+        if not auth.can_access_profile(user, existing["profile_id"]):
+            return JSONResponse({"error": "Không có quyền sửa bài của Tiệm này."}, status_code=403)
+        body = await request.json() if await request.body() else {}
+        res = hub.restore_post_revision(post_id, int(body.get("index", 0)))
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_comments_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    post_id = request.path_params["post_id"]
+    return JSONResponse({"comments": hub.list_comments(post_id)})
+
+
+async def api_post_comments_add(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        post_id = request.path_params["post_id"]
+        body = await request.json()
+        res = hub.add_comment(post_id, body.get("content", ""), user_id=user["id"], author_name=user["display_name"])
+        hub.log_activity(user["display_name"], "comment", "post", post_id, body.get("content", "")[:120], user_id=user["id"])
+        await broadcast_event("comment_created", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_fill(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        res = await asyncio.to_thread(hub.fill_post_in_real_chrome, request.path_params["post_id"], bool(body.get("auto_publish", False)))
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_done(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        res = await _dispatch_async("hub_mark_posted", {"post_id": request.path_params["post_id"], "post_url": body.get("post_url", "")})
+        hub.log_activity(user["display_name"], "mark_posted", "post", request.path_params["post_id"], f"Đánh dấu đã đăng {body.get('post_url', '')}", user_id=user["id"])
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_messages(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        res = hub.post_agent_message(
+            sender=body.get("sender") or user["display_name"],
+            recipient=body.get("recipient", "all"),
+            content=body["content"],
+            topic=body.get("topic", ""),
+            post_id=body.get("post_id", ""),
+        )
+        await broadcast_event("message_created", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_media_upload(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        form = await request.form()
+        files = form.getlist("files")
+        if not files and "file" in form:
+            files = [form["file"]]
+        if not files:
+            return JSONResponse({"error": "Không có file nào được gửi lên."}, status_code=400)
+        uploaded = []
+        for f in files:
+            data = await f.read()
+            saved = media.save_uploaded_bytes(getattr(f, "filename", "upload.jpg") or "upload.jpg", data)
+            uploaded.append(saved)
+        hub.log_activity(user["display_name"], "upload_media", "media", "", f"Tải lên {len(uploaded)} file media", user_id=user["id"])
+        return JSONResponse({"items": uploaded})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_media_serve(request):
+    rel_path = request.path_params["rel_path"]
+    fpath = media.resolve_uploaded_file(rel_path)
+    if fpath:
+        return FileResponse(str(fpath))
+    return JSONResponse({"error": "Không tìm thấy file media"}, status_code=404)
+
+
+async def api_logs(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if user["role"] not in ("admin", "manager"):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới xem được nhật ký hệ thống."}, status_code=403)
+    limit = min(int(request.query_params.get("limit", 80)), 200)
+    return JSONResponse({"logs": hub.list_activity_logs(limit=limit)})
+
+
+async def api_admin_settings(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới xem được cấu hình Server & MCP Token."}, status_code=403)
+    with hub.get_db() as db:
+        mcp_token = auth.get_mcp_token(db)
+    backup_dir = hub.DB_PATH.parent / "backups"
+    backups = sorted([p.name for p in backup_dir.glob("content_hub_*.sqlite")], reverse=True) if backup_dir.is_dir() else []
+    return JSONResponse({
+        "mcp_url": f"http://{request.url.hostname or HOST}:{PORT}/mcp",
+        "mcp_token": mcp_token,
+        "mcp_require_local_token": MCP_REQUIRE_LOCAL_TOKEN,
+        "host": HOST,
+        "port": PORT,
+        "backups": backups[:14],
+    })
+
+
+async def api_admin_rotate_mcp_token(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới có quyền đổi MCP Token."}, status_code=403)
+    with hub.get_db() as db:
+        new_tok = auth.rotate_mcp_token(db)
+    hub.log_activity(user["display_name"], "rotate_mcp_token", "settings", "mcp_api_token", "Tạo mới MCP Bearer Token", user_id=user["id"])
+    return JSONResponse({"mcp_token": new_tok})
+
+
+async def api_admin_backup(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới có quyền sao lưu DB."}, status_code=403)
+    res = await asyncio.to_thread(hub.backup_database)
+    hub.log_activity(user["display_name"], "backup_db", "settings", "sqlite", f"Sao lưu DB ({res['size_bytes']} bytes)", user_id=user["id"])
+    return JSONResponse(res)
+
+
+async def api_admin_tokens_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới được quản lý Access Token."}, status_code=403)
+    with hub.get_db() as db:
+        tokens = auth.list_api_tokens(db)
+    return JSONResponse({"tokens": tokens, "valid_scopes": list(auth.VALID_API_SCOPES)})
+
+
+async def api_admin_tokens_create(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới được tạo Access Token."}, status_code=403)
+    try:
+        body = await request.json()
+        with hub.get_db() as db:
+            res = auth.create_api_token(
+                db,
+                name=body.get("name", ""),
+                scopes=body.get("scopes"),
+                allowed_profiles=body.get("allowed_profiles"),
+                created_by=user["display_name"],
+            )
+        hub.log_activity(user["display_name"], "create_api_token", "api_token", res["id"], f"Tạo Access Token cho '{res['name']}' ({', '.join(res['scopes'])})", user_id=user["id"])
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_admin_tokens_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới được thu hồi Access Token."}, status_code=403)
+    try:
+        tid = request.path_params["tid"]
+        with hub.get_db() as db:
+            res = auth.revoke_api_token(db, tid)
+        hub.log_activity(user["display_name"], "revoke_api_token", "api_token", tid, f"Thu hồi Access Token {tid}", user_id=user["id"])
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+# ---------------------------------------------------------------------------
+# Operation Hub API (Content <-> Dev/Ads Handoff & Product Listing Pipeline)
+# ---------------------------------------------------------------------------
+
+async def api_operation_overview(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "operation"):
+        return JSONResponse({"error": "Bạn không có quyền truy cập Khu Vận Hành (Operation)."}, status_code=403)
+    handoff_posts = hub.list_ops_handoff_posts()
+    products = hub.list_ops_products()
+    # Also return approved/posted posts not yet handed off so team can pick them in 1 click
+    pickable = [
+        p for p in hub.list_posts()
+        if not (p.get("ops_handoff") or "") and p.get("status") in ("approved", "filled", "posted")
+    ]
+    return JSONResponse({
+        "handoff_posts": handoff_posts,
+        "products": products,
+        "pickable_posts": pickable[:50],
+        "stats": hub.get_ops_summary_stats(),
+    })
+
+
+async def api_operation_post_patch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "operation"):
+        return JSONResponse({"error": "Bạn không có quyền cập nhật bàn giao Operation."}, status_code=403)
+    try:
+        pid = request.path_params["post_id"]
+        body = await request.json()
+        allowed = {k: v for k, v in body.items() if k in ("ops_handoff", "ops_status", "ops_notes", "post_url")}
+        res = hub.update_post(pid, allowed)
+        hub.log_activity(user["display_name"], "ops_handoff_update", "post", pid, f"Operation: {res.get('ops_handoff') or 'gỡ'} -> {res.get('ops_status') or '-'}", user_id=user["id"])
+        await broadcast_event("posts_updated", res)
+        await broadcast_event("operation_updated", {"post_id": pid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_operation_products_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "operation"):
+        return JSONResponse({"error": "Bạn không có quyền thao tác Sản phẩm trong Operation."}, status_code=403)
+    try:
+        body = await request.json()
+        pid = request.path_params.get("pid") or body.get("id", "")
+        res = hub.upsert_ops_product(
+            product_id=pid,
+            name=body.get("name", ""),
+            channel=body.get("channel", "web_derma"),
+            sku_or_price=body.get("sku_or_price", ""),
+            insight_hook=body.get("insight_hook", ""),
+            content_body=body.get("content_body", ""),
+            media_link=body.get("media_link", ""),
+            live_url=body.get("live_url", ""),
+            status=body.get("status", "content_writing"),
+            assignee=body.get("assignee", ""),
+            notes=body.get("notes", ""),
+            created_by=user["display_name"],
+        )
+        hub.log_activity(user["display_name"], "ops_product_save", "ops_product", res["id"], f"SP '{res['name']}' ({res['channel']}) -> {res['status']}", user_id=user["id"])
+        await broadcast_event("operation_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_operation_products_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "operation"):
+        return JSONResponse({"error": "Bạn không có quyền xóa Sản phẩm trong Operation."}, status_code=403)
+    try:
+        pid = request.path_params["pid"]
+        res = hub.delete_ops_product(pid)
+        hub.log_activity(user["display_name"], "ops_product_delete", "ops_product", pid, f"Xóa sản phẩm bàn giao {pid}", user_id=user["id"])
+        await broadcast_event("operation_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_tasks_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền truy cập Tab Dev & IT."}, status_code=403)
+    status = request.query_params.get("status", "")
+    module = request.query_params.get("module", "")
+    task_type = request.query_params.get("task_type", "")
+    return JSONResponse({"tasks": hub.list_dev_tasks(status=status, module=module, task_type=task_type)})
+
+
+async def api_dev_tasks_create(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền thao tác trên Tab Dev & IT."}, status_code=403)
+    try:
+        body = await request.json()
+        res = hub.upsert_dev_task(
+            title=body.get("title", "Task mới"),
+            module=body.get("module", "Content Hub"),
+            task_type=body.get("task_type", "feature"),
+            priority=body.get("priority", "medium"),
+            status=body.get("status", "backlog"),
+            assignee_id=body.get("assignee_id", user["id"]),
+            due_date=body.get("due_date", ""),
+            git_link=body.get("git_link", ""),
+            description=body.get("description", ""),
+            test_notes=body.get("test_notes", ""),
+            created_by=user["id"],
+            task_id=body.get("id", ""),
+        )
+        hub.log_activity(user["display_name"], "upsert_dev_task", "dev_task", res["id"], f"[{res['module']}] {res['title']}", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_tasks_patch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền thao tác trên Tab Dev & IT."}, status_code=403)
+    try:
+        tid = request.path_params["tid"]
+        body = await request.json()
+        res = hub.update_dev_task(tid, body)
+        hub.log_activity(user["display_name"], "update_dev_task", "dev_task", tid, f"Cập nhật: {res['title']} ({res['status']})", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_tasks_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền thao tác trên Tab Dev & IT."}, status_code=403)
+    try:
+        tid = request.path_params["tid"]
+        res = hub.delete_dev_task(tid)
+        hub.log_activity(user["display_name"], "delete_dev_task", "dev_task", tid, "Xóa Dev task", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_notes_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    scope = request.query_params.get("scope", "personal")
+    profile_id = request.query_params.get("profile_id", "")
+    if scope == "personal":
+        if not auth.can_access_tab(user, "private_notes"):
+            return JSONResponse({"error": "Bạn không có quyền truy cập Góc riêng tư."}, status_code=403)
+        notes = hub.list_notes(scope="personal", owner_user_id=user["id"])
+        return JSONResponse({"notes": notes})
+    if scope == "shop":
+        if not auth.can_access_tab(user, "content") or not auth.can_access_profile(user, profile_id):
+            return JSONResponse({"error": "Bạn không có quyền xem ghi chú của Tiệm này."}, status_code=403)
+        notes = hub.list_notes(scope="shop", profile_id=profile_id)
+        return JSONResponse({"notes": notes})
+    return JSONResponse({"error": "scope không hợp lệ"}, status_code=400)
+
+
+async def api_notes_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        scope = body.get("scope", "personal")
+        profile_id = body.get("profile_id", "")
+        note_id = body.get("id", "")
+        if note_id:
+            existing = hub.get_note(note_id)
+            scope = existing["scope"]
+            profile_id = existing["profile_id"]
+            if scope == "personal" and existing["owner_user_id"] != user["id"]:
+                return JSONResponse({"error": "Ghi chú riêng tư chỉ chủ sở hữu mới được chỉnh sửa."}, status_code=403)
+        if scope == "personal":
+            if not auth.can_access_tab(user, "private_notes"):
+                return JSONResponse({"error": "Bạn không có quyền truy cập Góc riêng tư."}, status_code=403)
+        elif scope == "shop":
+            if not auth.can_access_tab(user, "content") or not auth.can_access_profile(user, profile_id):
+                return JSONResponse({"error": "Bạn không có quyền sửa ghi chú của Tiệm này."}, status_code=403)
+        res = hub.upsert_note(
+            scope=scope,
+            owner_user_id=user["id"],
+            title=body.get("title", "Ghi chú mới"),
+            content=body.get("content", ""),
+            category=body.get("category", "note"),
+            profile_id=profile_id,
+            is_pinned=bool(body.get("is_pinned", False)),
+            note_id=note_id,
+        )
+        if scope == "shop":
+            await broadcast_event("notes_updated", {"scope": "shop", "profile_id": profile_id, "id": res["id"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_notes_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        nid = request.path_params["nid"]
+        existing = hub.get_note(nid)
+        if existing["scope"] == "personal" and existing["owner_user_id"] != user["id"]:
+            return JSONResponse({"error": "Không được xóa ghi chú riêng tư của người khác."}, status_code=403)
+        if existing["scope"] == "shop" and not auth.can_access_profile(user, existing["profile_id"]):
+            return JSONResponse({"error": "Không có quyền xóa ghi chú của Tiệm này."}, status_code=403)
+        res = hub.delete_note(nid)
+        if existing["scope"] == "shop":
+            await broadcast_event("notes_updated", {"scope": "shop", "profile_id": existing["profile_id"], "deleted": nid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_devices_sync(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        profile_id = str(body.get("profile_id", "")).strip()
+        if profile_id and not auth.can_access_profile(user, profile_id):
+            return JSONResponse({"error": "Bạn không có quyền gắn thiết bị vào Tiệm này."}, status_code=403)
+        res = hub.sync_device_binding(
+            device_id=body.get("device_id", ""),
+            profile_id=profile_id,
+            user_id=user["id"],
+            staff_name=user["display_name"],
+            machine_label=body.get("machine_label", ""),
+            accounts=body.get("accounts") or {},
+            account_urls=body.get("account_urls") or {},
+            active_platform=body.get("active_platform", ""),
+            active_url=body.get("active_url", ""),
+            auth_state=body.get("auth_state", "ok"),
+            last_action=body.get("last_action", ""),
+        )
+        if body.get("last_action"):
+            hub.log_activity(user["display_name"], "device_action", "device", res["device_id"], f"[{res['machine_label']}] {body['last_action']}", user_id=user["id"])
+        await broadcast_event("devices_updated", res)
+        if res.get("channels_updated"):
+            await broadcast_event("profiles_updated", {"profile_id": res.get("profile_id", "")})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_devices_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "")
+    all_devs = hub.list_device_bindings(profile_id=pid)
+    visible = [d for d in all_devs if (not d["profile_id"] or auth.can_access_profile(user, d["profile_id"]))]
+    return JSONResponse({"devices": visible})
+
+
+async def api_devices_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if user["role"] not in ("admin", "manager"):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được gỡ thiết bị."}, status_code=403)
+    try:
+        did = request.path_params["device_id"]
+        res = hub.delete_device_binding(did)
+        await broadcast_event("devices_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_posts_batch_create(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "content"):
+        return JSONResponse({"error": "Tài khoản không có quyền truy cập Tab Content."}, status_code=403)
+    try:
+        body = await request.json()
+        items = body.get("items") or []
+        if not isinstance(items, list) or not items:
+            return JSONResponse({"error": "Danh sách bài cần tạo đang rỗng."}, status_code=400)
+        for it in items:
+            if not auth.can_access_profile(user, it.get("profile_id", "")):
+                return JSONResponse({"error": f"Bạn không có quyền đăng lên Tiệm '{it.get('profile_id')}'."}, status_code=403)
+            st = it.get("status", "draft")
+            if not auth.can_edit_post_status(user, st):
+                return JSONResponse({"error": f"Vai trò '{user['role']}' không được đặt trạng thái '{st}'."}, status_code=403)
+        created = hub.batch_create_posts(items, default_owner=user["username"], default_assignee=user["id"])
+        hub.log_activity(user["display_name"], "batch_create_posts", "post", "batch", f"Lên hàng loạt {len(created)} bài đa kênh", user_id=user["id"])
+        await broadcast_event("posts_updated", {"batch_count": len(created)})
+        return JSONResponse({"created_count": len(created), "posts": created})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_skills_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    plat = request.query_params.get("platform", "")
+    return JSONResponse({"skills": hub.list_platform_skills(platform_name=plat)})
+
+
+async def api_skills_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if user["role"] not in ("admin", "manager"):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được thêm/sửa Skill nền tảng."}, status_code=403)
+    try:
+        body = await request.json()
+        res = hub.upsert_platform_skill(
+            platform_name=body["platform"],
+            name=body["name"],
+            description=body.get("description", ""),
+            template=body.get("template", ""),
+            rules=body.get("rules"),
+            prompt_guide=body.get("prompt_guide", ""),
+            skill_id=body.get("id", ""),
+        )
+        hub.log_activity(user["display_name"], "upsert_skill", "skill", res["id"], f"Cập nhật skill {res['name']}", user_id=user["id"])
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_skills_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if user["role"] not in ("admin", "manager"):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được xóa Skill."}, status_code=403)
+    try:
+        sid = request.path_params["sid"]
+        res = hub.delete_platform_skill(sid)
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_knowledge_categories_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    return JSONResponse({"categories": hub.list_knowledge_categories()})
+
+
+async def api_knowledge_categories_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        res = hub.upsert_knowledge_category(
+            name=body["name"],
+            icon=body.get("icon", "📁"),
+            parent_id=body.get("parent_id", ""),
+            description=body.get("description", ""),
+            sort_order=int(body.get("sort_order", 0)),
+            category_id=body.get("id", ""),
+        )
+        hub.log_activity(user["display_name"], "upsert_kb_category", "knowledge_category", res["id"], f"Danh mục tri thức: {res['name']}", user_id=user["id"])
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_knowledge_categories_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if user["role"] not in ("admin", "manager"):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được xóa danh mục."}, status_code=403)
+    try:
+        cid = request.path_params["cid"]
+        res = hub.delete_knowledge_category(cid)
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_knowledge_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    cat = request.query_params.get("category", "")
+    q = request.query_params.get("search", "")
+    inc = request.query_params.get("include_children", "").lower() in ("1", "true", "yes")
+    return JSONResponse({"knowledge": hub.list_knowledge(category=cat, search=q, include_children=inc)})
+
+
+async def api_knowledge_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        res = hub.upsert_knowledge(
+            title=body["title"],
+            category=body.get("category", "eeat"),
+            content=body.get("content", ""),
+            tags=body.get("tags", ""),
+            updated_by=user["display_name"],
+            knowledge_id=body.get("id", ""),
+        )
+        hub.log_activity(user["display_name"], "upsert_knowledge", "knowledge", res["id"], f"Cập nhật tri thức: {res['title']}", user_id=user["id"])
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_knowledge_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if user["role"] not in ("admin", "manager"):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được xóa mục Tri thức."}, status_code=403)
+    try:
+        kid = request.path_params["kid"]
+        res = hub.delete_knowledge(kid)
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_eagle(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        tag = request.query_params.get("tag", "")
+        limit = int(request.query_params.get("limit", 20))
+        items = await asyncio.to_thread(hub.eagle_fetch_unused, tag, limit)
+        return JSONResponse({"items": items})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_image(request):
+    raw = request.query_params.get("path", "")
+    p = Path(raw)
+    if raw and p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".mp4", ".mov", ".webm"}:
+        return FileResponse(str(p))
+    return JSONResponse({"error": "Không tìm thấy file ảnh"}, status_code=404)
+
+
+def _get_kit_payload(request) -> dict[str, Any]:
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
+    fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    if proto and fwd_host:
+        base_url = f"{proto}://{fwd_host}".rstrip("/")
+    else:
+        base_url = str(request.base_url).rstrip("/")
+    mcp_url = f"{base_url}/mcp"
+    with hub.get_db() as db:
+        mcp_token = auth.get_mcp_token(db)
+    entry: dict[str, Any] = {
+        "serverUrl": mcp_url,
+        "url": mcp_url,
+        "type": "streamable-http",
+    }
+    if mcp_token:
+        entry["headers"] = {"Authorization": f"Bearer {mcp_token}"}
+    mcp_config = {
+        "mcpServers": {
+            "content-hub": entry,
+        }
+    }
+    return {
+        "base_url": base_url,
+        "mcp_url": mcp_url,
+        "mcp_token": mcp_token,
+        "mcp_config": mcp_config,
+    }
+
+
+async def api_kit_info(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    return JSONResponse(_get_kit_payload(request))
+
+
+async def api_download_mcp_config(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    payload = _get_kit_payload(request)
+    raw = json.dumps(payload["mcp_config"], ensure_ascii=False, indent=2).encode("utf-8")
+    return Response(
+        content=raw,
+        media_type="application/json; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="content-hub-mcp.json"'},
+    )
+
+
+async def api_download_extension(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    ext_dir = Path(__file__).resolve().parent / "chrome_sidepanel"
+    if not ext_dir.is_dir():
+        return JSONResponse({"error": "Không tìm thấy thư mục chrome_sidepanel"}, status_code=404)
+
+    payload = _get_kit_payload(request)
+    base_url = payload["base_url"]
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for file_path in sorted(ext_dir.rglob("*")):
+            if not file_path.is_file():
+                continue
+            rel = file_path.relative_to(ext_dir).as_posix()
+            arcname = f"content_hub_extension/{rel}"
+            if rel == "sidepanel.js":
+                text = file_path.read_text(encoding="utf-8")
+                text = text.replace("http://127.0.0.1:8896", base_url)
+                zf.writestr(arcname, text.encode("utf-8"))
+            elif rel == "manifest.json":
+                manifest = json.loads(file_path.read_text(encoding="utf-8"))
+                perms = list(manifest.get("host_permissions") or [])
+                origin_perm = f"{base_url}/*"
+                if origin_perm not in perms:
+                    perms.insert(0, origin_perm)
+                manifest["host_permissions"] = perms
+                zf.writestr(arcname, json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+            else:
+                zf.write(file_path, arcname=arcname)
+
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="ContentHub_Chrome_Extension.zip"'},
+    )
+
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+
+routes = [
+    Route("/", ui_index, methods=["GET"]),
+    Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
+    Route("/health", api_health, methods=["GET"]),
+    Route("/api/kit/info", api_kit_info, methods=["GET"]),
+    Route("/api/download/extension", api_download_extension, methods=["GET"]),
+    Route("/api/download/mcp-config", api_download_mcp_config, methods=["GET"]),
+    Route("/api/auth/login", api_auth_login, methods=["POST"]),
+    Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
+    Route("/api/auth/me", api_auth_me, methods=["GET"]),
+    Route("/api/auth/change-password", api_auth_change_password, methods=["POST"]),
+    Route("/api/users", api_users_list, methods=["GET"]),
+    Route("/api/users", api_users_create, methods=["POST"]),
+    Route("/api/users/{uid}", api_users_patch, methods=["PATCH"]),
+    Route("/api/users/{uid}", api_users_delete, methods=["DELETE"]),
+    Route("/api/events", api_events, methods=["GET"]),
+    Route("/api/state", api_state, methods=["GET"]),
+    Route("/api/profiles", api_profiles, methods=["POST"]),
+    Route("/api/profiles/{pid}", api_profile_delete, methods=["DELETE"]),
+    Route("/api/profiles/open", api_profile_open, methods=["POST"]),
+    Route("/api/profiles/{pid}/detect", api_profile_detect, methods=["POST"]),
+    Route("/api/posts", api_posts, methods=["POST"]),
+    Route("/api/posts/batch", api_posts_batch_create, methods=["POST"]),
+    Route("/api/posts/trash", api_posts_trash, methods=["GET"]),
+    Route("/api/posts/batch-approve", api_posts_batch_approve, methods=["POST"]),
+    Route("/api/posts/{post_id}/duplicate", api_post_duplicate, methods=["POST"]),
+    Route("/api/posts/{post_id}/restore", api_post_restore, methods=["POST"]),
+    Route("/api/posts/{post_id}/restore-revision", api_post_restore_revision, methods=["POST"]),
+    Route("/api/posts/{post_id}/permanent", api_post_permanent_delete, methods=["DELETE"]),
+    Route("/api/posts/{post_id}/comments", api_post_comments_list, methods=["GET"]),
+    Route("/api/posts/{post_id}/comments", api_post_comments_add, methods=["POST"]),
+    Route("/api/posts/{post_id}/fill", api_post_fill, methods=["POST"]),
+    Route("/api/posts/{post_id}/done", api_post_done, methods=["POST"]),
+    Route("/api/posts/{post_id}", api_post_patch, methods=["PATCH"]),
+    Route("/api/posts/{post_id}", api_post_delete, methods=["DELETE"]),
+    Route("/api/messages", api_messages, methods=["POST"]),
+    Route("/api/media/upload", api_media_upload, methods=["POST"]),
+    Route("/api/media/{rel_path:path}", api_media_serve, methods=["GET"]),
+    Route("/api/logs", api_logs, methods=["GET"]),
+    Route("/api/admin/settings", api_admin_settings, methods=["GET"]),
+    Route("/api/admin/mcp-token/rotate", api_admin_rotate_mcp_token, methods=["POST"]),
+    Route("/api/admin/backup", api_admin_backup, methods=["POST"]),
+    Route("/api/admin/tokens", api_admin_tokens_list, methods=["GET"]),
+    Route("/api/admin/tokens", api_admin_tokens_create, methods=["POST"]),
+    Route("/api/admin/tokens/{tid}", api_admin_tokens_delete, methods=["DELETE"]),
+    Route("/api/operation/overview", api_operation_overview, methods=["GET"]),
+    Route("/api/operation/posts/{post_id}", api_operation_post_patch, methods=["PATCH"]),
+    Route("/api/operation/products", api_operation_products_upsert, methods=["POST"]),
+    Route("/api/operation/products/{pid}", api_operation_products_upsert, methods=["PATCH"]),
+    Route("/api/operation/products/{pid}", api_operation_products_delete, methods=["DELETE"]),
+    Route("/api/dev/tasks", api_dev_tasks_list, methods=["GET"]),
+    Route("/api/dev/tasks", api_dev_tasks_create, methods=["POST"]),
+    Route("/api/dev/tasks/{tid}", api_dev_tasks_patch, methods=["PATCH"]),
+    Route("/api/dev/tasks/{tid}", api_dev_tasks_delete, methods=["DELETE"]),
+    Route("/api/notes", api_notes_list, methods=["GET"]),
+    Route("/api/notes", api_notes_upsert, methods=["POST"]),
+    Route("/api/notes/{nid}", api_notes_delete, methods=["DELETE"]),
+    Route("/api/devices/sync", api_devices_sync, methods=["POST"]),
+    Route("/api/devices", api_devices_list, methods=["GET"]),
+    Route("/api/devices/{device_id}", api_devices_delete, methods=["DELETE"]),
+    Route("/api/skills", api_skills_list, methods=["GET"]),
+    Route("/api/skills", api_skills_upsert, methods=["POST"]),
+    Route("/api/skills/{sid}", api_skills_delete, methods=["DELETE"]),
+    Route("/api/knowledge/categories", api_knowledge_categories_list, methods=["GET"]),
+    Route("/api/knowledge/categories", api_knowledge_categories_upsert, methods=["POST"]),
+    Route("/api/knowledge/categories/{cid}", api_knowledge_categories_delete, methods=["DELETE"]),
+    Route("/api/knowledge", api_knowledge_list, methods=["GET"]),
+    Route("/api/knowledge", api_knowledge_upsert, methods=["POST"]),
+    Route("/api/knowledge/{kid}", api_knowledge_delete, methods=["DELETE"]),
+    Route("/api/eagle", api_eagle, methods=["GET"]),
+    Route("/api/image", api_image, methods=["GET"]),
+]
+
+raw_app = server.streamable_http_app(
+    host=HOST,
+    json_response=True,
+    custom_starlette_routes=routes,
+)
+
+
+class MCPAuthMiddleware:
+    """Protects /mcp with Bearer Token for remote clients (and optionally local clients)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path", "").startswith("/mcp"):
+            client = scope.get("client") or ("", 0)
+            client_ip = client[0] if isinstance(client, (list, tuple)) and client else ""
+            is_local = client_ip in ("127.0.0.1", "::1", "localhost")
+
+            headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+            auth_hdr = headers.get("authorization", "")
+            provided = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
+            if not provided:
+                qs = scope.get("query_string", b"").decode("latin-1")
+                for part in qs.split("&"):
+                    if part.startswith("token="):
+                        provided = part.split("=", 1)[1]
+                        break
+
+            if not is_local or MCP_REQUIRE_LOCAL_TOKEN or provided:
+                with hub.get_db() as db:
+                    expected = auth.get_mcp_token(db)
+                if expected and provided != expected:
+                    resp = JSONResponse(
+                        {"error": "Unauthorized MCP access. Provide header 'Authorization: Bearer <MCP_TOKEN>'."},
+                        status_code=401,
+                    )
+                    await resp(scope, receive, send)
+                    return
+
+        await self.app(scope, receive, send)
+
+
+app = CORSMiddleware(
+    MCPAuthMiddleware(raw_app),
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+if __name__ == "__main__":
+    # Initialize DB & perform automatic daily backup on startup
+    with hub.get_db() as _db:
+        _tok = auth.get_mcp_token(_db)
+    try:
+        hub.backup_database()
+    except Exception:
+        pass
+    print(f"Content Hub Server: http://{HOST}:{PORT}/")
+    print(f"Realtime SSE:       http://{HOST}:{PORT}/api/events")
+    print(f"MCP Endpoint:       http://{HOST}:{PORT}/mcp")
+    print(f"MCP Bearer Token:   {_tok}")
+    uvicorn.run(app, host=HOST, port=PORT, access_log=False)

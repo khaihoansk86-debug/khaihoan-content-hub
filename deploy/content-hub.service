@@ -1,0 +1,18 @@
+[Unit]
+Description=Khai Hoan Content Hub Server (Web + RBAC + MCP)
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/content_hub_mac
+EnvironmentFile=-/opt/content_hub_mac/.env
+Environment="CONTENT_HUB_HOST=0.0.0.0"
+Environment="CONTENT_HUB_PORT=8896"
+Environment="CONTENT_HUB_AUTH_REQUIRED=1"
+ExecStart=/usr/bin/python3 /opt/content_hub_mac/mcp_server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

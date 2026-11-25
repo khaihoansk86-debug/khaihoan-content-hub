@@ -1,0 +1,2696 @@
+const $ = id => document.getElementById(id);
+    let STATE = { profiles: [], posts: [], all_posts: [], messages: [], brief: {} };
+    let CURRENT_PAGE = 'home'; // 'home' | 'all' | 'review' | 'approved' | profile_id
+    let DB_VIEW = 'table'; // 'table' | 'kanban' | 'calendar'
+    let SHOP_SUBTAB = 'plan'; // 'plan' | 'brand_voice'
+    let ACTIVE_DOC_ID = null;
+    let PREVIEW_MODE = false;
+    let CAL_YEAR = new Date().getFullYear();
+    let CAL_MONTH = new Date().getMonth();
+    let DRAGGED_POST_ID = null;
+    let DUPLICATE_TARGET_ID = null;
+    let ACTIVE_CHANNEL_ID = '';
+
+    let FILTERS = {
+      search: '',
+      platform: '',
+      pillar: '',
+      status: '',
+      groupBy: ''
+    };
+    let TABLE_SORT = { key: 'scheduled_date', dir: 'asc' };
+
+    const PILLAR_MAP = {
+      knowledge: 'Chuyên môn',
+      before_after: 'Before & After',
+      trend: 'Bắt trend',
+      promo: 'Ưu đãi',
+      lifestyle: 'Đời thường'
+    };
+
+    const STATUS_MAP = {
+      idea: { label: 'Ý tưởng', icon: '💡', color: '#facc15' },
+      draft: { label: 'Bản nháp', icon: '📝', color: '#a1a1aa' },
+      review: { label: 'Chờ duyệt', icon: '⏳', color: '#fbbf24' },
+      approved: { label: 'Đã duyệt', icon: '✅', color: '#34d399' },
+      filled: { label: 'Sẵn sàng', icon: '⚡', color: '#60a5fa' },
+      posted: { label: 'Đã đăng', icon: '🎉', color: '#c084fc' }
+    };
+
+    function getLocalDateStr(d = new Date()) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function refreshIcons() {
+      if (window.lucide && typeof lucide.createIcons === 'function') {
+        lucide.createIcons();
+      }
+    }
+
+    function toast(msg) {
+      const el = $('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(el._t);
+      el._t = setTimeout(() => el.style.display = 'none', 3000);
+    }
+
+    let CURRENT_USER = null;
+    let CURRENT_DOC_MEDIA = [];
+
+    async function req(url, opts = {}) {
+      const headers = opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json' };
+      const r = await fetch(url, { credentials: 'same-origin', headers: { ...headers, ...(opts.headers || {}) }, ...opts });
+      let data = {};
+      try { data = await r.json(); } catch (_) {}
+      if (r.status === 401 && !url.includes('/api/auth/login')) {
+        showLoginOverlay();
+        throw new Error(data.error || 'Vui lòng đăng nhập');
+      }
+      if (!r.ok) throw new Error(data.error || r.statusText);
+      return data;
+    }
+
+    function showLoginOverlay() {
+      $('loginOverlay').style.display = 'flex';
+      refreshIcons();
+      setTimeout(() => $('loginUsername')?.focus(), 50);
+    }
+
+    function hideLoginOverlay() {
+      $('loginOverlay').style.display = 'none';
+      $('loginError').style.display = 'none';
+    }
+
+    window.doLogin = async () => {
+      const username = ($('loginUsername').value || '').trim();
+      const password = $('loginPassword').value || '';
+      $('loginError').style.display = 'none';
+      try {
+        const res = await req('/api/auth/login', {
+          method: 'POST',
+          body: JSON.stringify({ username, password }),
+        });
+        CURRENT_USER = res.user;
+        hideLoginOverlay();
+        toast(`Xin chào ${res.user.display_name}!`);
+        await loadData();
+      } catch (e) {
+        $('loginError').textContent = e.message;
+        $('loginError').style.display = 'block';
+      }
+    };
+
+    window.doLogout = async () => {
+      try { await req('/api/auth/logout', { method: 'POST' }); } catch (_) {}
+      CURRENT_USER = null;
+      showLoginOverlay();
+    };
+
+    window.openQuickModal = (title, bodyHtml) => {
+      $('quickModalTitle').textContent = title;
+      $('quickModalBody').innerHTML = bodyHtml;
+      $('quickModalBackdrop').style.display = 'flex';
+      refreshIcons();
+    };
+    window.closeQuickModal = () => { $('quickModalBackdrop').style.display = 'none'; };
+
+    window.promptChangePassword = () => {
+      openQuickModal('🔑 Đổi Mật Khẩu Cá Nhân', `
+        <input id="qmOldPw" type="password" class="brand-input" placeholder="Mật khẩu hiện tại">
+        <input id="qmNewPw" type="password" class="brand-input" placeholder="Mật khẩu mới (>= 4 ký tự)">
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+          <button class="btn-notion primary" onclick="submitQuickChangePw()">Lưu mật khẩu</button>
+        </div>
+      `);
+    };
+
+    window.submitQuickChangePw = async () => {
+      const old_password = $('qmOldPw')?.value || '';
+      const new_password = $('qmNewPw')?.value || '';
+      try {
+        await req('/api/auth/change-password', { method: 'POST', body: JSON.stringify({ old_password, new_password }) });
+        closeQuickModal();
+        toast('✅ Đã đổi mật khẩu thành công!');
+      } catch (e) { toast(e.message); }
+    };
+
+    function esc(s) {
+      return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    async function loadData() {
+      try {
+        STATE = await req('/api/state');
+      } catch (_) {
+        return;
+      }
+      CURRENT_USER = STATE.user || CURRENT_USER;
+      hideLoginOverlay();
+      applyRoleVisibility();
+      renderSidebar();
+      renderCurrentPage();
+      renderProfilesDrawer();
+      renderAiChatFeed();
+      if (ACTIVE_DOC_ID) {
+        const activeEl = document.activeElement;
+        const isEditing = activeEl && ['docCaption', 'docTitle', 'docNotes', 'docPostUrl', 'docCommentInput'].includes(activeEl.id);
+        if (!isEditing) {
+          const p = (STATE.all_posts || STATE.posts).find(x => x.id === ACTIVE_DOC_ID);
+          if (p) populateSidePeek(p);
+        }
+      }
+      refreshIcons();
+    }
+
+    function hasTab(tab) {
+      if (!CURRENT_USER) return false;
+      if (CURRENT_USER.role === 'admin') return true;
+      return (CURRENT_USER.allowed_tabs || []).includes(tab);
+    }
+
+    function applyRoleVisibility() {
+      const role = CURRENT_USER?.role || 'content';
+      const isMgr = role === 'admin' || role === 'manager';
+      const canContent = hasTab('content');
+      const canOperation = hasTab('operation');
+      const canDev = hasTab('dev');
+      const canAdmin = hasTab('admin');
+      const canPrivate = hasTab('private_notes');
+
+      if (CURRENT_USER) {
+        $('sidebarUserCard').style.display = 'flex';
+        $('userAvatarInitial').textContent = (CURRENT_USER.display_name || 'U')[0].toUpperCase();
+        $('userDisplayName').textContent = CURRENT_USER.display_name || CURRENT_USER.username;
+        $('userRoleBadge').textContent = role;
+        $('userRoleBadge').className = `role-badge role-${role}`;
+      }
+      $('sidebarContentSection').style.display = canContent ? 'block' : 'none';
+      if ($('sidebarKnowledgeSection')) $('sidebarKnowledgeSection').style.display = canContent ? 'block' : 'none';
+      $('sidebarShopsSection').style.display = canContent ? 'block' : 'none';
+      if ($('navTabOperation')) $('navTabOperation').style.display = canOperation ? 'flex' : 'none';
+      $('navTabDev').style.display = canDev ? 'flex' : 'none';
+      $('navTabPrivateNotes').style.display = canPrivate ? 'flex' : 'none';
+      $('navTabAdminUsers').style.display = canAdmin ? 'flex' : 'none';
+      $('navAdminLogs').style.display = isMgr ? 'flex' : 'none';
+      $('navChromeProfiles').style.display = (isMgr && canContent) ? 'flex' : 'none';
+      $('navMcpInbox').style.display = isMgr ? 'flex' : 'none';
+      $('btnAddShopSidebar').style.display = (isMgr && canContent) ? 'flex' : 'none';
+      $('btnQueueMcpAgent').style.display = isMgr ? 'inline-flex' : 'none';
+      $('btnNewDocTop').style.display = canContent ? 'inline-flex' : 'none';
+      if ($('btnFillDocChrome')) $('btnFillDocChrome').style.display = (role === 'admin') ? 'inline-flex' : 'none';
+
+      // Auto-redirect to first permitted tab if current page is disallowed
+      const isContentPage = !['operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
+      if (isContentPage && !canContent) {
+        if (canOperation) CURRENT_PAGE = 'operation';
+        else if (canDev) CURRENT_PAGE = 'dev';
+        else if (canPrivate) CURRENT_PAGE = 'private_notes';
+        else if (canAdmin) CURRENT_PAGE = 'admin_users';
+      } else if (CURRENT_PAGE === 'operation' && !canOperation) {
+        CURRENT_PAGE = canContent ? 'home' : (canDev ? 'dev' : 'private_notes');
+      } else if (CURRENT_PAGE === 'dev' && !canDev) {
+        CURRENT_PAGE = canContent ? 'home' : 'private_notes';
+      } else if (CURRENT_PAGE === 'admin_users' && !canAdmin) {
+        CURRENT_PAGE = canContent ? 'home' : 'private_notes';
+      }
+    }
+
+    function setupSSE() {
+      const es = new EventSource('/api/events');
+      es.addEventListener('posts_updated', () => { if (CURRENT_USER) loadData(); });
+      es.addEventListener('profiles_updated', () => { if (CURRENT_USER) loadData(); });
+      es.addEventListener('message_created', () => { if (CURRENT_USER) loadData(); });
+      es.addEventListener('dev_updated', () => { if (CURRENT_USER) loadData(); });
+      es.addEventListener('operation_updated', () => {
+        if (CURRENT_USER && CURRENT_PAGE === 'operation') renderOperationHubView();
+      });
+      es.addEventListener('devices_updated', () => { if (CURRENT_USER) loadData(); });
+      es.addEventListener('skills_updated', () => { if (CURRENT_USER) loadData(); });
+      es.addEventListener('notes_updated', () => {
+        if (CURRENT_USER && SHOP_SUBTAB === 'shop_notes') renderCurrentPage();
+      });
+      es.addEventListener('comment_created', ev => {
+        if (!ACTIVE_DOC_ID) return;
+        try {
+          const payload = JSON.parse(ev.data);
+          if (payload?.data?.post_id === ACTIVE_DOC_ID) loadPostComments(ACTIVE_DOC_ID);
+        } catch (_) {}
+      });
+    }
+
+    // -----------------------------------------------------------------
+    // 1. SIDEBAR & NOTION-STYLE TREE HIERARCHY
+    // -----------------------------------------------------------------
+    const SB_COLLAPSED_SECTIONS = new Set();
+    const SB_EXPANDED_SHOPS = new Set();
+    const SB_EXPANDED_KB_CATS = new Set(['eeat', 'planning']);
+
+    window.toggleSidebarSection = secKey => {
+      if (SB_COLLAPSED_SECTIONS.has(secKey)) SB_COLLAPSED_SECTIONS.delete(secKey);
+      else SB_COLLAPSED_SECTIONS.add(secKey);
+      const body = $(`sbSecBody_${secKey}`);
+      const caret = $(`sbSecCaret_${secKey}`);
+      const isClosed = SB_COLLAPSED_SECTIONS.has(secKey);
+      if (body) body.style.display = isClosed ? 'none' : (secKey === 'content' || secKey === 'ops' ? 'flex' : 'block');
+      if (caret) caret.textContent = isClosed ? '▸' : '▾';
+    };
+
+    window.toggleSidebarShopTree = (pid, ev) => {
+      if (ev) ev.stopPropagation();
+      if (SB_EXPANDED_SHOPS.has(pid)) SB_EXPANDED_SHOPS.delete(pid);
+      else SB_EXPANDED_SHOPS.add(pid);
+      renderSidebar();
+    };
+
+    window.toggleSidebarKbNode = (catId, ev) => {
+      if (ev) ev.stopPropagation();
+      if (SB_EXPANDED_KB_CATS.has(catId)) SB_EXPANDED_KB_CATS.delete(catId);
+      else SB_EXPANDED_KB_CATS.add(catId);
+      renderSidebar();
+    };
+
+    window.selectKnowledgeFromSidebar = catId => {
+      if (typeof KB_VIEW_STATE !== 'undefined') {
+        KB_VIEW_STATE.selectedCatId = catId;
+        KB_VIEW_STATE.selectedKbId = '';
+      }
+      if (catId && catId !== '__all__' && catId !== '__platform__') {
+        SB_EXPANDED_KB_CATS.add(catId);
+      }
+      selectWorkspaceView('studio');
+      renderSidebar();
+    };
+
+    window.selectShopChannelFromSidebar = (pid, chId) => {
+      CURRENT_PAGE = pid;
+      SHOP_SUBTAB = 'plan';
+      ACTIVE_CHANNEL_ID = chId || '';
+      SB_EXPANDED_SHOPS.add(pid);
+      renderSidebar();
+      renderCurrentPage();
+    };
+
+    window.selectShopSubtabFromSidebar = (pid, subtab) => {
+      CURRENT_PAGE = pid;
+      SHOP_SUBTAB = subtab;
+      ACTIVE_CHANNEL_ID = '';
+      SB_EXPANDED_SHOPS.add(pid);
+      renderSidebar();
+      renderCurrentPage();
+    };
+
+    function _renderSidebarKnowledgeBranch(cats, knowledge, parentId = '') {
+      const children = cats.filter(c => (c.parent_id || '') === parentId);
+      if (!children.length) return '';
+      return children.map(c => {
+        const subCats = cats.filter(x => (x.parent_id || '') === c.id);
+        const hasKids = subCats.length > 0;
+        const isOpen = SB_EXPANDED_KB_CATS.has(c.id);
+        const isSel = CURRENT_PAGE === 'studio' && typeof KB_VIEW_STATE !== 'undefined' && KB_VIEW_STATE.selectedCatId === c.id;
+        const cnt = knowledge.filter(k => k.category === c.id).length;
+        return `
+          <div>
+            <div class="sb-tree-item ${isSel ? 'active' : ''}" onclick="selectKnowledgeFromSidebar('${esc(c.id)}')">
+              <span class="sb-tree-caret" onclick="${hasKids ? `toggleSidebarKbNode('${esc(c.id)}', event)` : 'event.stopPropagation()'}">
+                ${hasKids ? (isOpen ? '▾' : '▸') : '·'}
+              </span>
+              <span style="flex-shrink:0;">${esc(c.icon || '📁')}</span>
+              <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.name)}</span>
+              <span class="sb-tree-hover-act">
+                <button class="kb-mini-ico-btn" title="Thêm nhánh con" onclick="if(typeof kbOpenCategoryModal==='function') kbOpenCategoryModal('', '${esc(c.id)}', event)">+</button>
+              </span>
+              ${cnt ? `<span class="sb-cnt-badge">${cnt}</span>` : ''}
+            </div>
+            ${hasKids && isOpen ? `<div class="sb-tree-branch">${_renderSidebarKnowledgeBranch(cats, knowledge, c.id)}</div>` : ''}
+          </div>
+        `;
+      }).join('');
+    }
+
+    function renderSidebar() {
+      const all = STATE.all_posts || STATE.posts || [];
+      $('countAllPosts').textContent = all.length;
+      
+      const reviewCount = all.filter(p => p.status === 'review').length;
+      $('countReviewPosts').textContent = reviewCount;
+      const canApprove = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role) && hasTab('content');
+      $('btnBatchApproveTop').style.display = (canApprove && reviewCount > 0) ? 'inline-flex' : 'none';
+
+      $('countApprovedPosts').textContent = all.filter(p => p.status === 'approved').length;
+      $('countTrashPosts').textContent = STATE.trash_count || 0;
+      $('countDevTasks').textContent = (STATE.dev_tasks || []).length;
+      if ($('countOpsPending') && STATE.ops_stats) {
+        $('countOpsPending').textContent = (STATE.ops_stats.handoff_pending || 0) + (STATE.ops_stats.products_waiting_it || 0);
+      }
+      $('countPersonalNotes').textContent = STATE.personal_notes_count || 0;
+
+      document.querySelectorAll('.nav-item[data-nav]').forEach(el => {
+        el.classList.toggle('active', el.dataset.nav === CURRENT_PAGE);
+      });
+
+      // Render Notion Knowledge Tree in Sidebar
+      const kbMount = $('sidebarKnowledgeTree');
+      if (kbMount) {
+        const cats = STATE.knowledge_categories || [];
+        const kbItems = STATE.knowledge || [];
+        const skillsCnt = (STATE.skills || []).length;
+        const isAllKb = CURRENT_PAGE === 'studio' && (typeof KB_VIEW_STATE === 'undefined' || KB_VIEW_STATE.selectedCatId === '__all__');
+        const isPlatKb = CURRENT_PAGE === 'studio' && typeof KB_VIEW_STATE !== 'undefined' && KB_VIEW_STATE.selectedCatId === '__platform__';
+        kbMount.innerHTML = `
+          <div class="sb-tree-item ${isAllKb ? 'active' : ''}" onclick="selectKnowledgeFromSidebar('__all__')">
+            <span class="sb-tree-caret">·</span>
+            <span>🗂️</span>
+            <span style="flex:1;">Tất cả Tri Thức</span>
+            <span class="sb-cnt-badge">${kbItems.length}</span>
+          </div>
+          ${_renderSidebarKnowledgeBranch(cats, kbItems, '')}
+          <div class="sb-tree-item ${isPlatKb ? 'active' : ''}" onclick="selectKnowledgeFromSidebar('__platform__')">
+            <span class="sb-tree-caret">·</span>
+            <span>📱</span>
+            <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Skill Nền Tảng (MXH)</span>
+            <span class="sb-cnt-badge">${skillsCnt}</span>
+          </div>
+        `;
+      }
+
+      // Render Notion Shop Tree (Shop -> Channels & Sub-pages)
+      const devs = STATE.devices || [];
+      const PLAT_ICO = { fb: '📘', ig: '📸', threads: '🧵', tiktok: '🎬', web: '🌐' };
+      const PLAT_SHORT = { fb: 'FB', ig: 'IG', threads: 'TH', tiktok: 'TT', web: 'WEB' };
+      $('sidebarShopsList').innerHTML = (STATE.profiles || []).map(p => {
+        const shopPosts = all.filter(x => x.profile_id === p.id);
+        const isShopActive = CURRENT_PAGE === p.id;
+        if (isShopActive) SB_EXPANDED_SHOPS.add(p.id);
+        const isOpen = SB_EXPANDED_SHOPS.has(p.id);
+        const channels = p.channels || [];
+
+        const pDevs = devs.filter(d => d.profile_id === p.id);
+        const hasWarn = pDevs.some(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
+        const hasOnline = pDevs.some(d => d.is_online);
+        const dotHtml = hasWarn
+          ? '<span class="dev-dot warn" title="Cảnh báo: Thiết bị bị out nick / checkpoint"></span>'
+          : (hasOnline ? '<span class="dev-dot online" title="Đang có máy Content online"></span>' : '');
+
+        const branchesHtml = isOpen ? `
+          <div class="sb-tree-branch">
+            ${channels.map(ch => {
+              const chCnt = shopPosts.filter(x => x.channel_id === ch.id || (!x.channel_id && x.platform === ch.platform)).length;
+              const isChAct = isShopActive && SHOP_SUBTAB === 'plan' && ACTIVE_CHANNEL_ID === ch.id;
+              return `
+                <div class="sb-tree-subitem ${isChAct ? 'active' : ''}" onclick="selectShopChannelFromSidebar('${esc(p.id)}', '${esc(ch.id)}')">
+                  <span style="flex-shrink:0;">${PLAT_ICO[ch.platform] || '📱'}</span>
+                  <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${PLAT_SHORT[ch.platform] || ch.platform}: ${esc(ch.name)}</span>
+                  ${chCnt ? `<span class="sb-cnt-badge">${chCnt}</span>` : ''}
+                </div>
+              `;
+            }).join('')}
+            <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'brand_voice' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'brand_voice')">
+              <span>🎙️</span><span>Brand Voice & Kênh</span>
+            </div>
+            <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'shop_notes' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'shop_notes')">
+              <span>📝</span><span>Ghi chú Tiệm</span>
+            </div>
+          </div>
+        ` : '';
+
+        return `
+          <div>
+            <div class="sb-tree-item ${isShopActive && SHOP_SUBTAB === 'plan' && !ACTIVE_CHANNEL_ID ? 'active' : ''}" onclick="selectShopPage('${esc(p.id)}')">
+              <span class="sb-tree-caret" onclick="toggleSidebarShopTree('${esc(p.id)}', event)">${isOpen ? '▾' : '▸'}</span>
+              <span style="flex-shrink:0;">🏪</span>
+              <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</span>
+              ${dotHtml}
+              <span class="sb-cnt-badge">${shopPosts.length}</span>
+            </div>
+            ${branchesHtml}
+          </div>
+        `;
+      }).join('');
+      refreshIcons();
+    }
+
+    window.selectWorkspaceView = (key, preserveFilters = false) => {
+      CURRENT_PAGE = key;
+      SHOP_SUBTAB = 'plan';
+      if (!preserveFilters) {
+        FILTERS = { search: '', platform: '', pillar: '', status: '' };
+        if ($('filterSearchInput')) $('filterSearchInput').value = '';
+        if ($('filterPlatform')) $('filterPlatform').value = '';
+        if ($('filterPillar')) $('filterPillar').value = '';
+        if ($('filterStatus')) $('filterStatus').value = '';
+      }
+      renderSidebar();
+      renderCurrentPage();
+    };
+
+    window.selectShopPage = pid => {
+      CURRENT_PAGE = pid;
+      SHOP_SUBTAB = 'plan';
+      ACTIVE_CHANNEL_ID = '';
+      renderSidebar();
+      renderCurrentPage();
+    };
+
+    window.selectProfileChannel = chId => {
+      ACTIVE_CHANNEL_ID = chId || '';
+      renderSidebar();
+      renderCurrentPage();
+    };
+
+    window.switchShopSubTab = subtab => {
+      SHOP_SUBTAB = subtab;
+      document.querySelectorAll('.shop-nav-tab').forEach(t => t.classList.remove('active'));
+      const activeTab = document.querySelector(`.shop-nav-tab[data-subtab="${subtab}"]`);
+      if (activeTab) activeTab.classList.add('active');
+      renderSidebar();
+      renderCurrentPage();
+    };
+
+    function renderCurrentPage() {
+      const all = STATE.all_posts || STATE.posts || [];
+      let posts = all;
+      const isShop = !['home', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
+
+      $('shopSubTabsWrap').style.display = isShop ? 'flex' : 'none';
+      if ($('profileChannelBar')) $('profileChannelBar').style.display = 'none';
+
+      if (CURRENT_PAGE === 'studio') {
+        $('breadcrumbCurrent').textContent = 'Kho Tri Thức & Skill';
+        $('pageHeaderIcon').innerHTML = '📚';
+        $('pageHeaderTitle').textContent = 'Kho Tri Thức, Prompt & Skill Chung';
+        $('pageHeaderDesc').textContent = 'Bộ não dùng chung cho Người, Anti & GPT: chuẩn E-E-A-T, Prompt kế hoạch, Giọng văn và Skill từng nền tảng. Agent tự đọc từ đây khi viết hoặc sửa bài trong Kế hoạch.';
+        $('planControlsMount').style.display = 'none';
+        if (typeof renderContentStudioView === 'function') renderContentStudioView();
+        return;
+      } else if (CURRENT_PAGE === 'operation') {
+        $('breadcrumbCurrent').textContent = 'Vận hành (Operation)';
+        $('pageHeaderIcon').innerHTML = '⚡';
+        $('pageHeaderTitle').textContent = 'Khu Vận Hành & Bàn Giao (Operation Hub)';
+        $('pageHeaderDesc').textContent = 'Cầu nối chung giữa Content ↔ Dev / Ads / IT: Ánh xạ bài chạy Ads, bơm Traffic, Seeding và bàn giao lên Sản phẩm Web/Shopee.';
+        $('planControlsMount').style.display = 'none';
+        renderOperationHubView();
+        return;
+      } else if (CURRENT_PAGE === 'dev') {
+        $('breadcrumbCurrent').textContent = 'Dev & IT Hub';
+        $('pageHeaderIcon').innerHTML = '🛠️';
+        $('pageHeaderTitle').textContent = 'Dev & IT Hub';
+        $('pageHeaderDesc').textContent = 'Quản lý phần mềm nội bộ, web, POS, Shopee Tool, Automation, sửa lỗi (Bug) và phát triển tính năng mới.';
+        $('planControlsMount').style.display = 'none';
+        renderDevHubView();
+        return;
+      } else if (CURRENT_PAGE === 'private_notes') {
+        $('breadcrumbCurrent').textContent = 'Góc riêng của tôi';
+        $('pageHeaderIcon').innerHTML = '🔒';
+        $('pageHeaderTitle').textContent = `Góc Riêng Tư — ${CURRENT_USER?.display_name || ''}`;
+        $('pageHeaderDesc').textContent = 'Không gian ghi chú & cấu trúc làm việc hoàn toàn riêng tư (chỉ duy nhất tài khoản của bạn xem và sửa được).';
+        $('planControlsMount').style.display = 'none';
+        renderNotesWorkspace('personal', '');
+        return;
+      } else if (CURRENT_PAGE === 'admin_users') {
+        $('breadcrumbCurrent').textContent = 'Quản trị nhân sự';
+        $('pageHeaderIcon').innerHTML = '👥';
+        $('pageHeaderTitle').textContent = 'Quản Trị Nhân Sự & Phân Quyền Theo Tab';
+        $('pageHeaderDesc').textContent = 'Bật/tắt quyền truy cập từng Tab (Content, Dev & IT, Quản trị, Góc riêng tư) và phân công phạm vi Tiệm cho từng nhân viên.';
+        $('planControlsMount').style.display = 'none';
+        renderAdminUsersPage();
+        return;
+      } else if (CURRENT_PAGE === 'home') {
+        $('breadcrumbCurrent').textContent = 'Trang chủ';
+        $('pageHeaderIcon').innerHTML = '🏠';
+        $('pageHeaderTitle').textContent = 'Tổng Quan Hệ Thống Content';
+        $('pageHeaderDesc').textContent = 'Theo dõi số lượng Tiệm/Page, độ phủ bài viết hôm nay, phân bổ các nền tảng và hàng đợi cần duyệt ngay.';
+        $('planControlsMount').style.display = 'none';
+        renderHomeOverview(all);
+        return;
+      } else if (CURRENT_PAGE === 'trash') {
+        $('breadcrumbCurrent').textContent = 'Thùng rác';
+        $('pageHeaderIcon').innerHTML = '🗑️';
+        $('pageHeaderTitle').textContent = 'Thùng Rác (Bài Đã Xóa Mềm)';
+        $('pageHeaderDesc').textContent = 'Các bài viết bị xóa được giữ an toàn tại đây. Quản lý có thể khôi phục bất kỳ lúc nào.';
+        $('planControlsMount').style.display = 'none';
+        renderTrashView();
+        return;
+      } else if (CURRENT_PAGE === 'all') {
+        $('breadcrumbCurrent').textContent = 'Tất cả bài viết';
+        $('pageHeaderIcon').innerHTML = '📋';
+        $('pageHeaderTitle').textContent = 'Kế Hoạch Content Toàn Workspace';
+        $('pageHeaderDesc').textContent = 'Quản lý toàn bộ bài viết từ tất cả các tiệm. Xem dạng Bảng, Tiến độ Kanban hoặc Lịch tháng.';
+      } else if (CURRENT_PAGE === 'review') {
+        posts = all.filter(p => p.status === 'review');
+        $('breadcrumbCurrent').textContent = 'Hàng đợi chờ duyệt';
+        $('pageHeaderIcon').innerHTML = '⏳';
+        $('pageHeaderTitle').textContent = 'Phê Duyệt Content Theo Nền Tảng & Page';
+        $('pageHeaderDesc').textContent = 'Chọn Nền tảng → chọn Page ở danh mục bên trái để xem Lịch đăng bài và Bảng content chờ duyệt của riêng Page đó.';
+        $('planControlsMount').style.display = 'none';
+        if (typeof renderCategoryQueueWorkspace === 'function') renderCategoryQueueWorkspace('review', posts);
+        return;
+      } else if (CURRENT_PAGE === 'approved') {
+        posts = all.filter(p => p.status === 'approved');
+        $('breadcrumbCurrent').textContent = 'Sẵn sàng đăng';
+        $('pageHeaderIcon').innerHTML = '✅';
+        $('pageHeaderTitle').textContent = 'Bài Sẵn Sàng Đăng Theo Nền Tảng & Page';
+        $('pageHeaderDesc').textContent = 'Bài đã duyệt xong, phân loại theo Nền tảng & từng Page kèm Lịch đăng bài để đổ vào Chrome.';
+        $('planControlsMount').style.display = 'none';
+        if (typeof renderCategoryQueueWorkspace === 'function') renderCategoryQueueWorkspace('approved', posts);
+        return;
+      } else {
+        const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
+        posts = all.filter(p => p.profile_id === CURRENT_PAGE);
+        $('breadcrumbCurrent').textContent = shop ? shop.name : CURRENT_PAGE;
+        $('pageHeaderIcon').innerHTML = '🌿';
+        $('pageHeaderTitle').textContent = shop ? shop.name : 'Tiệm';
+        $('pageHeaderDesc').textContent = `Không gian nội dung riêng cho ${shop ? shop.name : ''}. Tag Eagle: #${shop ? shop.eagle_tag : ''} · Chrome: ${shop ? shop.chrome_profile_dir : ''}`;
+      }
+
+      if (isShop && SHOP_SUBTAB === 'brand_voice') {
+        $('planControlsMount').style.display = 'none';
+        renderShopBrandVoiceView();
+      } else if (isShop && SHOP_SUBTAB === 'shop_notes') {
+        $('planControlsMount').style.display = 'none';
+        renderNotesWorkspace('shop', CURRENT_PAGE);
+      } else {
+        $('planControlsMount').style.display = 'block';
+        if (isShop) {
+          const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
+          renderProfileChannelBar(shop, posts);
+          if (ACTIVE_CHANNEL_ID && shop) {
+            const selCh = (shop.channels || []).find(c => c.id === ACTIVE_CHANNEL_ID);
+            if (selCh) {
+              posts = posts.filter(p => p.channel_id === selCh.id || (!p.channel_id && p.platform === selCh.platform));
+            }
+          }
+        }
+        applyFiltersAndRender(posts);
+      }
+    }
+
+    function renderProfileChannelBar(shop, shopPosts) {
+      const bar = $('profileChannelBar');
+      if (!bar || !shop) return;
+      const channels = shop.channels || [];
+      bar.style.display = 'flex';
+      bar.innerHTML = `
+        <span style="font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;margin-right:2px;">Kênh trên Profile:</span>
+        <span class="ch-filter-pill ${!ACTIVE_CHANNEL_ID ? 'active' : ''}" onclick="selectProfileChannel('')">
+          Tất cả (${shopPosts.length})
+        </span>
+        ${channels.map(ch => {
+          const cnt = shopPosts.filter(p => p.channel_id === ch.id || (!p.channel_id && p.platform === ch.platform)).length;
+          return `
+            <span class="ch-filter-pill ${ACTIVE_CHANNEL_ID === ch.id ? 'active' : ''}" onclick="selectProfileChannel('${esc(ch.id)}')">
+              <span class="pill ${ch.platform}" style="padding:0 5px;font-size:9.5px;">${ch.platform.toUpperCase()}</span>
+              <span>${esc(ch.name)}</span>
+              <span style="font-size:10.5px;color:var(--text-dim);">(${cnt})</span>
+            </span>
+          `;
+        }).join('')}
+        <button class="btn-notion" style="margin-left:auto;padding:3px 9px;font-size:11.5px;" onclick="switchShopSubTab('brand_voice')">
+          <i data-lucide="plus"></i> Quản lý kênh
+        </button>
+      `;
+      refreshIcons();
+    }
+
+    // -----------------------------------------------------------------
+    // HOME OVERVIEW DASHBOARD (COMPACT 3-TIER CONTENT COMMAND CENTER)
+    // -----------------------------------------------------------------
+    let HOME_PAGE_SEARCH = '';
+
+    window.jumpToFilteredAll = (plat = '', st = '') => {
+      FILTERS = { search: '', platform: plat, pillar: '', status: st };
+      if ($('filterSearchInput')) $('filterSearchInput').value = '';
+      if ($('filterPlatform')) $('filterPlatform').value = plat;
+      if ($('filterPillar')) $('filterPillar').value = '';
+      if ($('filterStatus')) $('filterStatus').value = st;
+      selectWorkspaceView('all', true);
+    };
+
+    window.quickApproveFromHome = async (postId, ev) => {
+      if (ev) ev.stopPropagation();
+      try {
+        await req(`/api/posts/${postId}`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) });
+        toast('Đã duyệt bài nhanh!');
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.createNewPostForShop = async (pid, plat = 'fb', channelId = '') => {
+      const today = getLocalDateStr();
+      const prof = (STATE.profiles || []).find(p => p.id === pid);
+      if (!channelId && prof && (prof.channels || []).length) {
+        const matched = prof.channels.find(c => c.platform === plat && c.active !== false) || prof.channels[0];
+        if (matched) { plat = matched.platform; channelId = matched.id; }
+      }
+      try {
+        const newDoc = await req('/api/posts', {
+          method: 'POST',
+          body: JSON.stringify({
+            profile_id: pid,
+            platform: plat,
+            channel_id: channelId,
+            title: '',
+            caption: '',
+            pillar: 'knowledge',
+            scheduled_date: today,
+            scheduled_time: '09:00',
+            status: 'draft',
+            owner_agent: 'human',
+          }),
+        });
+        await loadData();
+        openSidePeek(newDoc.id);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.createMissingChannelDrafts = async () => {
+      const todayStr = getLocalDateStr();
+      const all = STATE.all_posts || STATE.posts || [];
+      const todayPosts = all.filter(p => p.scheduled_date === todayStr);
+      const items = [];
+      let slotIdx = 0;
+      (STATE.profiles || []).forEach(pr => {
+        const chs = (pr.channels || []).filter(c => c.active !== false);
+        const pToday = todayPosts.filter(p => p.profile_id === pr.id);
+        chs.forEach(ch => {
+          const covered = pToday.some(p => p.channel_id === ch.id || (!p.channel_id && p.platform === ch.platform));
+          if (!covered) {
+            const mins = 9 * 60 + (slotIdx * 15) % (12 * 60);
+            const hh = String(Math.floor(mins / 60)).padStart(2, '0');
+            const mm = String(mins % 60).padStart(2, '0');
+            items.push({
+              profile_id: pr.id,
+              platform: ch.platform,
+              channel_id: ch.id,
+              title: `[Cần viết hôm nay] ${pr.name} · ${ch.name}`,
+              caption: '',
+              pillar: 'knowledge',
+              scheduled_date: todayStr,
+              scheduled_time: `${hh}:${mm}`,
+              status: 'draft',
+              owner_agent: 'human',
+              next_actor: 'gpt',
+              handoff_note: 'Tạo khung trống từ Trang Chủ để Agent viết bù cho kênh thiếu hôm nay',
+            });
+            slotIdx++;
+          }
+        });
+      });
+      if (!items.length) return toast('✅ Toàn bộ các kênh đã có lịch hôm nay!');
+      try {
+        const res = await req('/api/posts/batch', { method: 'POST', body: JSON.stringify({ items }) });
+        toast(`⚡ Đã tạo sẵn ${res.created_count || items.length} khung bài cho các kênh thiếu (để Anti/GPT viết thẳng vào Kế hoạch)!`);
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    function _getNext7DaysEnd(todayStr) {
+      const d = new Date(todayStr + 'T00:00:00');
+      d.setDate(d.getDate() + 7);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return `${y}-${m}-${day}`;
+    }
+
+    function renderHomeOverview(all) {
+      const mount = $('dbViewMount');
+      const profiles = STATE.profiles || [];
+      const devices = STATE.devices || [];
+      const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
+      const todayStr = getLocalDateStr();
+      const next7Str = _getNext7DaysEnd(todayStr);
+      const canApprove = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
+      const PLAT_SHORT = { fb: 'FB', ig: 'IG', threads: 'TH', tiktok: 'TT', web: 'WEB' };
+
+      // 0. Critical Device Auth / Checkpoint Alerts
+      const warnDevices = devices.filter(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
+
+      // 1. Accurate Channel / Page Asset Counts by Platform
+      const chCounts = { fb: 0, ig: 0, threads: 0, tiktok: 0, web: 0 };
+      let totalActiveChannels = 0;
+      profiles.forEach(pr => {
+        const chs = pr.channels || [];
+        if (chs.length > 0) {
+          chs.forEach(c => {
+            if (c.active !== false && chCounts[c.platform] !== undefined) {
+              chCounts[c.platform] += 1;
+              totalActiveChannels += 1;
+            }
+          });
+        } else {
+          Object.entries(pr.accounts || {}).forEach(([k, v]) => {
+            if (v && String(v).trim() && chCounts[k] !== undefined) {
+              chCounts[k] += 1;
+              totalActiveChannels += 1;
+            }
+          });
+        }
+      });
+
+      // 2. Actionable Content Reminders
+      const overduePosts = all.filter(p => p.scheduled_date && p.scheduled_date < todayStr && p.status !== 'posted');
+      const todayPosts = all.filter(p => p.scheduled_date === todayStr);
+      const todayUnfinished = todayPosts.filter(p => p.status !== 'posted');
+      const reviewPosts = all.filter(p => p.status === 'review');
+      const readyPosts = all.filter(p => p.status === 'approved' || p.status === 'filled');
+
+      const seenIds = new Set();
+      const actionItems = [];
+      const pushAction = (post, tagLabel, tagCls) => {
+        if (seenIds.has(post.id)) return;
+        seenIds.add(post.id);
+        actionItems.push({ post, tagLabel, tagCls });
+      };
+      overduePosts.forEach(p => pushAction(p, `Quá hạn (${p.scheduled_date.slice(5)})`, 'err'));
+      todayUnfinished.forEach(p => pushAction(p, `Hôm nay ${p.scheduled_time || ''}`, 'warn'));
+      reviewPosts.forEach(p => pushAction(p, 'Chờ duyệt', 'review'));
+
+      // 3. Per-CHANNEL & Per-Profile Coverage Today & 7 Days
+      const missingChannelSlots = [];
+      const pageMetrics = profiles.map(pr => {
+        const pPosts = all.filter(p => p.profile_id === pr.id);
+        const pToday = pPosts.filter(p => p.scheduled_date === todayStr);
+        const pNext7 = pPosts.filter(p => p.scheduled_date && p.scheduled_date >= todayStr && p.scheduled_date <= next7Str);
+        const pOverdue = pPosts.filter(p => p.scheduled_date && p.scheduled_date < todayStr && p.status !== 'posted');
+        const pReview = pPosts.filter(p => p.status === 'review');
+        const chs = (pr.channels || []).filter(c => c.active !== false);
+
+        const chCoverage = chs.map(ch => {
+          const chTodayCnt = pToday.filter(p => p.channel_id === ch.id || (!p.channel_id && p.platform === ch.platform)).length;
+          if (chTodayCnt === 0) {
+            missingChannelSlots.push({ pr, ch });
+          }
+          return { ch, todayCount: chTodayCnt };
+        });
+
+        const pDevs = devices.filter(d => d.profile_id === pr.id);
+        const hasWarn = pDevs.some(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
+        const hasOnline = pDevs.some(d => d.is_online);
+        return { pr, pPosts, pToday, pNext7, pOverdue, pReview, chs, chCoverage, hasWarn, hasOnline };
+      });
+
+      const unconfiguredProfiles = pageMetrics.filter(m => m.chs.length === 0);
+      const missingPlanProfiles = pageMetrics.filter(m => m.pNext7.length === 0 || m.chs.length === 0);
+
+      // Count posts having E-E-A-T or Platform warnings across active queue
+      let auditWarnCount = 0;
+      if (typeof wbAuditPost === 'function') {
+        all.filter(p => p.status !== 'posted' && (p.caption || '').trim()).forEach(p => {
+          if (wbAuditPost(p).scoreCls !== 'ok') auditWarnCount++;
+        });
+      }
+
+      // Render Action List (Left Column)
+      const actionRowsHtml = actionItems.slice(0, 14).map(({ post, tagLabel, tagCls }) => {
+        const prof = pMap[post.profile_id] || { name: post.profile_id };
+        const stMeta = STATUS_MAP[post.status] || { label: post.status };
+        const audit = (typeof wbAuditPost === 'function' && (post.caption || '').trim()) ? wbAuditPost(post) : null;
+        const ownerTag = post.owner_agent === 'gpt' ? '💬 GPT' : (post.owner_agent === 'anti' ? '🤖 Anti' : (post.owner_agent === 'mcp_agent' ? '🤖 Agent' : '👤'));
+        return `
+          <div class="ov-task-row" onclick="openSidePeek('${post.id}')">
+            <span class="ov-urg-tag ${tagCls}">${esc(tagLabel)}</span>
+            <span class="pill ${post.platform}" style="font-size:9.5px;padding:1px 6px;">${post.platform.toUpperCase()}</span>
+            <div style="flex:1;min-width:0;">
+              <div style="font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(post.title || 'Chưa có tiêu đề')}</div>
+              <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(prof.name)} · ${ownerTag} · ${stMeta.label}</div>
+            </div>
+            ${audit && audit.scoreCls !== 'ok' ? `<span class="lint-pill ${audit.scoreCls}" style="padding:1px 6px;font-size:10px;">${audit.scoreLabel}</span>` : ''}
+            ${(canApprove && post.status === 'review')
+              ? `<button class="btn-notion primary" style="padding:3px 8px;font-size:11px;" onclick="quickApproveFromHome('${post.id}', event)">✓ Duyệt</button>`
+              : `<span class="pill status-${post.status}" style="font-size:10px;padding:2px 6px;">${stMeta.label}</span>`}
+          </div>
+        `;
+      }).join('') || `
+        <div style="padding:22px 12px;text-align:center;color:#6ee7b7;font-size:12.5px;">
+          ✅ Tuyệt vời! Không có kế hoạch nào bị trễ hạn hay tồn đọng cần xử lý ngay.
+        </div>
+      `;
+
+      // Render Missing Channels Today & Missing Plan (Right Column)
+      const missingTodayHtml = (missingChannelSlots.length || unconfiguredProfiles.length) ? [
+        ...missingChannelSlots.map(({ pr, ch }) => `
+          <div class="ov-missing-row">
+            <div style="min-width:0;flex:1;cursor:pointer;" onclick="selectShopChannelFromSidebar('${esc(pr.id)}', '${esc(ch.id)}')">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="pill ${ch.platform}" style="font-size:9.5px;padding:1px 5px;">${PLAT_SHORT[ch.platform] || ch.platform}</span>
+                <span style="font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(pr.name)}</span>
+              </div>
+              <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Kênh: ${esc(ch.name)}</div>
+            </div>
+            <button class="btn-notion primary" style="padding:3px 9px;font-size:11px;" onclick="createNewPostForShop('${esc(pr.id)}', '${esc(ch.platform)}', '${esc(ch.id)}')">+ Tạo bài</button>
+          </div>
+        `),
+        ...unconfiguredProfiles.map(m => `
+          <div class="ov-missing-row">
+            <div style="min-width:0;flex:1;cursor:pointer;" onclick="selectShopPage('${esc(m.pr.id)}')">
+              <div style="font-size:12.5px;font-weight:600;color:var(--text);">${esc(m.pr.name)}</div>
+              <div style="font-size:11px;color:#f87171;">⚠️ Chưa gắn kênh social nào</div>
+            </div>
+            <button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(m.pr.id)}', 'brand_voice')">⚙️ Gắn kênh</button>
+          </div>
+        `),
+      ].join('') : `<div style="font-size:12px;color:#6ee7b7;padding:6px 0;">✅ Toàn bộ ${totalActiveChannels} kênh trên ${profiles.length} Tiệm đều đã có lịch hôm nay!</div>`;
+
+      const missingPlanHtml = missingPlanProfiles.map(m => {
+        const reasons = [];
+        if (m.pNext7.length === 0) reasons.push('Trống lịch 7 ngày tới');
+        if (m.chs.length === 0) reasons.push('Chưa gắn kênh');
+        return `
+          <div class="ov-missing-row">
+            <div style="min-width:0;flex:1;cursor:pointer;" onclick="selectShopPage('${esc(m.pr.id)}')">
+              <div style="font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(m.pr.name)}</div>
+              <div style="font-size:11px;color:#fbbf24;">${reasons.join(' · ')}</div>
+            </div>
+            ${m.chs.length === 0
+              ? `<button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(m.pr.id)}', 'brand_voice')">⚙️ Gắn kênh</button>`
+              : `<button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopPage('${esc(m.pr.id)}')">📅 Xem lịch</button>`}
+          </div>
+        `;
+      }).join('') || `<div style="font-size:12px;color:#6ee7b7;padding:6px 0;">✅ Tất cả Page đều đã gắn kênh và có kế hoạch 7 ngày tới.</div>`;
+
+      // Render Compact All-Pages Matrix Table (Tier 3)
+      const q = (HOME_PAGE_SEARCH || '').toLowerCase();
+      const filteredMetrics = pageMetrics.filter(m => !q || m.pr.name.toLowerCase().includes(q) || m.pr.id.toLowerCase().includes(q));
+      const matrixRowsHtml = filteredMetrics.map(m => {
+        const chHtml = m.chs.length
+          ? m.chs.map(c => `<span class="mini-ch-tag pill ${c.platform}" title="${esc(c.name)}">${c.platform.toUpperCase()}</span>`).join('')
+          : `<span style="font-size:11px;color:#f87171;">Chưa gắn kênh</span>`;
+
+        const todayCellHtml = m.chCoverage.length
+          ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${m.chCoverage.map(({ ch, todayCount }) =>
+              todayCount > 0
+                ? `<span class="ov-ch-cov ok" title="${esc(ch.name)}: Đã có ${todayCount} bài hôm nay" onclick="selectShopChannelFromSidebar('${esc(m.pr.id)}', '${esc(ch.id)}')">${PLAT_SHORT[ch.platform] || ch.platform} ✓${todayCount > 1 ? todayCount : ''}</span>`
+                : `<span class="ov-ch-cov miss" title="${esc(ch.name)}: Thiếu bài hôm nay (bấm để tạo nhanh)" onclick="createNewPostForShop('${esc(m.pr.id)}', '${esc(ch.platform)}', '${esc(ch.id)}')">${PLAT_SHORT[ch.platform] || ch.platform} ✕</span>`
+            ).join('')}</div>`
+          : `<span class="ov-mini-badge warn">Chưa gắn kênh</span>`;
+
+        const next7Badge = m.pNext7.length > 0
+          ? `<span style="font-size:12px;font-weight:600;color:var(--text);">${m.pNext7.length} bài</span>`
+          : `<span class="ov-mini-badge err">Trống lịch</span>`;
+        const statusPieces = [];
+        if (m.hasWarn) statusPieces.push('<span style="color:#f87171;">⚠️ Out nick</span>');
+        else if (m.hasOnline) statusPieces.push('<span style="color:#34d399;">● Online</span>');
+        if (m.pOverdue.length) statusPieces.push(`<span style="color:#f87171;">${m.pOverdue.length} trễ</span>`);
+        if (m.pReview.length) statusPieces.push(`<span style="color:#fbbf24;">${m.pReview.length} chờ duyệt</span>`);
+        if (!statusPieces.length) statusPieces.push('<span style="color:var(--text-dim);">Ổn định</span>');
+
+        return `
+          <tr>
+            <td>
+              <div style="display:flex;align-items:center;gap:7px;cursor:pointer;" onclick="selectShopPage('${esc(m.pr.id)}')">
+                <i data-lucide="chrome" style="width:14px;height:14px;color:#60a5fa;flex-shrink:0;"></i>
+                <div>
+                  <div style="font-weight:600;color:var(--text);font-size:12.5px;">${esc(m.pr.name)}</div>
+                  <div style="font-size:10.5px;color:var(--text-dim);">${esc(m.pr.chrome_profile_dir)} · ${m.pPosts.length} tổng bài</div>
+                </div>
+              </div>
+            </td>
+            <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${chHtml}</div></td>
+            <td>${todayCellHtml}</td>
+            <td>${next7Badge}</td>
+            <td style="font-size:11.5px;">${statusPieces.join(' · ')}</td>
+            <td style="text-align:right;white-space:nowrap;">
+              <button class="btn-notion primary" style="padding:3px 8px;font-size:11px;" onclick="createNewPostForShop('${esc(m.pr.id)}')">+ Tạo bài</button>
+              <button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopPage('${esc(m.pr.id)}')">Kế hoạch</button>
+              <button class="btn-notion" style="padding:3px 6px;font-size:11px;" onclick="openChromeProf('${esc(m.pr.chrome_profile_dir)}')" title="Mở Chrome"><i data-lucide="external-link" style="width:12px;height:12px;"></i></button>
+            </td>
+          </tr>
+        `;
+      }).join('') || `<tr><td colspan="6" style="text-align:center;color:var(--text-dim);padding:16px;">Không tìm thấy Page phù hợp.</td></tr>`;
+
+      // 3-Pillar Strip (Operation + Dev & IT)
+      const opsStats = STATE.ops_stats || {};
+      const devTasks = STATE.dev_tasks || [];
+      const devOpenCnt = devTasks.filter(t => t.status !== 'done').length;
+      const devHighCnt = devTasks.filter(t => t.status !== 'done' && t.priority === 'high').length;
+      const showOps = hasTab('operation');
+      const showDev = hasTab('dev');
+      const pillarHtml = (showOps || showDev) ? `
+        <div class="ov-pillar-bar">
+          <span class="ov-strip-label">NHỊP 3 TRỤ CỘT</span>
+          ${showOps ? `
+            <span class="ov-asset-pill" style="${(opsStats.handoff_pending || opsStats.products_waiting_it || opsStats.products_issue) ? 'border-color:rgba(251,191,36,0.45);color:#fde68a;' : ''}" onclick="selectWorkspaceView('operation')">
+              ⚡ Vận hành (Operation): <b>${opsStats.handoff_pending || 0}</b> chờ Ads/Seeding · <b>${opsStats.products_waiting_it || 0}</b> SP chờ IT${opsStats.products_issue ? ` · <span style="color:#fca5a5;">${opsStats.products_issue} lỗi</span>` : ''}
+            </span>
+          ` : ''}
+          ${showDev ? `
+            <span class="ov-asset-pill" style="${devHighCnt ? 'border-color:rgba(248,113,113,0.45);' : ''}" onclick="selectWorkspaceView('dev')">
+              🛠️ Dev & IT Hub: <b>${devOpenCnt}</b> task đang mở${devHighCnt ? ` · <span style="color:#fca5a5;">${devHighCnt} ưu tiên cao</span>` : ''}
+            </span>
+          ` : ''}
+        </div>
+      ` : '';
+
+      const warnBannerHtml = warnDevices.length ? `
+        <div class="ov-crit-banner">
+          <div>
+            <b>🚨 Cảnh báo Nick Chrome:</b> Có <b>${warnDevices.length}</b> thiết bị đang báo <b>out nick / checkpoint</b> (${warnDevices.map(d => `${esc(d.machine_label || d.device_id)}: ${esc(d.auth_state)}`).join(', ')}).
+          </div>
+          <button class="btn-notion" style="padding:4px 10px;font-size:11.5px;border-color:rgba(248,113,113,0.5);" onclick="drawerProfiles.classList.add('open')">Kiểm tra Chrome Profile ↗</button>
+        </div>
+      ` : '';
+
+      mount.innerHTML = `
+        <div class="home-wrap" style="gap:12px;">
+          ${warnBannerHtml}
+
+          <!-- TIER 1: COMPACT ASSET & ALERT STRIP -->
+          <div class="ov-strip">
+            <div class="ov-strip-group">
+              <span class="ov-strip-label">TÀI SẢN KÊNH</span>
+              <span class="ov-asset-pill" onclick="drawerProfiles.classList.add('open')" title="Quản lý Chrome Profiles">🏢 <b>${profiles.length}</b> Profiles</span>
+              <span class="ov-asset-pill fb" onclick="jumpToFilteredAll('fb','')">📘 <b>${chCounts.fb}</b> Facebook</span>
+              <span class="ov-asset-pill ig" onclick="jumpToFilteredAll('ig','')">📸 <b>${chCounts.ig}</b> Instagram</span>
+              <span class="ov-asset-pill threads" onclick="jumpToFilteredAll('threads','')">🧵 <b>${chCounts.threads}</b> Threads</span>
+              <span class="ov-asset-pill tiktok" onclick="jumpToFilteredAll('tiktok','')">🎬 <b>${chCounts.tiktok}</b> TikTok</span>
+            </div>
+            <div class="ov-strip-group">
+              <span class="ov-alert-pill ${overduePosts.length ? 'err' : 'ok'}" onclick="selectWorkspaceView('all')">🔴 Trễ hạn: <b>${overduePosts.length}</b></span>
+              <span class="ov-alert-pill ${missingChannelSlots.length ? 'warn' : 'ok'}" onclick="$('homeMissingChannelsBox')?.scrollIntoView({behavior:'smooth'})">🟡 Thiếu kênh hôm nay: <b>${missingChannelSlots.length}/${totalActiveChannels}</b></span>
+              ${auditWarnCount ? `<span class="ov-alert-pill warn" onclick="selectWorkspaceView('review')">⚠️ Lỗi chuẩn/E-E-A-T: <b>${auditWarnCount}</b></span>` : ''}
+              <span class="ov-alert-pill ${reviewPosts.length ? 'warn' : 'ok'}" onclick="selectWorkspaceView('review')">⏳ Chờ duyệt: <b>${reviewPosts.length}</b></span>
+              <span class="ov-alert-pill ok" onclick="selectWorkspaceView('approved')">✅ Sẵn sàng: <b>${readyPosts.length}</b></span>
+            </div>
+          </div>
+
+          ${pillarHtml}
+
+          <!-- TIER 2: 2-COLUMN CONTENT REMINDER CENTER -->
+          <div class="ov-action-grid">
+            <div class="home-panel" style="padding:14px;">
+              <div class="home-panel-head" style="margin-bottom:10px;">
+                <h3 class="home-panel-title" style="font-size:13.5px;">🚨 Kế Hoạch Chưa Hoàn Thành (${actionItems.length})</h3>
+                <button class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="selectWorkspaceView('all')">Xem tất cả ↗</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:6px;max-height:330px;overflow-y:auto;">
+                ${actionRowsHtml}
+              </div>
+            </div>
+
+            <div class="home-panel" id="homeMissingChannelsBox" style="padding:14px;display:flex;flex-direction:column;gap:12px;">
+              <div>
+                <div class="home-panel-head" style="margin-bottom:8px;">
+                  <h3 class="home-panel-title" style="font-size:13.5px;">🟡 Kênh Thiếu Bài Hôm Nay (${missingChannelSlots.length} kênh)</h3>
+                  ${missingChannelSlots.length ? `<button class="btn-notion primary" style="padding:3px 9px;font-size:11px;" onclick="createMissingChannelDrafts()" title="Tạo sẵn khung nháp hôm nay cho từng kênh thiếu để Anti/GPT viết thẳng vào Kế hoạch">⚡ Tạo sẵn khung (${missingChannelSlots.length})</button>` : ''}
+                </div>
+                <div style="display:flex;flex-direction:column;gap:5px;max-height:175px;overflow-y:auto;">
+                  ${missingTodayHtml}
+                </div>
+              </div>
+
+              <div style="border-top:1px solid var(--border);padding-top:10px;">
+                <div class="home-panel-head" style="margin-bottom:8px;">
+                  <h3 class="home-panel-title" style="font-size:13.5px;">🟠 Thiếu Kế Hoạch Tuần / Chưa Gắn Kênh (${missingPlanProfiles.length})</h3>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:5px;max-height:125px;overflow-y:auto;">
+                  ${missingPlanHtml}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TIER 3: COMPACT ALL-PAGES MATRIX TABLE -->
+          <div class="home-panel" style="padding:14px;">
+            <div class="home-panel-head" style="margin-bottom:10px;gap:10px;flex-wrap:wrap;">
+              <h3 class="home-panel-title" style="font-size:13.5px;">📋 Tình Trạng Tất Cả Page & Từng Kênh (${profiles.length} Tiệm · ${totalActiveChannels} Kênh)</h3>
+              <div style="display:flex;align-items:center;gap:8px;margin-left:auto;">
+                <input class="filter-select" style="width:200px;padding:4px 9px;font-size:11.5px;" placeholder="🔍 Tìm nhanh tên Page..." value="${esc(HOME_PAGE_SEARCH)}" oninput="HOME_PAGE_SEARCH=this.value;renderHomeOverview(STATE.all_posts||STATE.posts||[])">
+                <button class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="promptAddShop()">
+                  <i data-lucide="plus"></i> Thêm Tiệm
+                </button>
+              </div>
+            </div>
+            <div class="notion-table-wrap">
+              <table class="notion-table ov-compact-table">
+                <thead>
+                  <tr>
+                    <th>Tiệm / Chrome Profile</th>
+                    <th>Kênh đang gắn</th>
+                    <th>Hôm nay theo kênh (${todayStr.slice(5)})</th>
+                    <th>7 ngày tới</th>
+                    <th>Tình trạng</th>
+                    <th style="text-align:right;">Thao tác</th>
+                  </tr>
+                </thead>
+                <tbody>${matrixRowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+      refreshIcons();
+    }
+
+    // -----------------------------------------------------------------
+    // MULTI-CHANNEL MANAGER & BRAND VOICE SUB-PAGE
+    // -----------------------------------------------------------------
+    function renderShopBrandVoiceView() {
+      const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
+      if (!shop) return;
+      const mount = $('dbViewMount');
+      const channels = shop.channels || [];
+
+      mount.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:18px;">
+          <!-- 1. QUẢN LÝ CÁC KÊNH LOG CHUNG TRÊN PROFILE NÀY -->
+          <div class="brand-voice-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:12px;">
+              <div>
+                <h2 style="font-size:17px;font-weight:700;margin:0 0 4px 0;">📺 Các Kênh Social Đăng Nhập Trên Profile Này</h2>
+                <span style="font-size:12.5px;color:var(--text-muted);">1 Chrome Profile có thể log cùng lúc nhiều kênh Facebook, Threads, TikTok, Instagram, Website.</span>
+              </div>
+              <span class="pill" style="background:rgba(59,130,246,0.14);color:#93c5fd;">${channels.length} kênh</span>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              ${channels.map((ch, idx) => `
+                <div class="channel-mgr-row">
+                  <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                    <span class="pill ${ch.platform}">${ch.platform.toUpperCase()}</span>
+                    <div style="min-width:0;flex:1;">
+                      <div style="font-weight:600;font-size:13px;">${esc(ch.name)}</div>
+                      <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(ch.url || '')}</div>
+                    </div>
+                  </div>
+                  <div style="display:flex;gap:6px;">
+                    ${ch.url ? `<a class="btn-notion" style="text-decoration:none;padding:4px 8px;font-size:11px;" href="${esc(ch.url)}" target="_blank">Mở link ↗</a>` : ''}
+                    <button class="btn-notion danger" style="padding:4px 8px;font-size:11px;" onclick="removeProfileChannel(${idx})">Xóa</button>
+                  </div>
+                </div>
+              `).join('') || '<div style="font-size:12px;color:var(--text-dim);padding:12px;text-align:center;">Chưa có kênh nào. Thêm kênh Facebook / Threads / TikTok / IG bên dưới.</div>'}
+            </div>
+
+            <div style="border-top:1px solid var(--border-subtle);padding-top:12px;display:grid;grid-template-columns:140px 1fr 1fr auto;gap:8px;align-items:center;">
+              <select id="newChPlatform" class="filter-select" style="width:100%;">
+                <option value="fb">Facebook</option>
+                <option value="threads">Threads</option>
+                <option value="tiktok">TikTok</option>
+                <option value="ig">Instagram</option>
+                <option value="web">Website</option>
+              </select>
+              <input id="newChName" class="brand-input" placeholder="Tên Page / @handle (vd: TikTok Mụn)">
+              <input id="newChUrl" class="brand-input" placeholder="Link kênh (tùy chọn)">
+              <button class="btn-notion primary" onclick="addProfileChannel()">
+                <i data-lucide="plus"></i> Thêm kênh
+              </button>
+            </div>
+          </div>
+
+          <!-- 2. BRAND VOICE & CẤU HÌNH PROFILE -->
+          <div class="brand-voice-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:12px;">
+              <div>
+                <h2 style="font-size:17px;font-weight:700;margin:0 0 4px 0;">🎙️ Brand Voice & Cấu Hình Profile</h2>
+                <span style="font-size:12.5px;color:var(--text-muted);">Quy tắc viết, tôn giọng và thông tin đồng bộ Eagle / Chrome.</span>
+              </div>
+              <button class="btn-notion primary" onclick="saveCurrentShopSettings()">
+                <i data-lucide="save"></i> Lưu Cấu Hình
+              </button>
+            </div>
+
+            <div class="brand-field-group">
+              <label><i data-lucide="sparkles" style="color:#c084fc;"></i> Tôn giọng & Tính cách thương hiệu (Brand Persona):</label>
+              <textarea id="editBrandVoice" class="notion-textarea-canvas" style="min-height:140px;" placeholder="Ví dụ: Giọng văn dịu dàng, chuyên gia da liễu...">${esc(shop.brand_voice || '')}</textarea>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+              <div class="brand-field-group">
+                <label><i data-lucide="tag"></i> Thẻ Tag kho ảnh Eagle:</label>
+                <input id="editEagleTag" class="brand-input" value="${esc(shop.eagle_tag || '')}" placeholder="khai_hoan">
+              </div>
+              <div class="brand-field-group">
+                <label><i data-lucide="chrome"></i> Nhãn Chrome Profile gợi ý:</label>
+                <input id="editChromeDir" class="brand-input" value="${esc(shop.chrome_profile_dir || '')}" placeholder="Default hoặc Profile 1">
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      refreshIcons();
+    }
+
+    window.addProfileChannel = async () => {
+      const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
+      if (!shop) return;
+      const platform = $('newChPlatform').value;
+      const name = ($('newChName').value || '').trim();
+      const url = ($('newChUrl').value || '').trim();
+      if (!name) return toast('Nhập tên Page hoặc @handle của kênh!');
+      const updatedChannels = [...(shop.channels || []), { platform, name, url, active: true }];
+      try {
+        await req('/api/profiles', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: shop.id,
+            name: shop.name,
+            brand_voice: shop.brand_voice,
+            eagle_tag: shop.eagle_tag,
+            chrome_profile_dir: shop.chrome_profile_dir,
+            channels: updatedChannels,
+          }),
+        });
+        toast(`✅ Đã thêm kênh ${platform.toUpperCase()}: ${name}`);
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.removeProfileChannel = async idx => {
+      const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
+      if (!shop || !confirm('Xóa kênh này khỏi Profile?')) return;
+      const updatedChannels = (shop.channels || []).filter((_, i) => i !== idx);
+      try {
+        await req('/api/profiles', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: shop.id,
+            name: shop.name,
+            brand_voice: shop.brand_voice,
+            eagle_tag: shop.eagle_tag,
+            chrome_profile_dir: shop.chrome_profile_dir,
+            channels: updatedChannels,
+          }),
+        });
+        toast('Đã xóa kênh');
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.saveCurrentShopSettings = async () => {
+      const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
+      if (!shop) return;
+      try {
+        await req('/api/profiles', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: shop.id,
+            name: shop.name,
+            brand_voice: $('editBrandVoice').value,
+            eagle_tag: $('editEagleTag').value,
+            chrome_profile_dir: $('editChromeDir').value,
+            channels: shop.channels || [],
+          })
+        });
+        toast('✅ Đã lưu cấu hình và Brand Voice thành công!');
+        loadData();
+      } catch (e) { toast('Lỗi lưu: ' + e.message); }
+    };
+
+    // -----------------------------------------------------------------
+    // 2. DATABASE VIEWS & FILTERS
+    // -----------------------------------------------------------------
+    window.onFilterChanged = () => {
+      FILTERS.search = ($('filterSearchInput').value || '').trim();
+      FILTERS.platform = $('filterPlatform').value;
+      FILTERS.pillar = $('filterPillar').value;
+      FILTERS.status = $('filterStatus').value;
+      FILTERS.groupBy = $('filterGroupBy')?.value || '';
+      renderCurrentPage();
+    };
+
+    window.clearFilters = () => {
+      $('filterSearchInput').value = '';
+      $('filterPlatform').value = '';
+      $('filterPillar').value = '';
+      $('filterStatus').value = '';
+      if ($('filterGroupBy')) $('filterGroupBy').value = '';
+      FILTERS = { search: '', platform: '', pillar: '', status: '', groupBy: '' };
+      renderCurrentPage();
+    };
+
+    function applyFiltersAndRender(posts) {
+      const hasFilter = Boolean(FILTERS.search || FILTERS.platform || FILTERS.pillar || FILTERS.status);
+      $('btnClearFilters').style.display = hasFilter ? 'inline-flex' : 'none';
+
+      let filtered = posts.filter(p => {
+        if (FILTERS.platform && p.platform !== FILTERS.platform) return false;
+        if (FILTERS.pillar && p.pillar !== FILTERS.pillar) return false;
+        if (FILTERS.status && p.status !== FILTERS.status) return false;
+        if (FILTERS.search) {
+          const q = FILTERS.search.toLowerCase();
+          const matchTitle = (p.title || '').toLowerCase().includes(q);
+          const matchCap = (p.caption || '').toLowerCase().includes(q);
+          if (!matchTitle && !matchCap) return false;
+        }
+        return true;
+      });
+
+      $('filterCountBadge').textContent = hasFilter
+        ? `Hiển thị ${filtered.length}/${posts.length} bài`
+        : `${posts.length} bài`;
+
+      renderDbView(filtered);
+    }
+
+    window.switchDbTab = tab => {
+      DB_VIEW = tab;
+      document.querySelectorAll('.db-tab').forEach(t => t.classList.remove('active'));
+      const target = document.querySelector(`.db-tab[data-view="${tab}"]`);
+      if (target) target.classList.add('active');
+      renderCurrentPage();
+    };
+
+    function renderDbView(posts) {
+      const pMap = Object.fromEntries(STATE.profiles.map(p => [p.id, p]));
+      const mount = $('dbViewMount');
+
+      if (DB_VIEW === 'table') {
+        renderTableView(mount, posts, pMap);
+      } else if (DB_VIEW === 'kanban') {
+        renderKanbanView(mount, posts, pMap);
+      } else if (DB_VIEW === 'calendar') {
+        renderCalendarView(mount, posts, pMap);
+      }
+    }
+
+    // -----------------------------------------------------------------
+    // TABLE VIEW (WITH SORT & GROUP BY)
+    // -----------------------------------------------------------------
+    window.toggleTableSort = key => {
+      if (TABLE_SORT.key === key) {
+        TABLE_SORT.dir = TABLE_SORT.dir === 'asc' ? 'desc' : 'asc';
+      } else {
+        TABLE_SORT = { key, dir: 'asc' };
+      }
+      renderCurrentPage();
+    };
+
+    function _renderTableRow(p, pMap, uMap) {
+      const prof = pMap[p.profile_id] || { name: p.profile_id };
+      const pillarName = PILLAR_MAP[p.pillar] || 'Chuyên môn';
+      const pillarClass = `pillar-${p.pillar || 'knowledge'}`;
+      const firstMedia = (p.media && p.media[0]) || null;
+      const thumbSrc = firstMedia ? (firstMedia.url || (firstMedia.path ? `/api/image?path=${encodeURIComponent(firstMedia.path)}` : '')) : (p.image_path ? `/api/image?path=${encodeURIComponent(p.image_path)}` : '');
+      const thumbHtml = thumbSrc
+        ? (firstMedia?.type === 'video'
+            ? `<span style="font-size:16px;" title="Video">🎬</span>`
+            : `<img src="${thumbSrc}" class="table-thumb" alt="" onclick="event.stopPropagation(); window.open('${thumbSrc}', '_blank')">`)
+        : `<span style="font-size:18px;">📄</span>`;
+      const assigneeName = uMap[p.assignee_id] || p.owner_agent || '—';
+      return `
+        <tr data-id="${p.id}">
+          <td>
+            <div style="display:flex;gap:4px;">
+              <span class="open-row-btn" onclick="openSidePeek('${p.id}')" title="Mở soạn bài"><i data-lucide="file-edit" style="width:12px;height:12px;"></i></span>
+              <span class="open-row-btn" onclick="openDuplicateModal('${p.id}')" title="Nhân bản bài này"><i data-lucide="copy" style="width:12px;height:12px;"></i></span>
+            </div>
+          </td>
+          <td>
+            <div class="table-title-cell" onclick="openSidePeek('${p.id}')">
+              ${thumbHtml}
+              <span>${esc(p.title || 'Chưa có tiêu đề')}</span>
+              ${(p.media && p.media.length > 1) ? `<span class="pill" style="font-size:10px;padding:1px 5px;">+${p.media.length} media</span>` : ''}
+            </div>
+          </td>
+          <td><span style="font-size:12.5px;color:var(--text-muted);font-weight:500;">${esc(prof.name)}</span></td>
+          <td><span class="pill ${p.platform}">${p.platform.toUpperCase()}</span></td>
+          <td><span class="pill ${pillarClass}">${pillarName}</span></td>
+          <td><span style="font-size:12px;color:var(--text-muted);">${esc(p.scheduled_date)} ${esc(p.scheduled_time || '')}</span></td>
+          <td>
+            <span class="pill status-${p.status}" onclick="quickCycleStatus('${p.id}', '${p.status}')" style="cursor:pointer;" title="Bấm để đổi nhanh trạng thái">
+              <span class="status-dot"></span>
+              ${(STATUS_MAP[p.status]||{}).label || p.status}
+            </span>
+          </td>
+          <td><span style="font-size:12px;color:var(--text-dim);">${esc(assigneeName)}</span></td>
+        </tr>
+      `;
+    }
+
+    function renderTableView(mount, posts, pMap) {
+      const uMap = Object.fromEntries((STATE.users || []).map(u => [u.id, u.display_name]));
+      const sorted = [...posts].sort((a, b) => {
+        const k = TABLE_SORT.key;
+        const va = String(k === 'scheduled_date' ? `${a.scheduled_date || ''} ${a.scheduled_time || ''}` : (a[k] || '')).toLowerCase();
+        const vb = String(k === 'scheduled_date' ? `${b.scheduled_date || ''} ${b.scheduled_time || ''}` : (b[k] || '')).toLowerCase();
+        return TABLE_SORT.dir === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va);
+      });
+
+      const arrow = k => TABLE_SORT.key === k ? (TABLE_SORT.dir === 'asc' ? ' ↑' : ' ↓') : '';
+      let bodyRowsHtml = '';
+
+      if (!sorted.length) {
+        bodyRowsHtml = '<tr><td colspan="8" style="text-align:center;padding:32px;color:var(--text-muted);">Không tìm thấy bài viết phù hợp bộ lọc.</td></tr>';
+      } else if (FILTERS.groupBy) {
+        const groups = {};
+        sorted.forEach(p => {
+          const gKey = p[FILTERS.groupBy] || 'other';
+          (groups[gKey] = groups[gKey] || []).push(p);
+        });
+        bodyRowsHtml = Object.entries(groups).map(([gKey, items]) => {
+          let label = gKey;
+          if (FILTERS.groupBy === 'status') label = `${(STATUS_MAP[gKey]||{}).icon || ''} ${(STATUS_MAP[gKey]||{}).label || gKey}`;
+          else if (FILTERS.groupBy === 'profile_id') label = `🌿 ${(pMap[gKey]||{}).name || gKey}`;
+          else if (FILTERS.groupBy === 'pillar') label = `🏛️ ${PILLAR_MAP[gKey] || gKey}`;
+          return `
+            <tr class="table-group-row"><td colspan="8">${esc(label)} <span style="color:var(--text-dim);font-weight:500;">(${items.length} bài)</span></td></tr>
+            ${items.map(p => _renderTableRow(p, pMap, uMap)).join('')}
+          `;
+        }).join('');
+      } else {
+        bodyRowsHtml = sorted.map(p => _renderTableRow(p, pMap, uMap)).join('');
+      }
+
+      mount.innerHTML = `
+        <div class="notion-table-wrap">
+          <table class="notion-table">
+            <thead>
+              <tr>
+                <th style="width:75px;">Thao tác</th>
+                <th class="sort-th" onclick="toggleTableSort('title')">Tên bài viết${arrow('title')}</th>
+                <th class="sort-th" onclick="toggleTableSort('profile_id')">Tiệm / Page${arrow('profile_id')}</th>
+                <th class="sort-th" onclick="toggleTableSort('platform')">Nền tảng${arrow('platform')}</th>
+                <th class="sort-th" onclick="toggleTableSort('pillar')">Tuyến bài${arrow('pillar')}</th>
+                <th class="sort-th" onclick="toggleTableSort('scheduled_date')">Lịch hẹn${arrow('scheduled_date')}</th>
+                <th class="sort-th" onclick="toggleTableSort('status')">Trạng thái${arrow('status')}</th>
+                <th>Phụ trách</th>
+              </tr>
+            </thead>
+            <tbody>${bodyRowsHtml}</tbody>
+          </table>
+        </div>
+      `;
+      refreshIcons();
+    }
+
+    // -----------------------------------------------------------------
+    // KANBAN BOARD VIEW (DRAG & DROP)
+    // -----------------------------------------------------------------
+    function renderKanbanView(mount, posts, pMap) {
+      const columns = [
+        { key: 'idea', label: 'Ý tưởng', icon: '💡' },
+        { key: 'draft', label: 'Bản nháp', icon: '📝' },
+        { key: 'review', label: 'Chờ duyệt', icon: '⏳' },
+        { key: 'approved', label: 'Đã duyệt', icon: '✅' },
+        { key: 'filled', label: 'Sẵn sàng đăng', icon: '⚡' },
+        { key: 'posted', label: 'Đã lên sóng', icon: '🎉' }
+      ];
+
+      const byStatus = {};
+      columns.forEach(c => byStatus[c.key] = []);
+      posts.forEach(p => {
+        if (!byStatus[p.status]) byStatus[p.status] = [];
+        byStatus[p.status].push(p);
+      });
+
+      mount.innerHTML = `
+        <div class="kanban-board">
+          ${columns.map(col => {
+            const colPosts = byStatus[col.key] || [];
+            return `
+              <div class="kanban-col">
+                <div class="kanban-col-header">
+                  <span>${col.icon} ${col.label}</span>
+                  <span class="kanban-col-count">${colPosts.length}</span>
+                </div>
+                <div class="kanban-col-body" 
+                     data-col="${col.key}"
+                     ondragover="onColDragOver(event)" 
+                     ondragleave="onColDragLeave(event)" 
+                     ondrop="onColDrop(event, '${col.key}')">
+                  ${colPosts.map(p => {
+                    const prof = pMap[p.profile_id] || { name: p.profile_id };
+                    const thumb = p.image_path
+                      ? `<img src="/api/image?path=${encodeURIComponent(p.image_path)}" class="kanban-card-thumb" onclick="openSidePeek('${p.id}')">`
+                      : '';
+                    return `
+                      <div class="kanban-card" 
+                           draggable="true" 
+                           ondragstart="onCardDragStart(event, '${p.id}')"
+                           ondragend="onCardDragEnd(event)">
+                        <div class="kanban-card-top">
+                          <span class="pill ${p.platform}">${p.platform.toUpperCase()}</span>
+                          <span style="font-size:11px;color:var(--text-dim);">${esc(p.scheduled_date.slice(5))} ${esc(p.scheduled_time || '')}</span>
+                        </div>
+                        ${thumb}
+                        <div class="kanban-card-title" onclick="openSidePeek('${p.id}')">
+                          ${esc(p.title || p.caption.slice(0, 50) || 'Chưa có tiêu đề')}
+                        </div>
+                        <div class="kanban-card-meta">
+                          <span>${esc(prof.name)}</span>
+                          <div class="kanban-card-actions">
+                            <button class="btn-notion" style="padding:2px 6px;font-size:10px;" onclick="openDuplicateModal('${p.id}')" title="Nhân bản">
+                              <i data-lucide="copy" style="width:11px;height:11px;"></i>
+                            </button>
+                            <button class="btn-notion" style="padding:2px 6px;font-size:10px;" onclick="openSidePeek('${p.id}')" title="Mở sửa">
+                              <i data-lucide="edit-3" style="width:11px;height:11px;"></i>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    `;
+                  }).join('')}
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+      refreshIcons();
+    }
+
+    window.onCardDragStart = (e, postId) => {
+      DRAGGED_POST_ID = postId;
+      e.target.classList.add('dragging');
+      e.dataTransfer.setData('text/plain', postId);
+      e.dataTransfer.effectAllowed = 'move';
+    };
+
+    window.onCardDragEnd = e => {
+      e.target.classList.remove('dragging');
+      document.querySelectorAll('.kanban-col-body').forEach(el => el.classList.remove('drag-over'));
+      DRAGGED_POST_ID = null;
+    };
+
+    window.onColDragOver = e => {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      e.currentTarget.classList.add('drag-over');
+    };
+
+    window.onColDragLeave = e => {
+      e.currentTarget.classList.remove('drag-over');
+    };
+
+    window.onColDrop = async (e, newStatus) => {
+      e.preventDefault();
+      e.currentTarget.classList.remove('drag-over');
+      const postId = e.dataTransfer.getData('text/plain') || DRAGGED_POST_ID;
+      if (!postId) return;
+
+      try {
+        await req(`/api/posts/${postId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: newStatus })
+        });
+        toast(`Đã chuyển sang "${STATUS_MAP[newStatus]?.label || newStatus}"`);
+        loadData();
+      } catch (err) {
+        toast('Lỗi cập nhật: ' + err.message);
+      }
+    };
+
+    window.quickCycleStatus = async (postId, currentStatus) => {
+      const order = ['idea', 'draft', 'review', 'approved', 'filled', 'posted'];
+      const nextIdx = (order.indexOf(currentStatus) + 1) % order.length;
+      const nextStatus = order[nextIdx];
+      try {
+        await req(`/api/posts/${postId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: nextStatus })
+        });
+        toast(`Chuyển sang: ${STATUS_MAP[nextStatus]?.label || nextStatus}`);
+        loadData();
+      } catch (err) { toast('Lỗi: ' + err.message); }
+    };
+
+    // -----------------------------------------------------------------
+    // CALENDAR VIEW (DRAG-DROP RESCHEDULE + DAY POSTS MODAL)
+    // -----------------------------------------------------------------
+    let CAL_LAST_BY_DATE = {};
+
+    function renderCalendarView(mount, posts, pMap) {
+      const monthNames = ['Tháng 1','Tháng 2','Tháng 3','Tháng 4','Tháng 5','Tháng 6','Tháng 7','Tháng 8','Tháng 9','Tháng 10','Tháng 11','Tháng 12'];
+      const firstDay = new Date(CAL_YEAR, CAL_MONTH, 1).getDay();
+      const daysInMonth = new Date(CAL_YEAR, CAL_MONTH + 1, 0).getDate();
+      const startOffset = (firstDay + 6) % 7;
+
+      const byDate = {};
+      posts.forEach(p => {
+        byDate[p.scheduled_date] = byDate[p.scheduled_date] || [];
+        byDate[p.scheduled_date].push(p);
+      });
+      CAL_LAST_BY_DATE = byDate;
+
+      const todayStr = getLocalDateStr();
+      let cells = '';
+      for (let i = 0; i < startOffset; i++) cells += `<div class="cal-cell other-month"></div>`;
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dStr = `${CAL_YEAR}-${String(CAL_MONTH + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const dayPosts = byDate[dStr] || [];
+        const isToday = dStr === todayStr;
+
+        const itemsHtml = dayPosts.slice(0, 3).map(p => `
+          <div class="cal-item" draggable="true"
+               ondragstart="DRAGGED_POST_ID='${p.id}'; event.dataTransfer.setData('text/plain', '${p.id}');"
+               onclick="openSidePeek('${p.id}')"
+               title="${esc(p.title || (pMap[p.profile_id]||{}).name || 'Bài viết')} (Kéo thả sang ngày khác để đổi lịch)">
+            <span class="pill ${p.platform}" style="padding:1px 4px;font-size:9px;flex-shrink:0;">${p.platform.toUpperCase()}</span>
+            <span class="cal-item-text">${esc(p.title || (pMap[p.profile_id]||{}).name || 'Bài viết')}</span>
+          </div>
+        `).join('') + (dayPosts.length > 3 ? `<div class="cal-more" title="Xem toàn bộ bài viết ngày ${dStr}" onclick="openDayPostsModal('${dStr}')">+${dayPosts.length - 3} bài nữa</div>` : '');
+
+        cells += `
+          <div class="cal-cell ${isToday ? 'today' : ''}"
+               ondragover="event.preventDefault(); event.currentTarget.classList.add('drag-over');"
+               ondragleave="event.currentTarget.classList.remove('drag-over');"
+               ondrop="onCalCellDrop(event, '${dStr}')">
+            <div class="cal-num">
+              <span>${d}</span>
+              <button class="cal-add-btn" title="Tạo bài viết mới cho ngày này" onclick="createNewPostForDate('${dStr}')">
+                <i data-lucide="plus" style="width:12px;height:12px;"></i>
+              </button>
+            </div>
+            ${itemsHtml}
+          </div>
+        `;
+      }
+
+      mount.innerHTML = `
+        <div class="notion-cal-wrap">
+          <div class="cal-top">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button class="btn-notion" onclick="calPrev()"><i data-lucide="chevron-left"></i></button>
+              <strong style="font-size:14px;letter-spacing:-0.01em;">${monthNames[CAL_MONTH]} ${CAL_YEAR}</strong>
+              <button class="btn-notion" onclick="calNext()"><i data-lucide="chevron-right"></i></button>
+              <button class="btn-notion" onclick="calToday()" style="margin-left:4px;">Hôm nay</button>
+            </div>
+            <span style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
+              <i data-lucide="move" style="width:14px;height:14px;"></i> Kéo thả bài giữa các ô để đổi ngày đăng
+            </span>
+          </div>
+          <div class="cal-grid">
+            <div class="cal-day-label">Thứ 2</div><div class="cal-day-label">Thứ 3</div><div class="cal-day-label">Thứ 4</div>
+            <div class="cal-day-label">Thứ 5</div><div class="cal-day-label">Thứ 6</div><div class="cal-day-label">Thứ 7</div>
+            <div class="cal-day-label">Chủ Nhật</div>
+            ${cells}
+          </div>
+        </div>
+      `;
+      refreshIcons();
+    }
+
+    window.onCalCellDrop = async (e, targetDate) => {
+      e.preventDefault();
+      e.currentTarget.classList.remove('drag-over');
+      const postId = e.dataTransfer.getData('text/plain') || DRAGGED_POST_ID;
+      if (!postId) return;
+      try {
+        await req(`/api/posts/${postId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ scheduled_date: targetDate }),
+        });
+        toast(`📅 Đã dời lịch sang ${targetDate}`);
+        loadData();
+      } catch (err) { toast(err.message); }
+    };
+
+    window.openDayPostsModal = dStr => {
+      const pMap = Object.fromEntries(STATE.profiles.map(p => [p.id, p]));
+      const items = CAL_LAST_BY_DATE[dStr] || [];
+      $('dayPostsModalTitle').textContent = `Lịch đăng ngày ${dStr} (${items.length} bài)`;
+      $('dayPostsModalAddBtn').onclick = () => { closeDayPostsModal(); createNewPostForDate(dStr); };
+      $('dayPostsModalBody').innerHTML = items.map(p => `
+        <div class="today-queue-item" onclick="closeDayPostsModal(); openSidePeek('${p.id}')">
+          <span class="pill ${p.platform}">${p.platform.toUpperCase()}</span>
+          <div style="flex:1;min-width:0;">
+            <div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.title || 'Chưa có tiêu đề')}</div>
+            <div style="font-size:11px;color:var(--text-dim);">${esc((pMap[p.profile_id]||{}).name || p.profile_id)} · ${esc(p.scheduled_time || '09:00')}</div>
+          </div>
+          <span class="pill status-${p.status}">${(STATUS_MAP[p.status]||{}).label || p.status}</span>
+        </div>
+      `).join('');
+      $('dayPostsModalBackdrop').style.display = 'flex';
+      refreshIcons();
+    };
+
+    window.closeDayPostsModal = () => { $('dayPostsModalBackdrop').style.display = 'none'; };
+
+    window.calPrev = () => { if (--CAL_MONTH < 0) { CAL_MONTH = 11; CAL_YEAR--; } renderCurrentPage(); };
+    window.calNext = () => { if (++CAL_MONTH > 11) { CAL_MONTH = 0; CAL_YEAR++; } renderCurrentPage(); };
+    window.calToday = () => { CAL_YEAR = new Date().getFullYear(); CAL_MONTH = new Date().getMonth(); renderCurrentPage(); };
+
+    // -----------------------------------------------------------------
+    // 3. NOTION SIDE PEEK CANVAS (SOẠN THẢO CONTENT CHUYÊN SÂU)
+    // -----------------------------------------------------------------
+    function openSidePeek(postId) {
+      ACTIVE_DOC_ID = postId;
+      const p = (STATE.all_posts || STATE.posts).find(x => x.id === postId);
+      if (!p) return;
+      populateSidePeek(p);
+      $('sidePeekDoc').classList.add('open');
+      $('sidePeekBackdrop').style.display = 'block';
+      refreshIcons();
+    }
+
+    function closeSidePeek() {
+      $('sidePeekDoc').classList.remove('open');
+      $('sidePeekBackdrop').style.display = 'none';
+      ACTIVE_DOC_ID = null;
+    }
+
+    function populateChannelSelect(profileId, selectedChannelId = '') {
+      const sel = $('docChannel');
+      if (!sel) return;
+      const prof = STATE.profiles.find(x => x.id === profileId);
+      const channels = prof?.channels || [];
+      sel.innerHTML = '<option value="">-- Kênh mặc định theo Nền tảng --</option>' +
+        channels.map(c => `<option value="${esc(c.id)}" data-plat="${esc(c.platform)}" ${c.id === selectedChannelId ? 'selected' : ''}>[${c.platform.toUpperCase()}] ${esc(c.name)}</option>`).join('');
+    }
+
+    function populateSidePeek(p) {
+      $('docProfile').innerHTML = STATE.profiles.map(pr => `<option value="${esc(pr.id)}" ${pr.id === p.profile_id ? 'selected' : ''}>${esc(pr.name)}</option>`).join('');
+      populateChannelSelect(p.profile_id, p.channel_id || '');
+      $('docAssignee').innerHTML = '<option value="">-- Chưa phân công --</option>' + (STATE.users || []).map(u => `<option value="${esc(u.id)}" ${u.id === p.assignee_id ? 'selected' : ''}>${esc(u.display_name)} (${esc(u.role)})</option>`).join('');
+      $('docTitle').value = p.title || '';
+      $('docPlatform').value = p.platform || 'fb';
+      $('docPillar').value = p.pillar || 'knowledge';
+      $('docFormat').value = p.post_format || 'single_image';
+      $('docDate').value = p.scheduled_date || '';
+      $('docTime').value = p.scheduled_time || '09:00';
+      $('docStatus').value = p.status || 'draft';
+      $('docOwnerAgent').value = p.owner_agent || 'human';
+      if ($('docAngleNote')) $('docAngleNote').value = p.angle_note || '';
+      if ($('docNextActor')) $('docNextActor').value = p.next_actor || (p.status === 'posted' ? 'done' : 'human');
+      if ($('docHandoffNote')) $('docHandoffNote').value = p.handoff_note || '';
+      if ($('docOpsHandoff')) $('docOpsHandoff').value = p.ops_handoff || '';
+      $('docCaption').value = p.caption || '';
+      $('docImagePath').value = p.image_path || '';
+      $('docEagleId').value = p.eagle_id || '';
+      $('docNotes').value = p.notes || '';
+      $('docPostUrl').value = p.post_url || '';
+
+      CURRENT_DOC_MEDIA = Array.isArray(p.media) ? [...p.media] : [];
+      renderDocMediaGallery();
+      populateDocSkillDropdown(p.platform || 'fb');
+      renderDocRevisions(p);
+      updateCharCounter();
+      loadPostComments(p.id);
+    }
+
+    function populateDocSkillDropdown(plat) {
+      const sel = $('docSkillQuickSelect');
+      if (!sel) return;
+      const skills = (STATE.skills || []).filter(s => s.platform === plat);
+      sel.innerHTML = '<option value="">⚡ Nạp Skill mẫu...</option>' +
+        skills.map(s => `<option value="${esc(s.id)}">${esc(s.name)}</option>`).join('');
+    }
+
+    window.applyDocSkillTemplate = skillId => {
+      const sel = $('docSkillQuickSelect');
+      if (!skillId) return;
+      const sk = (STATE.skills || []).find(s => s.id === skillId);
+      if (sk && sk.template) {
+        const cur = ($('docCaption').value || '').trim();
+        if (cur && !confirm(`Thay nội dung hiện tại bằng khung mẫu "${sk.name}"? (Bản cũ vẫn được giữ trong Lịch sử phiên bản)`)) {
+          if (sel) sel.value = '';
+          return;
+        }
+        $('docCaption').value = sk.template;
+        updateCharCounter();
+        autoSaveDoc();
+        toast(`⚡ Đã nạp mẫu "${sk.name}"`);
+      }
+      if (sel) sel.value = '';
+    };
+
+    function renderDocRevisions(p) {
+      const wrap = $('docRevisionsWrap');
+      const list = $('docRevisionsList');
+      const cnt = $('docRevisionsCount');
+      if (!wrap || !list) return;
+      const revs = Array.isArray(p.revisions) ? p.revisions : [];
+      if (!revs.length) {
+        wrap.style.display = 'none';
+        return;
+      }
+      wrap.style.display = 'flex';
+      if (cnt) cnt.textContent = `🕒 Lịch sử phiên bản trước (${revs.length})`;
+      list.innerHTML = revs.map((r, idx) => {
+        const snip = (r.caption || '').replace(/\s+/g, ' ').slice(0, 85);
+        return `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;background:#161924;border:1px solid var(--border);border-radius:6px;">
+            <div style="min-width:0;flex:1;">
+              <div style="font-size:11px;color:var(--text-muted);">
+                <b>Bản #${revs.length - idx}</b> · ${esc(r.owner_agent || 'human')} · ${esc((r.saved_at || '').slice(0, 16).replace('T', ' '))}
+                ${r.angle_note ? ` · <span style="color:#c4b5fd;">${esc(r.angle_note)}</span>` : ''}
+              </div>
+              <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(snip)}</div>
+            </div>
+            <button type="button" class="btn-notion" style="padding:2px 8px;font-size:10.5px;flex-shrink:0;" onclick="restoreDocRevision(${idx})">↩️ Khôi phục</button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    window.restoreDocRevision = async idx => {
+      if (!ACTIVE_DOC_ID) return;
+      try {
+        const updated = await req(`/api/posts/${ACTIVE_DOC_ID}/restore-revision`, {
+          method: 'POST',
+          body: JSON.stringify({ index: idx }),
+        });
+        toast('↩️ Đã khôi phục phiên bản bản nháp!');
+        await loadData();
+        populateSidePeek(updated);
+      } catch (e) { toast(e.message); }
+    };
+
+    function renderDocMediaGallery() {
+      const wrap = $('docMediaGalleryWrap');
+      const grid = $('docMediaGallery');
+      if (!CURRENT_DOC_MEDIA.length) {
+        wrap.style.display = 'none';
+        return;
+      }
+      wrap.style.display = 'flex';
+      $('docMediaCountLabel').textContent = `Media đính kèm (${CURRENT_DOC_MEDIA.length})`;
+      grid.innerHTML = CURRENT_DOC_MEDIA.map((m, idx) => {
+        const src = m.url || (m.path ? '/api/image?path=' + encodeURIComponent(m.path) : '');
+        const isVid = m.type === 'video';
+        return `
+          <div class="media-thumb-box" title="${esc(m.filename || '')}">
+            ${isVid
+              ? `<video src="${src}" muted playsinline onclick="window.open('${src}', '_blank')"></video>`
+              : `<img src="${src}" alt="${esc(m.filename || '')}" onclick="window.open('${src}', '_blank')">`
+            }
+            <span class="media-type-tag">${isVid ? 'VIDEO' : '#' + (idx + 1)}</span>
+            <button type="button" class="media-remove-btn" onclick="removeMediaAt(${idx})" title="Gỡ file này">✕</button>
+          </div>
+        `;
+      }).join('');
+    }
+
+    window.uploadPostMedia = async files => {
+      if (!files || !files.length) return;
+      const fd = new FormData();
+      for (const f of files) fd.append('files', f);
+      toast(`Đang tải lên ${files.length} file media...`);
+      try {
+        const res = await req('/api/media/upload', { method: 'POST', body: fd });
+        const items = res.items || [];
+        CURRENT_DOC_MEDIA = [...CURRENT_DOC_MEDIA, ...items];
+        if (CURRENT_DOC_MEDIA.length > 1 && $('docFormat').value === 'single_image') {
+          $('docFormat').value = 'carousel';
+        }
+        if (items.some(x => x.type === 'video')) {
+          $('docFormat').value = 'video_reels';
+        }
+        $('docImagePath').value = CURRENT_DOC_MEDIA[0]?.path || CURRENT_DOC_MEDIA[0]?.url || '';
+        renderDocMediaGallery();
+        $('docMediaFileInput').value = '';
+        await autoSaveDoc();
+        toast(`✅ Đã tải lên ${items.length} file media!`);
+      } catch (e) { toast('Lỗi upload: ' + e.message); }
+    };
+
+    window.removeMediaAt = idx => {
+      CURRENT_DOC_MEDIA.splice(idx, 1);
+      $('docImagePath').value = CURRENT_DOC_MEDIA[0]?.path || CURRENT_DOC_MEDIA[0]?.url || '';
+      if (!CURRENT_DOC_MEDIA.length) $('docEagleId').value = '';
+      renderDocMediaGallery();
+      autoSaveDoc();
+    };
+
+    window.clearAllMedia = () => {
+      CURRENT_DOC_MEDIA = [];
+      $('docImagePath').value = '';
+      $('docEagleId').value = '';
+      renderDocMediaGallery();
+      autoSaveDoc();
+      toast('Đã gỡ toàn bộ media đính kèm.');
+    };
+
+    async function loadPostComments(postId) {
+      try {
+        const r = await req(`/api/posts/${postId}/comments`);
+        const list = r.comments || [];
+        $('docCommentsList').innerHTML = list.length
+          ? list.map(c => `
+              <div class="comment-item">
+                <div class="comment-meta">
+                  <strong style="color:var(--text);">${esc(c.author_name)}</strong>
+                  <span>${esc((c.created_at || '').replace('T', ' ').slice(0, 16))}</span>
+                </div>
+                <div style="white-space:pre-wrap;line-height:1.5;">${esc(c.content)}</div>
+              </div>
+            `).join('')
+          : '<div style="font-size:12px;color:var(--text-dim);">Chưa có bình luận duyệt bài nào.</div>';
+      } catch (_) {}
+    }
+
+    window.submitPostComment = async () => {
+      if (!ACTIVE_DOC_ID) return;
+      const inp = $('docCommentInput');
+      const content = (inp.value || '').trim();
+      if (!content) return;
+      try {
+        await req(`/api/posts/${ACTIVE_DOC_ID}/comments`, {
+          method: 'POST',
+          body: JSON.stringify({ content }),
+        });
+        inp.value = '';
+        await loadPostComments(ACTIVE_DOC_ID);
+      } catch (e) { toast(e.message); }
+    };
+
+    function updateCharCounter() {
+      const cap = $('docCaption').value || '';
+      const plat = $('docPlatform').value || 'fb';
+      const len = cap.length;
+      const badge = $('charCountBadge');
+      badge.textContent = `${len} ký tự`;
+      const isThreads = plat === 'threads';
+      if (isThreads && len > 500) {
+        badge.classList.add('warning');
+        $('threadsLimitBadge').style.color = '#f87171';
+        $('threadsLimitBadge').textContent = `(Vượt quá ${len - 500} ký tự!)`;
+      } else {
+        badge.classList.remove('warning');
+        $('threadsLimitBadge').style.color = 'var(--text-dim)';
+        $('threadsLimitBadge').textContent = isThreads ? '(Threads max 500)' : '';
+      }
+      const strip = $('docAuditStrip');
+      if (strip && typeof wbAuditPost === 'function') {
+        const audit = wbAuditPost({ platform: plat, caption: cap });
+        strip.innerHTML = audit.checks.map(c => `<span class="lint-pill ${c.cls}">${esc(c.text)}</span>`).join('');
+      }
+    }
+
+    window.togglePreviewMode = () => {
+      PREVIEW_MODE = !PREVIEW_MODE;
+      const ta = $('docCaption');
+      const box = $('docPreviewBox');
+      const btn = $('btnTogglePreview');
+      if (PREVIEW_MODE) {
+        ta.style.display = 'none';
+        box.style.display = 'block';
+        box.textContent = ta.value || '(Trống)';
+        btn.textContent = 'Biên tập';
+      } else {
+        ta.style.display = 'block';
+        box.style.display = 'none';
+        btn.textContent = 'Xem trước';
+      }
+    };
+
+    async function autoSaveDoc() {
+      if (!ACTIVE_DOC_ID) return;
+      $('autoSaveIndicator').innerHTML = '<span class="pulse-dot"></span> Đang lưu...';
+      const body = {
+        title: $('docTitle').value,
+        profile_id: $('docProfile').value,
+        channel_id: $('docChannel')?.value || '',
+        platform: $('docPlatform').value,
+        pillar: $('docPillar').value,
+        post_format: $('docFormat').value,
+        assignee_id: $('docAssignee').value,
+        scheduled_date: $('docDate').value,
+        scheduled_time: $('docTime').value,
+        status: $('docStatus').value,
+        owner_agent: $('docOwnerAgent').value,
+        angle_note: $('docAngleNote') ? $('docAngleNote').value : undefined,
+        next_actor: $('docNextActor') ? $('docNextActor').value : undefined,
+        handoff_note: $('docHandoffNote') ? $('docHandoffNote').value : undefined,
+        ops_handoff: $('docOpsHandoff') ? $('docOpsHandoff').value : undefined,
+        caption: $('docCaption').value,
+        image_path: $('docImagePath').value,
+        eagle_id: $('docEagleId').value,
+        media: CURRENT_DOC_MEDIA,
+        notes: $('docNotes').value,
+        post_url: $('docPostUrl').value,
+      };
+      try {
+        await req(`/api/posts/${ACTIVE_DOC_ID}`, { method: 'PATCH', body: JSON.stringify(body) });
+        $('autoSaveIndicator').innerHTML = '<span class="pulse-dot"></span> Đã tự động lưu';
+      } catch (e) {
+        $('autoSaveIndicator').innerHTML = `<span style="color:#f87171;">✕ ${esc(e.message)}</span>`;
+        toast(e.message);
+      }
+    }
+
+    // Auto-save triggers
+    ['docTitle', 'docProfile', 'docChannel', 'docPlatform', 'docPillar', 'docFormat', 'docAssignee', 'docDate', 'docTime', 'docStatus', 'docOwnerAgent', 'docAngleNote', 'docNextActor', 'docOpsHandoff', 'docNotes', 'docPostUrl'].forEach(id => {
+      const el = $(id);
+      if (el) {
+        el.onchange = () => {
+          if (id === 'docProfile') {
+            populateChannelSelect(el.value, '');
+          } else if (id === 'docPlatform') {
+            populateDocSkillDropdown(el.value);
+          } else if (id === 'docChannel') {
+            const opt = el.selectedOptions[0];
+            if (opt && opt.dataset.plat) {
+              $('docPlatform').value = opt.dataset.plat;
+              populateDocSkillDropdown(opt.dataset.plat);
+            }
+          }
+          updateCharCounter();
+          autoSaveDoc();
+        };
+      }
+    });
+    if ($('docAngleNote')) {
+      $('docAngleNote').oninput = () => {
+        clearTimeout($('docAngleNote')._t);
+        $('docAngleNote')._t = setTimeout(autoSaveDoc, 600);
+      };
+    }
+    $('docTitle').oninput = () => {
+      clearTimeout($('docTitle')._t);
+      $('docTitle')._t = setTimeout(autoSaveDoc, 600);
+    };
+    $('docCaption').oninput = () => {
+      updateCharCounter();
+      clearTimeout($('docCaption')._t);
+      $('docCaption')._t = setTimeout(autoSaveDoc, 600);
+    };
+    $('docNotes').oninput = () => {
+      clearTimeout($('docNotes')._t);
+      $('docNotes')._t = setTimeout(autoSaveDoc, 600);
+    };
+    if ($('docHandoffNote')) {
+      $('docHandoffNote').oninput = () => {
+        clearTimeout($('docHandoffNote')._t);
+        $('docHandoffNote')._t = setTimeout(autoSaveDoc, 600);
+      };
+    }
+    $('docPostUrl').oninput = () => {
+      clearTimeout($('docPostUrl')._t);
+      $('docPostUrl')._t = setTimeout(autoSaveDoc, 600);
+    };
+
+    // -------------------------------------------------------------
+    // EAGLE VISUAL MODAL PICKER
+    // -------------------------------------------------------------
+    window.openEaglePickerModal = () => {
+      const pid = $('docProfile').value;
+      const prof = STATE.profiles.find(x => x.id === pid);
+      $('eagleModalTagBadge').textContent = '#' + (prof?.eagle_tag || 'all');
+      $('eagleModalBackdrop').style.display = 'flex';
+      loadEagleModalImages();
+      refreshIcons();
+    };
+
+    window.closeEaglePickerModal = () => {
+      $('eagleModalBackdrop').style.display = 'none';
+    };
+
+    async function loadEagleModalImages() {
+      const pid = $('docProfile').value;
+      const prof = STATE.profiles.find(x => x.id === pid);
+      const tag = prof?.eagle_tag || '';
+      const mount = $('eagleGridMount');
+      mount.innerHTML = '<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-muted);"><span class="pulse-dot"></span> Đang quét ảnh từ Eagle DAM...</div>';
+
+      try {
+        const r = await req('/api/eagle?tag=' + encodeURIComponent(tag) + '&limit=40');
+        const items = r.items || [];
+        if (!items.length) {
+          mount.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-muted);">Không tìm thấy ảnh chưa đăng mang tag #${esc(tag)}.</div>`;
+          return;
+        }
+
+        const currPath = $('docImagePath').value;
+        mount.innerHTML = items.map(it => `
+          <div class="eagle-grid-item ${currPath === it.file_path ? 'selected' : ''}" onclick="selectEaglePhoto('${esc(it.file_path)}', '${esc(it.eagle_id)}', '${esc(it.name)}')">
+            <img src="/api/image?path=${encodeURIComponent(it.file_path)}" alt="${esc(it.name)}" loading="lazy">
+            <div class="eagle-grid-item-name" title="${esc(it.name)}.${esc(it.ext)}">${esc(it.name)}</div>
+          </div>
+        `).join('');
+      } catch (e) {
+        mount.innerHTML = `<div style="grid-column:1/-1;text-align:center;padding:40px;color:#f87171;">Không kết nối được Eagle API (:41595): ${esc(e.message)}</div>`;
+      }
+    }
+
+    window.selectEaglePhoto = (filePath, eagleId, name) => {
+      const item = {
+        url: '/api/image?path=' + encodeURIComponent(filePath),
+        path: filePath,
+        filename: name,
+        type: /\.(mp4|mov|webm|m4v)$/i.test(filePath) ? 'video' : 'image',
+        eagle_id: eagleId,
+      };
+      CURRENT_DOC_MEDIA = [...CURRENT_DOC_MEDIA, item];
+      if (CURRENT_DOC_MEDIA.length > 1 && $('docFormat').value === 'single_image') {
+        $('docFormat').value = 'carousel';
+      }
+      $('docImagePath').value = CURRENT_DOC_MEDIA[0]?.path || filePath;
+      $('docEagleId').value = eagleId;
+      renderDocMediaGallery();
+      autoSaveDoc();
+      closeEaglePickerModal();
+      toast('✓ Đã thêm media từ Eagle vào bài viết!');
+    };
+
+    // -------------------------------------------------------------
+    // DUPLICATE POST MODAL & QUICK ACTION
+    // -------------------------------------------------------------
+    window.openDuplicateModal = postId => {
+      DUPLICATE_TARGET_ID = postId;
+      const p = (STATE.all_posts || STATE.posts).find(x => x.id === postId);
+      if (!p) return;
+      $('duplicatePostTitle').textContent = `Bài gốc: "${p.title || 'Chưa có tiêu đề'}" (${p.platform.toUpperCase()})`;
+      $('duplicatePlatformSelect').value = '';
+      $('duplicateDateInput').value = p.scheduled_date || getLocalDateStr();
+      $('duplicateModalBackdrop').style.display = 'flex';
+      refreshIcons();
+    };
+
+    window.closeDuplicateModal = () => {
+      $('duplicateModalBackdrop').style.display = 'none';
+      DUPLICATE_TARGET_ID = null;
+    };
+
+    window.confirmDuplicatePost = async () => {
+      if (!DUPLICATE_TARGET_ID) return;
+      const targetPlat = $('duplicatePlatformSelect').value;
+      const targetDate = $('duplicateDateInput').value;
+
+      try {
+        const newDoc = await req(`/api/posts/${DUPLICATE_TARGET_ID}/duplicate`, {
+          method: 'POST',
+          body: JSON.stringify({
+            target_platform: targetPlat,
+            target_date: targetDate
+          })
+        });
+        closeDuplicateModal();
+        await loadData();
+        openSidePeek(newDoc.id);
+        toast('✅ Đã nhân bản bài viết thành công!');
+      } catch (e) {
+        toast('Lỗi nhân bản: ' + e.message);
+      }
+    };
+
+    window.duplicateCurrentDoc = () => {
+      if (ACTIVE_DOC_ID) openDuplicateModal(ACTIVE_DOC_ID);
+    };
+
+    // -------------------------------------------------------------
+    // INSTALL KIT MODAL (CHROME EXTENSION PACK & MCP CONFIG)
+    // -------------------------------------------------------------
+    let LAST_KIT_INFO = null;
+
+    window.openInstallKitModal = async () => {
+      $('installKitModalBackdrop').style.display = 'flex';
+      $('kitMcpJsonPreview').textContent = 'Đang tải cấu hình kết nối...';
+      refreshIcons();
+      try {
+        LAST_KIT_INFO = await req('/api/kit/info');
+        $('kitHubUrlBadge').textContent = LAST_KIT_INFO.base_url;
+        $('kitMcpJsonPreview').textContent = JSON.stringify(LAST_KIT_INFO.mcp_config, null, 2);
+      } catch (e) {
+        $('kitMcpJsonPreview').textContent = 'Lỗi tải cấu hình: ' + e.message;
+      }
+    };
+
+    window.closeInstallKitModal = () => {
+      $('installKitModalBackdrop').style.display = 'none';
+    };
+
+    window.downloadExtensionPack = () => {
+      window.location.href = '/api/download/extension';
+      toast('📦 Đang tải ContentHub_Chrome_Extension.zip...');
+    };
+
+    window.downloadMcpConfigFile = () => {
+      window.location.href = '/api/download/mcp-config';
+      toast('🔌 Đang tải content-hub-mcp.json...');
+    };
+
+    window.copyKitMcpJson = async () => {
+      if (!LAST_KIT_INFO) return;
+      try {
+        await navigator.clipboard.writeText(JSON.stringify(LAST_KIT_INFO.mcp_config, null, 2));
+        toast('📋 Đã copy toàn bộ JSON cấu hình MCP!');
+      } catch (e) { toast('Lỗi copy: ' + e.message); }
+    };
+
+    window.copyKitMcpUrl = async () => {
+      if (!LAST_KIT_INFO) return;
+      try {
+        await navigator.clipboard.writeText(LAST_KIT_INFO.mcp_url);
+        toast('🔗 Đã copy URL MCP: ' + LAST_KIT_INFO.mcp_url);
+      } catch (e) { toast('Lỗi copy: ' + e.message); }
+    };
+
+    // Queue post to MCP Agent Inbox (for Antigravity / GPT Desktop connected via /mcp)
+    window.queueToMcpAgent = async () => {
+      if (!ACTIVE_DOC_ID) return;
+      const note = prompt('Nhập yêu cầu gửi sang MCP Agent (Antigravity / GPT):', 'Kiểm tra & tối ưu Hook + Caption theo Brand Voice của tiệm');
+      if (!note) return;
+      try {
+        await req('/api/messages', {
+          method: 'POST',
+          body: JSON.stringify({
+            sender: CURRENT_USER?.display_name || 'admin',
+            recipient: 'all',
+            topic: 'MCP Task',
+            post_id: ACTIVE_DOC_ID,
+            content: `${note}\nTiêu đề: ${$('docTitle').value}\nNội dung hiện tại:\n${$('docCaption').value}`,
+          }),
+        });
+        toast('🔌 Đã đẩy vào hàng đợi MCP Agent!');
+      } catch (e) { toast(e.message); }
+    };
+
+    // -------------------------------------------------------------
+    // TRASH VIEW (SOFT DELETE & RESTORE)
+    // -------------------------------------------------------------
+    async function renderTrashView() {
+      const mount = $('dbViewMount');
+      const pMap = Object.fromEntries(STATE.profiles.map(p => [p.id, p]));
+      const canRestore = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
+      const isAdmin = CURRENT_USER?.role === 'admin';
+      try {
+        const res = await req('/api/posts/trash');
+        const items = res.items || [];
+        mount.innerHTML = `
+          <div class="notion-table-wrap">
+            <table class="notion-table">
+              <thead>
+                <tr>
+                  <th>Tên bài viết</th>
+                  <th>Tiệm / Page</th>
+                  <th>Kênh</th>
+                  <th>Ngày xóa</th>
+                  <th style="text-align:right;">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${items.map(p => `
+                  <tr>
+                    <td><strong>${esc(p.title || 'Chưa có tiêu đề')}</strong></td>
+                    <td>${esc((pMap[p.profile_id]||{}).name || p.profile_id)}</td>
+                    <td><span class="pill ${p.platform}">${p.platform.toUpperCase()}</span></td>
+                    <td style="font-size:12px;color:var(--text-muted);">${esc((p.deleted_at || '').replace('T', ' ').slice(0, 16))}</td>
+                    <td style="text-align:right;">
+                      <div style="display:inline-flex;gap:6px;">
+                        ${canRestore ? `<button class="btn-notion" style="color:var(--tag-green);" onclick="restoreTrashedPost('${p.id}')"><i data-lucide="rotate-ccw"></i> Khôi phục</button>` : ''}
+                        ${isAdmin ? `<button class="btn-notion danger" onclick="permanentDeleteTrashedPost('${p.id}')"><i data-lucide="trash-2"></i> Xóa vĩnh viễn</button>` : ''}
+                      </div>
+                    </td>
+                  </tr>
+                `).join('') || '<tr><td colspan="5" style="text-align:center;padding:32px;color:var(--text-muted);">Thùng rác đang trống.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        `;
+        refreshIcons();
+      } catch (e) {
+        mount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
+      }
+    }
+
+    window.restoreTrashedPost = async postId => {
+      try {
+        await req(`/api/posts/${postId}/restore`, { method: 'POST' });
+        toast('✅ Đã khôi phục bài viết về bảng kế hoạch!');
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.permanentDeleteTrashedPost = async postId => {
+      if (!confirm('Xóa vĩnh viễn bài viết này? Hành động không thể hoàn tác!')) return;
+      try {
+        await req(`/api/posts/${postId}/permanent`, { method: 'DELETE' });
+        toast('Đã xóa vĩnh viễn');
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    // -------------------------------------------------------------
+    // ADMIN: STAFF & RBAC MANAGEMENT MODAL
+    // -------------------------------------------------------------
+    window.openUsersModal = async () => {
+      $('usersModalBackdrop').style.display = 'flex';
+      $('newUserShopsCheckboxes').innerHTML = STATE.profiles.map(p => `
+        <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+          <input type="checkbox" class="new-user-shop-cb" value="${esc(p.id)}"> ${esc(p.name)}
+        </label>
+      `).join('');
+      await loadUsersList();
+      refreshIcons();
+    };
+
+    window.closeUsersModal = () => { $('usersModalBackdrop').style.display = 'none'; };
+
+    async function loadUsersList() {
+      try {
+        const res = await req('/api/users');
+        const users = res.users || [];
+        const pMap = Object.fromEntries(STATE.profiles.map(p => [p.id, p.name]));
+        $('usersListTableMount').innerHTML = users.map(u => {
+          const shopsText = (u.allowed_profiles && u.allowed_profiles.length)
+            ? u.allowed_profiles.map(id => pMap[id] || id).join(', ')
+            : 'Tất cả các Tiệm';
+          return `
+            <div style="background:#171922;border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:12px;">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <strong>${esc(u.display_name)}</strong>
+                  <span style="font-size:11.5px;color:var(--text-dim);">@${esc(u.username)}</span>
+                  <span class="role-badge role-${u.role}">${esc(u.role)}</span>
+                  ${u.is_active ? '' : '<span class="pill" style="background:rgba(239,68,68,0.14);color:#f87171;">Đã khóa</span>'}
+                </div>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:3px;">Phạm vi Tiệm: ${esc(shopsText)}</div>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="resetStaffPassword('${u.id}', '${esc(u.username)}')">Đổi MK</button>
+                <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="toggleStaffActive('${u.id}', ${u.is_active ? 'false' : 'true'})">${u.is_active ? 'Khóa' : 'Mở khóa'}</button>
+                <button class="btn-notion danger" style="font-size:11px;padding:4px 8px;" onclick="deleteStaffUser('${u.id}', '${esc(u.username)}')">Xóa</button>
+              </div>
+            </div>
+          `;
+        }).join('');
+      } catch (e) { toast(e.message); }
+    }
+
+    window.createStaffUser = async () => {
+      const username = ($('newUserUsername').value || '').trim();
+      const display_name = ($('newUserDisplayName').value || '').trim();
+      const password = $('newUserPassword').value || '';
+      const role = $('newUserRole').value;
+      const allowed_profiles = [...document.querySelectorAll('.new-user-shop-cb:checked')].map(el => el.value);
+      try {
+        await req('/api/users', {
+          method: 'POST',
+          body: JSON.stringify({ username, display_name, password, role, allowed_profiles }),
+        });
+        $('newUserUsername').value = '';
+        $('newUserDisplayName').value = '';
+        $('newUserPassword').value = '';
+        document.querySelectorAll('.new-user-shop-cb').forEach(el => el.checked = false);
+        toast(`✅ Đã tạo tài khoản ${username}!`);
+        await loadUsersList();
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.resetStaffPassword = async (uid, uname) => {
+      const pw = prompt(`Đặt mật khẩu mới cho @${uname} (>= 4 ký tự):`);
+      if (!pw) return;
+      try {
+        await req(`/api/users/${uid}`, { method: 'PATCH', body: JSON.stringify({ password: pw }) });
+        toast(`✅ Đã đặt lại mật khẩu cho @${uname}`);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.toggleStaffActive = async (uid, active) => {
+      try {
+        await req(`/api/users/${uid}`, { method: 'PATCH', body: JSON.stringify({ is_active: active }) });
+        await loadUsersList();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.deleteStaffUser = async (uid, uname) => {
+      if (!confirm(`Xóa tài khoản @${uname}?`)) return;
+      try {
+        await req(`/api/users/${uid}`, { method: 'DELETE' });
+        toast(`Đã xóa @${uname}`);
+        await loadUsersList();
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    // -------------------------------------------------------------
+    // ADMIN: ACTIVITY LOGS & MCP TOKEN SETTINGS DRAWER
+    // -------------------------------------------------------------
+    window.openAdminLogsDrawer = async () => {
+      $('drawerAdminLogs').classList.add('open');
+      await loadAdminLogs();
+      if (CURRENT_USER?.role === 'admin') {
+        try {
+          const s = await req('/api/admin/settings');
+          $('adminMcpSettingsBox').style.display = 'flex';
+          $('adminMcpUrl').textContent = s.mcp_url;
+          $('adminMcpTokenInput').value = s.mcp_token;
+          $('adminBackupInfo').textContent = `Hiện có ${(s.backups || []).length} bản sao lưu (mới nhất: ${s.backups?.[0] || 'chưa có'})`;
+          if ($('adminApiTokensBox')) {
+            $('adminApiTokensBox').style.display = 'flex';
+            await loadIntegrationTokens();
+          }
+        } catch (_) {}
+      } else {
+        $('adminMcpSettingsBox').style.display = 'none';
+        if ($('adminApiTokensBox')) $('adminApiTokensBox').style.display = 'none';
+      }
+      refreshIcons();
+    };
+
+    window.loadIntegrationTokens = async () => {
+      const box = $('adminApiTokensList');
+      if (!box) return;
+      try {
+        const res = await req('/api/admin/tokens');
+        const list = res.tokens || [];
+        box.innerHTML = list.length ? list.map(t => `
+          <div style="background:#111319;border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:8px 10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="min-width:0;flex:1;">
+              <div style="font-size:12px;font-weight:600;color:var(--text);display:flex;align-items:center;gap:6px;">
+                <span>${esc(t.name)}</span>
+                <code style="font-size:10.5px;color:var(--text-dim);">${esc(t.token_prefix)}</code>
+              </div>
+              <div style="font-size:10.5px;color:var(--text-dim);margin-top:3px;display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+                ${(t.scopes || []).map(sc => `<span class="pill" style="font-size:9.5px;padding:1px 5px;background:rgba(59,130,246,0.12);color:#93c5fd;">${esc(sc)}</span>`).join('')}
+                <span style="margin-left:4px;">· Dùng cuối: ${t.last_used_at ? esc(t.last_used_at.replace('T', ' ').slice(0, 16)) : 'Chưa dùng'}</span>
+              </div>
+            </div>
+            <button class="btn-notion danger" style="padding:3px 8px;font-size:11px;" onclick="revokeIntegrationToken('${esc(t.id)}', '${esc(t.name)}')">Thu hồi</button>
+          </div>
+        `).join('') : '<div style="font-size:11.5px;color:var(--text-dim);">Chưa có Access Token nào. Tạo token mới để nối POS, Zalo hoặc n8n.</div>';
+        refreshIcons();
+      } catch (e) {
+        box.innerHTML = `<div style="font-size:11.5px;color:#f87171;">${esc(e.message)}</div>`;
+      }
+    };
+
+    window.createIntegrationToken = async () => {
+      const name = ($('newApiTokenName')?.value || '').trim();
+      if (!name) return toast('Vui lòng nhập tên hệ thống (vd: POS Spa)');
+      const scopes = [...document.querySelectorAll('.api-scope-cb:checked')].map(cb => cb.value);
+      if (!scopes.length) return toast('Chọn ít nhất 1 quyền (scope) cho Token');
+      try {
+        const res = await req('/api/admin/tokens', {
+          method: 'POST',
+          body: JSON.stringify({ name, scopes }),
+        });
+        $('newApiTokenName').value = '';
+        $('newlyCreatedTokenBox').style.display = 'flex';
+        $('newlyCreatedTokenVal').value = res.token;
+        toast(`✅ Đã tạo Access Token cho "${res.name}"!`);
+        await loadIntegrationTokens();
+        await loadAdminLogs();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.copyNewApiToken = async () => {
+      const val = $('newlyCreatedTokenVal')?.value || '';
+      if (!val) return;
+      try {
+        await navigator.clipboard.writeText(val);
+        toast('📋 Đã copy Access Token!');
+      } catch (e) { toast(e.message); }
+    };
+
+    window.copyApiCurlSample = async () => {
+      const tok = $('newlyCreatedTokenVal')?.value || '<ACCESS_TOKEN>';
+      const base = window.location.origin;
+      const sample = `# 1. Lấy danh sách Tiệm & Bài viết\ncurl -H "Authorization: Bearer ${tok}" "${base}/api/state"\n\n# 2. Nạp bài viết mới từ POS / Tool ngoài\ncurl -X POST "${base}/api/posts" \\\n  -H "Authorization: Bearer ${tok}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"profile_id":"khai_hoan","platform":"fb","title":"Case khách hàng từ POS","caption":"Nội dung tự động từ POS...","status":"draft"}'`;
+      try {
+        await navigator.clipboard.writeText(sample);
+        toast('📋 Đã copy lệnh cURL mẫu (GET + POST) cho POS / Dev!');
+      } catch (e) { toast(e.message); }
+    };
+
+    window.revokeIntegrationToken = async (tid, name) => {
+      if (!confirm(`Thu hồi (xóa) Access Token của "${name}"? Hệ thống đó sẽ không gọi được API nữa.`)) return;
+      try {
+        await req(`/api/admin/tokens/${tid}`, { method: 'DELETE' });
+        toast(`🗑️ Đã thu hồi Access Token "${name}"`);
+        await loadIntegrationTokens();
+        await loadAdminLogs();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.loadAdminLogs = async () => {
+      try {
+        const res = await req('/api/logs?limit=80');
+        $('adminLogsFeed').innerHTML = (res.logs || []).map(l => `
+          <div style="background:#171922;border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:8px 10px;font-size:12px;">
+            <div style="display:flex;justify-content:space-between;color:var(--text-dim);font-size:10.5px;margin-bottom:3px;">
+              <span><strong style="color:var(--text);">${esc(l.actor_name)}</strong> · <code>${esc(l.action)}</code></span>
+              <span>${esc((l.created_at || '').replace('T', ' ').slice(0, 16))}</span>
+            </div>
+            <div style="color:var(--text-muted);">${esc(l.detail || l.target_id)}</div>
+          </div>
+        `).join('') || '<div style="font-size:12px;color:var(--text-dim);">Chưa có nhật ký nào.</div>';
+      } catch (e) { toast(e.message); }
+    };
+
+    window.copyMcpToken = async () => {
+      const tok = $('adminMcpTokenInput').value;
+      if (!tok) return;
+      try {
+        await navigator.clipboard.writeText(tok);
+        toast('✅ Đã copy MCP Bearer Token!');
+      } catch (_) {
+        $('adminMcpTokenInput').select();
+        document.execCommand('copy');
+        toast('✅ Đã copy MCP Bearer Token!');
+      }
+    };
+
+    window.rotateMcpToken = async () => {
+      if (!confirm('Tạo MCP Token mới? Token cũ sẽ ngừng hoạt động ngay.')) return;
+      try {
+        const r = await req('/api/admin/mcp-token/rotate', { method: 'POST' });
+        $('adminMcpTokenInput').value = r.mcp_token;
+        toast('✅ Đã tạo MCP Token mới!');
+      } catch (e) { toast(e.message); }
+    };
+
+    window.triggerManualBackup = async () => {
+      try {
+        const r = await req('/api/admin/backup', { method: 'POST' });
+        toast(`✅ Đã sao lưu DB (${Math.round((r.size_bytes || 0) / 1024)} KB)!`);
+        openAdminLogsDrawer();
+      } catch (e) { toast(e.message); }
+    };
+
+    $('btnFillDocChrome').onclick = async () => {
+      if (!ACTIVE_DOC_ID) return;
+      toast('Đang mở Chrome Profile và tự động điền bài...');
+      try {
+        const r = await req(`/api/posts/${ACTIVE_DOC_ID}/fill`, { method: 'POST', body: '{}' });
+        toast((r.notes || []).join(' '));
+      } catch (e) { toast(e.message); }
+    };
+
+    window.markDocPosted = () => {
+      if (!ACTIVE_DOC_ID) return;
+      openQuickModal('🎉 Đánh Dấu Đã Đăng Bài', `
+        <div style="font-size:12px;color:var(--text-muted);">Dán link bài viết sau khi đăng (có thể để trống):</div>
+        <input id="qmPostUrl" class="brand-input" placeholder="https://facebook.com/..." value="${esc($('docPostUrl')?.value || '')}">
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+          <button class="btn-notion primary" onclick="submitQuickMarkPosted()">Xác nhận Đã đăng</button>
+        </div>
+      `);
+    };
+
+    window.submitQuickMarkPosted = async () => {
+      if (!ACTIVE_DOC_ID) return;
+      const url = ($('qmPostUrl')?.value || '').trim();
+      try {
+        await req(`/api/posts/${ACTIVE_DOC_ID}/done`, { method: 'POST', body: JSON.stringify({ post_url: url }) });
+        closeQuickModal();
+        toast('✅ Đã đánh dấu Đã đăng & tự động gắn #Da_Dang!');
+        $('docStatus').value = 'posted';
+        if ($('docPostUrl')) $('docPostUrl').value = url;
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.deleteCurrentDoc = async () => {
+      if (!ACTIVE_DOC_ID || !confirm('Xóa bài viết này?')) return;
+      try {
+        await req(`/api/posts/${ACTIVE_DOC_ID}`, { method: 'DELETE' });
+        toast('Đã xóa bài');
+        closeSidePeek();
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    // -------------------------------------------------------------
+    // CREATE NEW DOC
+    // -------------------------------------------------------------
+    async function createNewPostDoc(defaultDate = '') {
+      const nonShopPages = ['home', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      let targetProf = !nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : (STATE.profiles[0]?.id || '');
+      if (!targetProf) {
+        toast('Hãy tạo ít nhất 1 Tiệm / Profile trước khi thêm bài mới!');
+        if (typeof promptAddShop === 'function') promptAddShop();
+        return;
+      }
+      const today = defaultDate || getLocalDateStr();
+      try {
+        const newDoc = await req('/api/posts', {
+          method: 'POST',
+          body: JSON.stringify({
+            profile_id: targetProf,
+            platform: 'fb',
+            title: '',
+            caption: '',
+            pillar: 'knowledge',
+            scheduled_date: today,
+            scheduled_time: '09:00',
+            status: 'draft',
+            owner_agent: 'human',
+          }),
+        });
+        await loadData();
+        openSidePeek(newDoc.id);
+      } catch (e) { toast(e.message); }
+    }
+
+    window.createNewPostForDate = dStr => createNewPostDoc(dStr);
+
+    window.batchApproveCurrentView = async () => {
+      const nonShopPages = ['home', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      const targetProf = !nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : '';
+      const promptMsg = targetProf 
+        ? `Phê duyệt toàn bộ bài đang chờ duyệt của tiệm này?`
+        : `Phê duyệt toàn bộ bài đang chờ duyệt của tất cả tiệm?`;
+      if (!confirm(promptMsg)) return;
+
+      try {
+        const r = await req('/api/posts/batch-approve', {
+          method: 'POST',
+          body: JSON.stringify({
+            profile_id: targetProf,
+            only_review: true
+          })
+        });
+        toast(`✅ Đã phê duyệt ${r.approved_count} bài viết!`);
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    // -------------------------------------------------------------
+    // LIVE DEVICES & PROFILES MANAGEMENT
+    // -------------------------------------------------------------
+    function renderProfilesDrawer() {
+      const pMap = Object.fromEntries(STATE.profiles.map(p => [p.id, p.name]));
+      const devs = STATE.devices || [];
+      if ($('liveDevicesContainer')) {
+        $('liveDevicesContainer').innerHTML = devs.length
+          ? devs.map(d => {
+              const isWarn = d.auth_state === 'login_required' || d.auth_state === 'checkpoint';
+              const dotCls = isWarn ? 'warn' : (d.is_online ? 'online' : 'offline');
+              const stateTxt = isWarn ? '🔴 Out nick / Checkpoint' : (d.is_online ? '🟢 Online' : '⚪ Offline');
+              const accsHtml = Object.entries(d.accounts || {}).map(([k, v]) => `<span class="pill ${k}" style="font-size:10px;padding:1px 5px;">${k.toUpperCase()}: ${esc(v)}</span>`).join(' ');
+              return `
+                <div style="background:#171922;border:1px solid ${isWarn ? 'rgba(239,68,68,0.45)' : 'var(--border)'};border-radius:var(--radius-md);padding:10px 12px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <span style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:12.5px;">
+                      <span class="dev-dot ${dotCls}"></span> ${esc(d.machine_label || d.device_id)}
+                    </span>
+                    <span style="font-size:11px;color:var(--text-muted);">${stateTxt}</span>
+                  </div>
+                  <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">
+                    Nhân sự: <strong style="color:var(--text);">${esc(d.staff_name || '—')}</strong> · Tiệm: <strong style="color:#93c5fd;">${esc(pMap[d.profile_id] || d.profile_id || 'Chưa gắn')}</strong>
+                    ${d.active_platform ? ` · Tab: <strong>${d.active_platform.toUpperCase()}</strong>` : ''}
+                  </div>
+                  ${accsHtml ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px;">${accsHtml}</div>` : ''}
+                  ${d.last_action ? `<div style="font-size:11px;color:var(--text-dim);margin-top:4px;">Gần nhất: ${esc(d.last_action)} (${esc((d.last_seen_at || '').slice(11, 16))})</div>` : ''}
+                  <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+                    <button class="btn-notion danger" style="font-size:10.5px;padding:2px 7px;" onclick="removeDeviceBinding('${esc(d.device_id)}')">Gỡ thiết bị</button>
+                  </div>
+                </div>
+              `;
+            }).join('')
+          : '<div style="font-size:12px;color:var(--text-dim);padding:8px;background:#14161f;border-radius:var(--radius-md);">Chưa có Chrome SidePanel v2 nào kết nối về Server.</div>';
+      }
+
+      $('profilesListContainer').innerHTML = STATE.profiles.map(p => `
+        <div style="background:#171922;border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 12px;box-shadow:var(--shadow-sm);">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="color:var(--text);font-size:13.5px;">${esc(p.name)}</strong>
+            <span style="font-size:11px;color:var(--text-dim);background:rgba(255,255,255,0.04);padding:2px 6px;border-radius:var(--radius-xs);">${esc(p.chrome_profile_dir)}</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-muted);margin:4px 0;">Eagle: #${esc(p.eagle_tag)}</div>
+          <div style="display:flex;gap:6px;margin-top:8px;">
+            <button class="btn-notion danger" onclick="deleteShopProfile('${esc(p.id)}')">Xóa Tiệm</button>
+          </div>
+        </div>
+      `).join('');
+      refreshIcons();
+    }
+
+    window.removeDeviceBinding = async did => {
+      if (!confirm('Gỡ thiết bị này khỏi danh sách theo dõi?')) return;
+      try { await req(`/api/devices/${encodeURIComponent(did)}`, { method: 'DELETE' }); toast('Đã gỡ thiết bị'); loadData(); }
+      catch (e) { toast(e.message); }
+    };
+
+    window.openChromeProf = async dir => {
+      try { await req('/api/profiles/open', { method: 'POST', body: JSON.stringify({ chrome_profile_dir: dir }) }); toast('Đã mở Chrome Profile: ' + dir); }
+      catch (e) { toast(e.message); }
+    };
+    window.detectSocialAccs = async pid => {
+      try { const r = await req(`/api/profiles/${pid}/detect`, { method: 'POST' }); toast('Nhận diện: ' + JSON.stringify(r.detected)); loadData(); }
+      catch (e) { toast(e.message); }
+    };
+    window.deleteShopProfile = async pid => {
+      if (!confirm('Xóa Profile/Tiệm này?')) return;
+      try { await req(`/api/profiles/${pid}`, { method: 'DELETE' }); toast('Đã xóa'); loadData(); }
+      catch (e) { toast(e.message); }
+    };
+
+    window.promptAddShop = () => {
+      openQuickModal('🌐 Thêm Profile / Cụm Kênh Mới', `
+        <input id="qmShopName" class="brand-input" placeholder="Tên Profile / Tiệm (vd: Profile Khải Hoàn 1)">
+        <input id="qmShopDir" class="brand-input" value="Default" placeholder="Nhãn Chrome Profile (vd: Default, Profile 2)">
+        <input id="qmShopEagle" class="brand-input" placeholder="Tag Eagle (tùy chọn)">
+        <div style="font-size:11.5px;color:var(--text-muted);font-weight:600;margin-top:4px;">Các kênh đăng nhập chung trên Profile này:</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <label class="perm-chip"><input type="checkbox" class="qm-shop-plat" value="fb" checked> Facebook</label>
+          <label class="perm-chip"><input type="checkbox" class="qm-shop-plat" value="threads" checked> Threads</label>
+          <label class="perm-chip"><input type="checkbox" class="qm-shop-plat" value="tiktok" checked> TikTok</label>
+          <label class="perm-chip"><input type="checkbox" class="qm-shop-plat" value="ig"> Instagram</label>
+          <label class="perm-chip"><input type="checkbox" class="qm-shop-plat" value="web"> Website</label>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+          <button class="btn-notion primary" onclick="submitQuickAddShop()">Tạo Profile</button>
+        </div>
+      `);
+    };
+
+    window.submitQuickAddShop = async () => {
+      const name = ($('qmShopName')?.value || '').trim();
+      if (!name) return toast('Nhập tên Profile / Tiệm!');
+      const dir = ($('qmShopDir')?.value || 'Default').trim();
+      const pid = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || ('shop_' + Date.now());
+      const eagle_tag = ($('qmShopEagle')?.value || pid).trim();
+      const plats = [...document.querySelectorAll('.qm-shop-plat:checked')].map(el => el.value);
+      const channels = plats.map(pl => ({ platform: pl, name: `${name} (${pl.toUpperCase()})`, active: true }));
+      try {
+        await req('/api/profiles', {
+          method: 'POST',
+          body: JSON.stringify({ id: pid, name, chrome_profile_dir: dir, eagle_tag, channels }),
+        });
+        closeQuickModal();
+        toast(`✅ Đã tạo Profile "${name}" với ${channels.length} kênh!`);
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    // -------------------------------------------------------------
+    // AI CHAT
+    // -------------------------------------------------------------
+    function renderAiChatFeed() {
+      $('aiChatFeed').innerHTML = STATE.messages.map(m => `
+        <div style="background:#171922;border:1px solid var(--border);border-radius:var(--radius-md);padding:9px 12px;font-size:12.5px;box-shadow:var(--shadow-sm);">
+          <div style="display:flex;justify-content:space-between;color:var(--text-muted);font-size:10.5px;margin-bottom:4px;">
+            <span><strong style="color:var(--text);">${esc(m.sender)}</strong> → ${esc(m.recipient)} ${m.topic ? '· ' + esc(m.topic) : ''}</span>
+            <span>${(m.created_at || '').slice(11, 16)}</span>
+          </div>
+          <div style="white-space:pre-wrap;line-height:1.5;">${esc(m.content)}</div>
+        </div>
+      `).join('') || '<div style="color:var(--text-dim);font-size:12px;">Chưa có tin nhắn nào.</div>';
+      refreshIcons();
+    }
+
+    window.sendAiMessage = async () => {
+      const content = $('aiMsgInput').value.trim();
+      if (!content) return;
+      try {
+        await req('/api/messages', {
+          method: 'POST',
+          body: JSON.stringify({ sender: 'content_team', recipient: 'all', content }),
+        });
+        $('aiMsgInput').value = '';
+        toast('Đã gửi tin nhắn cho AI');
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    // =================================================================

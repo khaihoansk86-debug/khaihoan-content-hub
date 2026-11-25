@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.log
+
+# Databases, Backups, Uploaded Media & Local Secrets (NEVER overwrite on git pull)
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+backups/
+uploads/
+.env
+.env.local
+
+# OS & Archives
+.DS_Store
+Thumbs.db
+*.zip
+.venv/
+venv/

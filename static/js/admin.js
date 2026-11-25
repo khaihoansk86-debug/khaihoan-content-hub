@@ -1,0 +1,186 @@
+// MODULE 3: FULL-PAGE ADMIN STAFF & TAB PERMISSIONS
+    // =================================================================
+    let ADMIN_USERS_CACHE = [];
+    const TAB_META = {
+      content: { label: '📋 Content Hub', cls: 'fb' },
+      operation: { label: '⚡ Vận hành (Operation)', cls: 'pillar-trend' },
+      dev: { label: '🛠️ Dev & IT', cls: 'pillar-knowledge' },
+      admin: { label: '👥 Quản trị nhân sự', cls: 'pillar-promo' },
+      private_notes: { label: '🔒 Góc riêng tư', cls: 'pillar-lifestyle' },
+    };
+
+    async function renderAdminUsersPage() {
+      const mount = $('dbViewMount');
+      try {
+        const res = await req('/api/users');
+        ADMIN_USERS_CACHE = res.users || [];
+        const allShops = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : STATE.profiles;
+        const pMap = Object.fromEntries(allShops.map(p => [p.id, p.name]));
+
+        mount.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:18px;">
+            <div style="background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:18px;display:flex;flex-direction:column;gap:12px;">
+              <div style="font-size:14px;font-weight:700;display:flex;align-items:center;gap:8px;">
+                <i data-lucide="user-plus" style="width:16px;height:16px;color:#60a5fa;"></i>
+                Tạo Tài Khoản Nhân Viên & Phân Quyền Tab
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(4, 1fr);gap:10px;">
+                <input id="admNewUsername" class="brand-input" placeholder="Username (vd: tay, dat_dev)">
+                <input id="admNewDisplay" class="brand-input" placeholder="Tên hiển thị (vd: Tây)">
+                <input id="admNewPass" type="password" class="brand-input" placeholder="Mật khẩu (>= 4 ký tự)">
+                <select id="admNewRole" class="filter-select" style="width:100%;" onchange="onAdmNewRoleChange(this.value)">
+                  <option value="content">Content (Biên tập)</option>
+                  <option value="editor">Editor (Quay & Dựng)</option>
+                  <option value="dev">Dev (Kỹ thuật & IT)</option>
+                  <option value="manager">Manager (Quản lý & Duyệt)</option>
+                  <option value="ads">Ads (Quảng cáo)</option>
+                  <option value="admin">Admin (Toàn quyền)</option>
+                </select>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <div style="font-size:11.5px;font-weight:600;color:var(--text-muted);">1. Chọn các Tab nhân viên này được phép vào:</div>
+                <div id="admNewTabsRow" style="display:flex;gap:8px;flex-wrap:wrap;">
+                  ${Object.entries(TAB_META).map(([k, m]) => `
+                    <label class="perm-chip">
+                      <input type="checkbox" class="adm-new-tab-cb" value="${k}" ${['content', 'private_notes'].includes(k) ? 'checked' : ''}>
+                      <span>${m.label}</span>
+                    </label>
+                  `).join('')}
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <div style="font-size:11.5px;font-weight:600;color:var(--text-muted);">2. Phạm vi Tiệm trong Content Hub (bỏ trống = xem tất cả Tiệm):</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                    ${allShops.map(p => `
+                      <label class="perm-chip">
+                        <input type="checkbox" class="adm-new-shop-cb" value="${esc(p.id)}">
+                        <span>${esc(p.name)}</span>
+                      </label>
+                    `).join('')}
+                  </div>
+                  <button class="btn-notion primary" onclick="createStaffUserFull()">
+                    <i data-lucide="user-plus"></i> Tạo tài khoản
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="notion-table-wrap">
+              <table class="notion-table">
+                <thead>
+                  <tr>
+                    <th>Nhân viên</th>
+                    <th>Vai trò</th>
+                    <th>Các Tab được mở</th>
+                    <th>Phạm vi Tiệm</th>
+                    <th>Trạng thái</th>
+                    <th style="text-align:right;">Quản trị</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${ADMIN_USERS_CACHE.map(u => {
+                    const tabsHtml = (u.allowed_tabs || []).map(t => `<span class="pill ${TAB_META[t]?.cls || ''}" style="font-size:10.5px;">${TAB_META[t]?.label || t}</span>`).join(' ');
+                    const shopsTxt = (u.allowed_profiles && u.allowed_profiles.length)
+                      ? u.allowed_profiles.map(id => pMap[id] || id).join(', ')
+                      : 'Tất cả Tiệm';
+                    return `
+                      <tr>
+                        <td>
+                          <strong>${esc(u.display_name)}</strong>
+                          <div style="font-size:11px;color:var(--text-dim);">@${esc(u.username)}</div>
+                        </td>
+                        <td><span class="role-badge role-${u.role}">${esc(u.role)}</span></td>
+                        <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${tabsHtml || '<span style="color:var(--text-dim);">Không có</span>'}</div></td>
+                        <td style="font-size:12px;color:var(--text-muted);">${esc(shopsTxt)}</td>
+                        <td>${u.is_active ? '<span class="pill status-approved">Đang hoạt động</span>' : '<span class="pill prio-high">Đã khóa</span>'}</td>
+                        <td style="text-align:right;">
+                          <div style="display:inline-flex;gap:5px;">
+                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="openEditPermModal('${u.id}')"><i data-lucide="sliders-horizontal" style="width:12px;height:12px;"></i> Sửa quyền</button>
+                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="resetStaffPassword('${u.id}', '${esc(u.username)}')">Đổi MK</button>
+                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="toggleStaffActive('${u.id}', ${u.is_active ? 'false' : 'true'})">${u.is_active ? 'Khóa' : 'Mở'}</button>
+                            <button class="btn-notion danger" style="font-size:11px;padding:4px 8px;" onclick="deleteStaffUser('${u.id}', '${esc(u.username)}')">Xóa</button>
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+        refreshIcons();
+      } catch (e) {
+        mount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
+      }
+    }
+
+    window.onAdmNewRoleChange = role => {
+      const defaults = (STATE.default_tabs || {})[role] || ['content', 'private_notes'];
+      document.querySelectorAll('.adm-new-tab-cb').forEach(cb => {
+        cb.checked = defaults.includes(cb.value);
+      });
+    };
+
+    window.createStaffUserFull = async () => {
+      const username = ($('admNewUsername').value || '').trim();
+      const display_name = ($('admNewDisplay').value || '').trim();
+      const password = $('admNewPass').value || '';
+      const role = $('admNewRole').value;
+      const allowed_tabs = [...document.querySelectorAll('.adm-new-tab-cb:checked')].map(el => el.value);
+      const allowed_profiles = [...document.querySelectorAll('.adm-new-shop-cb:checked')].map(el => el.value);
+      try {
+        await req('/api/users', {
+          method: 'POST',
+          body: JSON.stringify({ username, display_name, password, role, allowed_tabs, allowed_profiles }),
+        });
+        toast(`✅ Đã tạo nhân viên @${username}!`);
+        await renderAdminUsersPage();
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.openEditPermModal = uid => {
+      const u = ADMIN_USERS_CACHE.find(x => x.id === uid);
+      if (!u) return;
+      const allShops = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : STATE.profiles;
+      $('editPermUserId').value = u.id;
+      $('editPermTitle').textContent = `Phân quyền cho ${u.display_name} (@${u.username})`;
+      $('editPermRole').value = u.role;
+      $('editPermTabsBox').innerHTML = Object.entries(TAB_META).map(([k, m]) => `
+        <label class="perm-chip">
+          <input type="checkbox" class="edit-perm-tab-cb" value="${k}" ${(u.allowed_tabs || []).includes(k) ? 'checked' : ''}>
+          <span>${m.label}</span>
+        </label>
+      `).join('');
+      $('editPermShopsBox').innerHTML = allShops.map(p => `
+        <label class="perm-chip">
+          <input type="checkbox" class="edit-perm-shop-cb" value="${esc(p.id)}" ${(u.allowed_profiles || []).includes(p.id) ? 'checked' : ''}>
+          <span>${esc(p.name)}</span>
+        </label>
+      `).join('');
+      $('editPermModalBackdrop').style.display = 'flex';
+      refreshIcons();
+    };
+
+    window.closeEditPermModal = () => { $('editPermModalBackdrop').style.display = 'none'; };
+
+    window.saveEditPermissions = async () => {
+      const uid = $('editPermUserId').value;
+      const role = $('editPermRole').value;
+      const allowed_tabs = [...document.querySelectorAll('.edit-perm-tab-cb:checked')].map(el => el.value);
+      const allowed_profiles = [...document.querySelectorAll('.edit-perm-shop-cb:checked')].map(el => el.value);
+      try {
+        await req(`/api/users/${uid}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ role, allowed_tabs, allowed_profiles }),
+        });
+        closeEditPermModal();
+        toast('✅ Đã cập nhật phân quyền Tab & Tiệm!');
+        await renderAdminUsersPage();
+        loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    // =================================================================
