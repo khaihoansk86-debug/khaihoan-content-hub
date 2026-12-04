@@ -253,8 +253,7 @@ const $ = id => document.getElementById(id);
     // -----------------------------------------------------------------
     const SB_COLLAPSED_SECTIONS = new Set();
     const SB_EXPANDED_SHOPS = new Set();
-    const SB_EXPANDED_KB_CATS = new Set(['eeat', 'planning']);
-    const SB_EXPANDED_MACHINES = new Set();
+    const SB_EXPANDED_KB_CATS = new Set();
 
     function getDeviceMachineName(d) {
       return (d?.machine_name || (d?.machine_label || '').split('·')[0] || 'Máy chưa đặt tên').trim();
@@ -273,17 +272,9 @@ const $ = id => document.getElementById(id);
         .map(([k, v]) => ({ platform: k, name: v, url: '' }));
     }
 
-    window.toggleSidebarMachineTree = (mName, ev) => {
-      if (ev) ev.stopPropagation();
-      if (SB_EXPANDED_MACHINES.has(mName)) SB_EXPANDED_MACHINES.delete(mName);
-      else SB_EXPANDED_MACHINES.add(mName);
-      renderSidebar();
-    };
-
     window.selectFleetDeviceFromSidebar = (machineName = '', deviceId = '') => {
       FLEET_SELECTED_MACHINE = machineName || '';
       FLEET_SELECTED_DEVICE_ID = deviceId || '';
-      if (machineName) SB_EXPANDED_MACHINES.add(machineName);
       selectWorkspaceView('fleet');
     };
 
@@ -316,9 +307,6 @@ const $ = id => document.getElementById(id);
         KB_VIEW_STATE.selectedCatId = catId;
         KB_VIEW_STATE.selectedKbId = '';
       }
-      if (catId && catId !== '__all__' && catId !== '__platform__') {
-        SB_EXPANDED_KB_CATS.add(catId);
-      }
       selectWorkspaceView('studio');
       renderSidebar();
     };
@@ -327,7 +315,6 @@ const $ = id => document.getElementById(id);
       CURRENT_PAGE = pid;
       SHOP_SUBTAB = 'plan';
       ACTIVE_CHANNEL_ID = chId || '';
-      SB_EXPANDED_SHOPS.add(pid);
       renderSidebar();
       renderCurrentPage();
     };
@@ -336,7 +323,6 @@ const $ = id => document.getElementById(id);
       CURRENT_PAGE = pid;
       SHOP_SUBTAB = subtab;
       ACTIVE_CHANNEL_ID = '';
-      SB_EXPANDED_SHOPS.add(pid);
       renderSidebar();
       renderCurrentPage();
     };
@@ -415,7 +401,7 @@ const $ = id => document.getElementById(id);
         `;
       }
 
-      // Render Notion Fleet Tree (Machine -> Chrome Profile)
+      // Render Compact Machine List in Sidebar (click Machine -> view Profiles & Pages inside Workspace)
       const devs = STATE.devices || [];
       const fleetMount = $('sidebarFleetTree');
       if (fleetMount) {
@@ -424,61 +410,39 @@ const $ = id => document.getElementById(id);
           const mName = getDeviceMachineName(d);
           if (!byMachine.has(mName)) byMachine.set(mName, []);
           byMachine.get(mName).push(d);
-          if (d.is_online || (CURRENT_PAGE === 'fleet' && FLEET_SELECTED_MACHINE === mName)) {
-            SB_EXPANDED_MACHINES.add(mName);
-          }
         }
-        const isAllFleet = CURRENT_PAGE === 'fleet' && !FLEET_SELECTED_MACHINE && !FLEET_SELECTED_DEVICE_ID;
+        const isAllFleet = CURRENT_PAGE === 'fleet' && !FLEET_SELECTED_MACHINE;
         fleetMount.innerHTML = `
           <div class="sb-tree-item ${isAllFleet ? 'active' : ''}" onclick="selectFleetDeviceFromSidebar('', '')">
             <span class="sb-tree-caret">·</span>
             <span>🖥️</span>
-            <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Tất cả Máy &amp; Profile</span>
+            <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Tất cả Máy (${byMachine.size})</span>
             <span class="sb-cnt-badge">${devs.filter(d => d.is_online).length}/${devs.length}</span>
           </div>
           ${Array.from(byMachine.entries()).map(([mName, list]) => {
-            const isOpen = SB_EXPANDED_MACHINES.has(mName);
-            const isMacAct = CURRENT_PAGE === 'fleet' && FLEET_SELECTED_MACHINE === mName && !FLEET_SELECTED_DEVICE_ID;
+            const isMacAct = CURRENT_PAGE === 'fleet' && FLEET_SELECTED_MACHINE === mName;
             const onlineCnt = list.filter(x => x.is_online).length;
-            const branches = isOpen ? `
-              <div class="sb-tree-branch">
-                ${list.map(d => {
-                  const isDevAct = CURRENT_PAGE === 'fleet' && FLEET_SELECTED_DEVICE_ID === d.device_id;
-                  const isWarn = d.auth_state === 'login_required' || d.auth_state === 'checkpoint';
-                  const dotCls = isWarn ? 'warn' : (d.is_online ? 'online' : 'offline');
-                  const chCount = getDeviceChannels(d).length;
-                  return `
-                    <div class="sb-tree-subitem ${isDevAct ? 'active' : ''}" onclick="selectFleetDeviceFromSidebar('${esc(mName)}', '${esc(d.device_id)}')">
-                      <span class="dev-dot ${dotCls}" style="flex-shrink:0;"></span>
-                      <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(getDeviceProfileTitle(d))}</span>
-                      ${chCount ? `<span class="sb-cnt-badge">${chCount}</span>` : ''}
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            ` : '';
+            const hasWarn = list.some(x => x.auth_state === 'login_required' || x.auth_state === 'checkpoint');
+            const dotCls = hasWarn ? 'warn' : (onlineCnt > 0 ? 'online' : 'offline');
             return `
-              <div>
-                <div class="sb-tree-item ${isMacAct ? 'active' : ''}" onclick="selectFleetDeviceFromSidebar('${esc(mName)}', '')">
-                  <span class="sb-tree-caret" onclick="toggleSidebarMachineTree('${esc(mName)}', event)">${isOpen ? '▾' : '▸'}</span>
-                  <span>💻</span>
-                  <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(mName)}</span>
-                  <span class="sb-cnt-badge">${onlineCnt}/${list.length}</span>
-                </div>
-                ${branches}
+              <div class="sb-tree-item ${isMacAct ? 'active' : ''}" onclick="selectFleetDeviceFromSidebar('${esc(mName)}', '')">
+                <span class="sb-tree-caret">·</span>
+                <span>💻</span>
+                <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(mName)}</span>
+                <span class="dev-dot ${dotCls}" style="flex-shrink:0;"></span>
+                <span class="sb-cnt-badge">${onlineCnt}/${list.length}</span>
               </div>
             `;
           }).join('')}
         `;
       }
 
-      // Render Notion Shop Tree (Shop -> Channels & Sub-pages)
+      // Render Notion Shop Tree (collapsed by default; only caret toggles expand/collapse)
       const PLAT_ICO = { fb: '📘', ig: '📸', threads: '🧵', tiktok: '🎬', web: '🌐' };
       const PLAT_SHORT = { fb: 'FB', ig: 'IG', threads: 'TH', tiktok: 'TT', web: 'WEB' };
       $('sidebarShopsList').innerHTML = (STATE.profiles || []).map(p => {
         const shopPosts = all.filter(x => x.profile_id === p.id);
         const isShopActive = CURRENT_PAGE === p.id;
-        if (isShopActive) SB_EXPANDED_SHOPS.add(p.id);
         const isOpen = SB_EXPANDED_SHOPS.has(p.id);
         const channels = p.channels || [];
 
