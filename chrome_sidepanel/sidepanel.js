@@ -49,6 +49,28 @@ async function loadLocalChannels() {
   renderLocalChannels();
 }
 
+async function refreshLocalProfiles() {
+  const candidates = Array.from(new Set([
+    "http://127.0.0.1:8896",
+    (CONFIG.hub_url || "").replace(/\/+$/, ""),
+  ].filter(Boolean)));
+  for (const base of candidates) {
+    try {
+      const allRes = await fetch(`${base}/_local/chrome-profiles`);
+      if (allRes.ok) {
+        const all = await allRes.json();
+        if (Array.isArray(all.profiles) && all.profiles.length) {
+          LOCAL_PROFILES = all.profiles;
+          renderOtherProfiles();
+          return true;
+        }
+      }
+    } catch (_) {}
+  }
+  renderOtherProfiles();
+  return false;
+}
+
 async function loadConfig() {
   const res = await chrome.storage.local.get(["ch_v2_config", "ch_v3_telemetry", "ch_v3_local_channels"]);
   if (res.ch_v2_config) CONFIG = { ...CONFIG, ...res.ch_v2_config };
@@ -64,7 +86,7 @@ async function loadConfig() {
     : [];
 
   // Auto-resolve exact LOCAL Chrome Profile on THIS machine (never pulls server profiles)
-  const base = (CONFIG.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
+  const base = "http://127.0.0.1:8896";
   const tryResolveProfile = async () => {
     try {
       const pRes = await fetch(`${base}/_local/chrome-profile?device_id=${encodeURIComponent(CONFIG.device_id)}`);
@@ -73,6 +95,8 @@ async function loadConfig() {
         if (p?.found && p.chrome_profile_name) {
           CONFIG.device_id = p.stable_device_id || CONFIG.device_id;
           CONFIG.bound_profile_id = p.stable_device_id || CONFIG.device_id;
+          CONFIG.machine_name = p.machine_name || CONFIG.machine_name;
+          CONFIG.machine_info = p.machine_info || CONFIG.machine_info;
           CONFIG.chrome_profile_dir = p.chrome_profile_dir;
           CONFIG.chrome_profile_name = p.chrome_profile_name;
           CONFIG.chrome_profile_email = p.email || "";
@@ -87,19 +111,12 @@ async function loadConfig() {
     return false;
   };
 
-  try {
-    const allRes = await fetch(`${base}/_local/chrome-profiles`);
-    if (allRes.ok) {
-      const all = await allRes.json();
-      LOCAL_PROFILES = all.profiles || [];
-    }
-  } catch (_) {}
-
+  await refreshLocalProfiles();
   const resolved = await tryResolveProfile();
-  if (!resolved) {
+  if (!resolved || !LOCAL_PROFILES.length) {
     setTimeout(async () => {
+      await refreshLocalProfiles();
       if (await tryResolveProfile()) sendHeartbeat("Tự nhận diện Profile máy");
-      else setTimeout(async () => { if (await tryResolveProfile()) sendHeartbeat("Tự nhận diện Profile máy"); }, 2500);
     }, 1500);
   }
 
@@ -119,21 +136,25 @@ function renderProfileHeader() {
 }
 
 function renderOtherProfiles() {
-  const others = LOCAL_PROFILES.filter(p => p.chrome_profile_dir !== CONFIG.chrome_profile_dir);
-  if (!others.length) {
-    $("otherProfilesSec").style.display = "none";
+  const sec = $("otherProfilesSec");
+  if (!LOCAL_PROFILES.length) {
+    sec.style.display = "none";
     return;
   }
-  $("otherProfilesSec").style.display = "flex";
-  $("otherProfilesList").innerHTML = others
-    .map(p => `<button class="prof-chip" data-dir="${esc(p.chrome_profile_dir)}" title="Mở Chrome Profile trên máy này: ${esc(p.chrome_profile_name)} (${esc(p.chrome_profile_dir)})">${esc(p.chrome_profile_name)}</button>`)
-    .join("");
+  sec.style.display = "flex";
+  $("otherProfilesList").innerHTML = LOCAL_PROFILES.map(p => {
+    const isCurrent = p.chrome_profile_dir === CONFIG.chrome_profile_dir;
+    const style = isCurrent
+      ? 'border-color:rgba(16,185,129,0.55);color:#34d399;background:rgba(16,185,129,0.12);'
+      : '';
+    const dot = isCurrent ? '● ' : '';
+    return `<button class="prof-chip" style="${style}" data-dir="${esc(p.chrome_profile_dir)}" title="${esc(p.chrome_profile_name)} (${esc(p.chrome_profile_dir)})${p.email ? ' · ' + esc(p.email) : ''}">${dot}${esc(p.chrome_profile_name)}</button>`;
+  }).join("");
   $("otherProfilesList").querySelectorAll("button[data-dir]").forEach(btn => {
     btn.onclick = async () => {
-      const base = (CONFIG.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
       try {
-        await fetch(`${base}/_local/open-profile?dir=${encodeURIComponent(btn.dataset.dir)}`);
-        toast(`Đang mở Profile "${btn.textContent}"...`);
+        await fetch(`http://127.0.0.1:8896/_local/open-profile?dir=${encodeURIComponent(btn.dataset.dir)}`);
+        toast(`Đang mở Profile "${btn.textContent.replace(/^●\s*/, "")}"...`);
       } catch (e) {
         toast("Không mở được Profile: " + e.message, true);
       }
@@ -345,6 +366,7 @@ $("btnScrapeNow").onclick = () => {
 };
 
 $("btnSyncNow").onclick = async () => {
+  await refreshLocalProfiles();
   await pingActiveTab();
   await loadLocalChannels();
   await checkServerAndSync();
