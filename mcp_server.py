@@ -1993,6 +1993,10 @@ async def api_devices_sync(request):
             last_action=body.get("last_action", ""),
             notifications=body.get("notifications") if "notifications" in body else None,
             metrics=body.get("metrics") if "metrics" in body else None,
+            machine_name=body.get("machine_name", ""),
+            chrome_profile_dir=body.get("chrome_profile_dir", ""),
+            chrome_profile_name=body.get("chrome_profile_name", ""),
+            discovered_channels=body.get("discovered_channels") if isinstance(body.get("discovered_channels"), list) else None,
         )
         if body.get("last_action"):
             hub.log_activity(user["display_name"], "device_action", "device", res["device_id"], f"[{res['machine_label']}] {body['last_action']}", user_id=user["id"])

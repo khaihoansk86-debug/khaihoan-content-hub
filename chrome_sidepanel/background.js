@@ -48,6 +48,8 @@ async function resolveLocalChromeProfile(cfg) {
       const updated = {
         ...cfg,
         device_id: data.stable_device_id || cfg.device_id,
+        bound_profile_id: data.stable_device_id || cfg.device_id,
+        machine_name: data.machine_name || cfg.machine_name || "Mac",
         chrome_profile_dir: data.chrome_profile_dir,
         chrome_profile_name: data.chrome_profile_name,
         chrome_profile_email: data.email || "",
@@ -156,15 +158,22 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
     if (hasCheckpoint) worstAuthState = "checkpoint";
     else if (okCount === 0 && loginReqCount > 0) worstAuthState = "login_required";
 
+    const localStore = await chrome.storage.local.get("ch_v3_local_channels");
+    const savedChannels = Array.isArray(localStore.ch_v3_local_channels?.channels)
+      ? localStore.ch_v3_local_channels.channels
+      : [];
+
     const base = cfg.hub_url.replace(/\/+$/, "");
     const body = {
       device_id: cfg.device_id,
       profile_id: cfg.bound_profile_id || "",
+      machine_name: cfg.machine_name || "Mac",
       machine_label: cfg.machine_label || "Chrome Profile",
       chrome_profile_dir: cfg.chrome_profile_dir || "",
       chrome_profile_name: cfg.chrome_profile_name || "",
       accounts,
       account_urls,
+      discovered_channels: savedChannels,
       active_platform: activePlatform,
       active_url: activeUrl,
       auth_state: worstAuthState,
@@ -256,45 +265,32 @@ async function deepScanAllChannels(cfg, syncToProfile = true) {
     }
   }
 
-  let synced = false;
-  if (syncToProfile && cfg?.auth_token && cfg?.hub_url && cfg?.bound_profile_id && discovered.length) {
-    try {
-      const base = cfg.hub_url.replace(/\/+$/, "");
-      const st = await (await fetch(`${base}/api/state`, {
-        headers: { Authorization: `Bearer ${cfg.auth_token}` },
-      })).json();
-      const prof = (st.profiles || []).find(p => p.id === cfg.bound_profile_id);
-      if (prof) {
-        const mergedMap = new Map();
-        for (const ch of prof.channels || []) {
-          if (/^(instagram|home|\(\d+\)\s*home|tiktok - make your day)$/i.test(ch.name || "")) continue;
-          mergedMap.set(`${ch.platform}|${ch.name.toLowerCase()}`, ch);
-        }
-        for (const ch of discovered) {
-          mergedMap.set(`${ch.platform}|${ch.name.toLowerCase()}`, ch);
-        }
-        const mergedChannels = Array.from(mergedMap.values());
-        const accounts = { ...(prof.accounts || {}) };
-        const urls = { ...(prof.urls || {}) };
-        for (const ch of discovered) {
-          accounts[ch.platform] = ch.name;
-          urls[ch.platform] = ch.url;
-        }
-        const up = await fetch(`${base}/api/profiles`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${cfg.auth_token}`,
-          },
-          body: JSON.stringify({ ...prof, accounts, urls, channels: mergedChannels }),
-        });
-        synced = up.ok;
-      }
-    } catch (_) {}
-  }
+  // Save discovered channels locally to THIS Chrome Profile only (never pull other machines' profiles from server)
+  await chrome.storage.local.set({
+    ch_v3_local_channels: {
+      scanned_at: new Date().toISOString(),
+      chrome_profile_dir: cfg?.chrome_profile_dir || "",
+      chrome_profile_name: cfg?.chrome_profile_name || "",
+      channels: discovered,
+      summary,
+    },
+  });
 
-  await scanAllTabsAndSync(`Quét ${discovered.length} kênh`);
-  return { ok: true, count: discovered.length, discovered, summary, synced };
+  // Push ONLY this machine/profile's telemetry & channels upward to Backend (1-way report)
+  const accounts = {};
+  const account_urls = {};
+  for (const ch of discovered) {
+    if (!accounts[ch.platform]) {
+      accounts[ch.platform] = ch.name;
+      account_urls[ch.platform] = ch.url;
+    }
+  }
+  await scanAllTabsAndSync(`Quét ${discovered.length} kênh máy này`, {
+    accounts,
+    account_urls,
+    discovered_channels: discovered,
+  });
+  return { ok: true, count: discovered.length, discovered, summary, synced: true };
 }
 
 // ---------------------------------------------------------------------------

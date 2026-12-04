@@ -1,4 +1,4 @@
-// Content Hub v3.1 — Minimalist Profile & Channel Switcher + AI Operator Sensor
+// Content Hub v3.2 — Local-First Chrome Profile & Channel Switcher (Zero Server Profile Leakage)
 const $ = id => document.getElementById(id);
 
 const COMPOSER_URLS = {
@@ -20,8 +20,8 @@ let CONFIG = {
   auto_scrape: false,
 };
 
-let STATE = { user: null, profiles: [] };
 let LOCAL_PROFILES = [];
+let LOCAL_CHANNELS = [];
 
 function toast(msg, err = false) {
   const el = $("toast");
@@ -41,8 +41,16 @@ async function saveConfig() {
   await chrome.storage.local.set({ ch_v2_config: CONFIG });
 }
 
+async function loadLocalChannels() {
+  const res = await chrome.storage.local.get("ch_v3_local_channels");
+  LOCAL_CHANNELS = Array.isArray(res.ch_v3_local_channels?.channels)
+    ? res.ch_v3_local_channels.channels
+    : [];
+  renderLocalChannels();
+}
+
 async function loadConfig() {
-  const res = await chrome.storage.local.get(["ch_v2_config", "ch_v3_telemetry"]);
+  const res = await chrome.storage.local.get(["ch_v2_config", "ch_v3_telemetry", "ch_v3_local_channels"]);
   if (res.ch_v2_config) CONFIG = { ...CONFIG, ...res.ch_v2_config };
   if (!CONFIG.device_id) {
     CONFIG.device_id = "dev_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36);
@@ -51,7 +59,11 @@ async function loadConfig() {
   $("serverUrlInput").value = CONFIG.hub_url || "http://127.0.0.1:8896";
   $("autoScrapeChk").checked = !!CONFIG.auto_scrape;
 
-  // Auto-resolve exact Mac Chrome Profile (with retry for fresh profiles flushing LevelDB)
+  LOCAL_CHANNELS = Array.isArray(res.ch_v3_local_channels?.channels)
+    ? res.ch_v3_local_channels.channels
+    : [];
+
+  // Auto-resolve exact LOCAL Chrome Profile on THIS machine (never pulls server profiles)
   const base = (CONFIG.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
   const tryResolveProfile = async () => {
     try {
@@ -60,6 +72,7 @@ async function loadConfig() {
         const p = await pRes.json();
         if (p?.found && p.chrome_profile_name) {
           CONFIG.device_id = p.stable_device_id || CONFIG.device_id;
+          CONFIG.bound_profile_id = p.stable_device_id || CONFIG.device_id;
           CONFIG.chrome_profile_dir = p.chrome_profile_dir;
           CONFIG.chrome_profile_name = p.chrome_profile_name;
           CONFIG.chrome_profile_email = p.email || "";
@@ -85,12 +98,13 @@ async function loadConfig() {
   const resolved = await tryResolveProfile();
   if (!resolved) {
     setTimeout(async () => {
-      if (await tryResolveProfile()) sendHeartbeat("Tự nhận diện Profile");
-      else setTimeout(async () => { if (await tryResolveProfile()) sendHeartbeat("Tự nhận diện Profile"); }, 2500);
+      if (await tryResolveProfile()) sendHeartbeat("Tự nhận diện Profile máy");
+      else setTimeout(async () => { if (await tryResolveProfile()) sendHeartbeat("Tự nhận diện Profile máy"); }, 2500);
     }, 1500);
   }
 
   renderProfileHeader();
+  renderLocalChannels();
   renderOtherProfiles();
   if (res.ch_v3_telemetry) renderTelemetry(res.ch_v3_telemetry);
 }
@@ -112,7 +126,7 @@ function renderOtherProfiles() {
   }
   $("otherProfilesSec").style.display = "flex";
   $("otherProfilesList").innerHTML = others
-    .map(p => `<button class="prof-chip" data-dir="${esc(p.chrome_profile_dir)}" title="Mở Chrome Profile: ${esc(p.chrome_profile_name)} (${esc(p.chrome_profile_dir)})">${esc(p.chrome_profile_name)}</button>`)
+    .map(p => `<button class="prof-chip" data-dir="${esc(p.chrome_profile_dir)}" title="Mở Chrome Profile trên máy này: ${esc(p.chrome_profile_name)} (${esc(p.chrome_profile_dir)})">${esc(p.chrome_profile_name)}</button>`)
     .join("");
   $("otherProfilesList").querySelectorAll("button[data-dir]").forEach(btn => {
     btn.onclick = async () => {
@@ -127,23 +141,6 @@ function renderOtherProfiles() {
   });
 }
 
-async function req(path, opts = {}) {
-  const base = (CONFIG.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
-  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
-  if (CONFIG.auth_token) headers["Authorization"] = `Bearer ${CONFIG.auth_token}`;
-  const r = await fetch(base + path, { ...opts, headers });
-  let data = {};
-  try { data = await r.json(); } catch (_) {}
-  if (r.status === 401) {
-    CONFIG.auth_token = "";
-    await saveConfig();
-    showAuthView("Phiên hết hạn. Đăng nhập lại.");
-    throw new Error("Unauthorized");
-  }
-  if (!r.ok) throw new Error(data.error || r.statusText);
-  return data;
-}
-
 function showAuthView(errMsg = "") {
   $("authSection").style.display = "flex";
   $("mainApp").style.display = "none";
@@ -153,11 +150,11 @@ function showAuthView(errMsg = "") {
   $("authError").style.display = errMsg ? "block" : "none";
 }
 
-function showMainApp() {
+function showMainApp(serverOnline = true) {
   $("authSection").style.display = "none";
   $("mainApp").style.display = "flex";
-  $("hubStatus").textContent = "Server Online";
-  $("hubStatus").className = "badge ok";
+  $("hubStatus").textContent = serverOnline ? "Server Online" : "Server Offline";
+  $("hubStatus").className = serverOnline ? "badge ok" : "badge";
 }
 
 function renderTelemetry(snap) {
@@ -182,31 +179,16 @@ function renderTelemetry(snap) {
   if (lines.length) $("telemetryBox").innerHTML = lines.join("");
 }
 
-function renderProfilesAndChannels() {
-  const sel = $("profileSelect");
-  const profiles = STATE.profiles || [];
-  sel.innerHTML = '<option value="">-- Chọn Tiệm trên Hub --</option>' +
-    profiles.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
-  if (CONFIG.bound_profile_id && profiles.some(p => p.id === CONFIG.bound_profile_id)) {
-    sel.value = CONFIG.bound_profile_id;
-  } else if (profiles.length && !CONFIG.bound_profile_id) {
-    CONFIG.bound_profile_id = profiles[0].id;
-    sel.value = CONFIG.bound_profile_id;
-    saveConfig();
-  }
-
-  const prof = profiles.find(p => p.id === CONFIG.bound_profile_id);
-  const rawChannels = (prof?.channels || []).filter(ch => !/^(instagram|home|\(\d+\)\s*home|tiktok - make your day)$/i.test(ch.name || ""));
-
+function renderLocalChannels() {
   const byPlat = { fb: [], threads: [], tiktok: [], ig: [] };
-  for (const ch of rawChannels) {
+  for (const ch of LOCAL_CHANNELS) {
     if (byPlat[ch.platform]) byPlat[ch.platform].push(ch);
   }
 
   const metaGroups = [
-    { key: "fb", title: `FACEBOOK (${byPlat.fb.length} Page)`, empty: "Chưa quét Fanpage" },
-    { key: "threads", title: "THREADS", empty: "Chưa đăng nhập / chưa quét" },
-    { key: "tiktok", title: "TIKTOK", empty: "Chưa đăng nhập / chưa quét" },
+    { key: "fb", title: `FACEBOOK (${byPlat.fb.length} Page)`, empty: "Bấm 🔍 Quét kênh để lấy Fanpage" },
+    { key: "threads", title: "THREADS", empty: "Chưa quét / chưa đăng nhập" },
+    { key: "tiktok", title: "TIKTOK", empty: "Chưa quét / chưa đăng nhập" },
     { key: "ig", title: "INSTAGRAM", empty: "Chưa đăng nhập" },
   ];
 
@@ -278,16 +260,15 @@ async function sendHeartbeat(lastAction = "") {
   await new Promise(resolve => chrome.runtime.sendMessage({ action: "SYNC_ALL_TABS_NOW", lastAction }, () => resolve()));
 }
 
-async function loadHubState() {
+async function checkServerAndSync() {
   if (!CONFIG.auth_token) return showAuthView();
+  const base = (CONFIG.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
   try {
-    STATE = await req("/api/state");
-    showMainApp();
-    renderProfilesAndChannels();
-    sendHeartbeat();
+    const r = await fetch(`${base}/health`);
+    showMainApp(r.ok);
+    if (r.ok) sendHeartbeat();
   } catch (_) {
-    $("hubStatus").textContent = "Server Offline";
-    $("hubStatus").className = "badge";
+    showMainApp(false);
   }
 }
 
@@ -308,27 +289,24 @@ $("btnLogin").onclick = async () => {
     CONFIG.auth_token = data.token;
     await saveConfig();
     toast(`Đã kết nối (${data.user.display_name})`);
-    await loadHubState();
+    await checkServerAndSync();
   } catch (e) {
     showAuthView(e.message);
   }
 };
 
 $("btnLogout").onclick = async () => {
-  try { await req("/api/auth/logout", { method: "POST" }); } catch (_) {}
+  const base = (CONFIG.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
+  fetch(base + "/api/auth/logout", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${CONFIG.auth_token}` },
+  }).catch(() => {});
   CONFIG.auth_token = "";
   await saveConfig();
   showAuthView();
 };
 
 $("btnOpenHub").onclick = () => chrome.tabs.create({ url: CONFIG.hub_url + "/" });
-
-$("profileSelect").onchange = async () => {
-  CONFIG.bound_profile_id = $("profileSelect").value;
-  await saveConfig();
-  renderProfilesAndChannels();
-  sendHeartbeat("Gắn Tiệm");
-};
 
 $("autoScrapeChk").onchange = async () => {
   CONFIG.auto_scrape = $("autoScrapeChk").checked;
@@ -340,14 +318,14 @@ $("btnDeepScan").onclick = () => {
   const btn = $("btnDeepScan");
   btn.disabled = true;
   btn.textContent = "⏳ Quét...";
-  chrome.runtime.sendMessage({ action: "DEEP_SCAN_CHANNELS", syncToProfile: true }, async resp => {
+  chrome.runtime.sendMessage({ action: "DEEP_SCAN_CHANNELS", syncToProfile: false }, async resp => {
     btn.disabled = false;
     btn.textContent = "🔍 Quét kênh";
     if (chrome.runtime.lastError || !resp?.ok) {
       return toast("Lỗi quét: " + (chrome.runtime.lastError?.message || resp?.error || ""), true);
     }
-    await loadHubState();
-    toast(`✓ Đã quét ${resp.count} kênh thật!`);
+    await loadLocalChannels();
+    toast(`✓ Đã quét ${resp.count} kênh thật trên Profile này!`);
   });
 };
 
@@ -362,20 +340,21 @@ $("btnScrapeNow").onclick = () => {
       return toast("Lỗi cào: " + (chrome.runtime.lastError?.message || resp?.error || ""), true);
     }
     renderTelemetry(resp);
-    toast(`✓ ${resp.total_notifications} TB · ${resp.total_messages} TN đã đẩy về Backend!`);
+    toast(`✓ ${resp.total_notifications} TB · ${resp.total_messages} TN đã gửi lên Server!`);
   });
 };
 
 $("btnSyncNow").onclick = async () => {
   await pingActiveTab();
-  await loadHubState();
-  toast("Đã đồng bộ!");
+  await loadLocalChannels();
+  await checkServerAndSync();
+  toast("Đã đồng bộ máy này lên Server!");
 };
 
 (async function init() {
   await loadConfig();
   await pingActiveTab();
-  await loadHubState();
+  await checkServerAndSync();
   setInterval(pingActiveTab, 5000);
   setInterval(() => sendHeartbeat(), 35000);
 })();

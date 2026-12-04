@@ -4,10 +4,24 @@
 
   function detectAccountName(authState) {
     if (authState !== "ok") return "";
-    // ONLY read the logged-in user's own profile link from the sidebar nav, NEVER from URL of watched videos
+    // 1. Sidebar nav profile link (always points to logged-in user)
     const navProf = document.querySelector('a[data-e2e="nav-profile"]');
     const hm = (navProf?.getAttribute("href") || "").match(/^\/(@[a-zA-Z0-9._]+)/);
     if (hm) return hm[1];
+    // 2. Fallback: nav anchor labeled "Hồ sơ" / "Profile"
+    for (const a of document.querySelectorAll('a[href^="/@"]')) {
+      const txt = (a.innerText || a.getAttribute("aria-label") || "").trim().toLowerCase();
+      if (txt === "hồ sơ" || txt === "profile") {
+        const m = (a.getAttribute("href") || "").match(/^\/(@[a-zA-Z0-9._]+)/);
+        if (m) return m[1];
+      }
+    }
+    // 3. Own profile page (has "Sửa hồ sơ" / "Edit profile")
+    const body = (document.body?.innerText || "").slice(0, 1200);
+    if (/Sửa hồ sơ|Edit profile/i.test(body)) {
+      const m = window.location.pathname.match(/^\/(@[a-zA-Z0-9._]+)/);
+      if (m) return m[1];
+    }
     return "";
   }
 

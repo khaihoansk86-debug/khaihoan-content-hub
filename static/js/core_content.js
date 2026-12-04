@@ -2922,12 +2922,35 @@ const $ = id => document.getElementById(id);
         return String(v);
       };
       if ($('liveDevicesContainer')) {
-        $('liveDevicesContainer').innerHTML = devs.length
-          ? devs.map(d => {
+        if (!devs.length) {
+          $('liveDevicesContainer').innerHTML = '<div style="font-size:12px;color:var(--text-dim);padding:8px;background:#14161f;border-radius:var(--radius-md);">Chưa có Chrome Profile nào kết nối về Server.</div>';
+        } else {
+          // Group devices by Machine -> Chrome Profile -> Channels (for 20-machine Admin Fleet Management)
+          const byMachine = new Map();
+          for (const d of devs) {
+            const mName = (d.machine_name || (d.machine_label || '').split('·')[0] || 'Máy chưa đặt tên').trim();
+            if (!byMachine.has(mName)) byMachine.set(mName, []);
+            byMachine.get(mName).push(d);
+          }
+          $('liveDevicesContainer').innerHTML = Array.from(byMachine.entries()).map(([mName, list]) => {
+            const onlineCount = list.filter(x => x.is_online).length;
+            const profilesHtml = list.map(d => {
               const isWarn = d.auth_state === 'login_required' || d.auth_state === 'checkpoint';
               const dotCls = isWarn ? 'warn' : (d.is_online ? 'online' : 'offline');
               const stateTxt = isWarn ? '🔴 Out nick / Checkpoint' : (d.is_online ? '🟢 Online' : '⚪ Offline');
-              const accsHtml = Object.entries(d.accounts || {}).map(([k, v]) => `<span class="pill ${k}" style="font-size:10px;padding:1px 5px;">${k.toUpperCase()}: ${esc(v)}</span>`).join(' ');
+              const profTitle = d.chrome_profile_name
+                ? `${d.chrome_profile_name}${d.chrome_profile_dir ? ` (${d.chrome_profile_dir})` : ''}`
+                : (d.machine_label || d.device_id);
+              const chList = Array.isArray(d.channels) && d.channels.length
+                ? d.channels
+                : Object.entries(d.accounts || {}).map(([k, v]) => ({ platform: k, name: v, url: '' }));
+              const chHtml = chList.length
+                ? chList.map(ch => {
+                    const label = `${String(ch.platform || '').toUpperCase()}: ${ch.name}`;
+                    const openAttr = ch.url ? `onclick="window.open('${esc(ch.url)}','_blank')"` : '';
+                    return `<span class="pill ${esc(ch.platform || '')}" ${openAttr} style="cursor:${ch.url ? 'pointer' : 'default'};font-size:10px;padding:2px 6px;max-width:210px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:inline-block;" title="${esc(label)}">${esc(label)}</span>`;
+                  }).join(' ')
+                : '<span style="font-size:10.5px;color:var(--text-dim);">Chưa quét kênh trong Profile này</span>';
               const ts = d.telemetry_summary || {};
               const unreadPills = Object.entries(ts.unread_by_platform || {}).map(([plat, u]) => {
                 const parts = [];
@@ -2935,40 +2958,37 @@ const $ = id => document.getElementById(id);
                 if (u.messages) parts.push(`${u.messages} Inbox`);
                 return `<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(239,68,68,0.16);color:#fca5a5;border:1px solid rgba(239,68,68,0.3);font-weight:600;">🔔 ${plat.toUpperCase()}: ${parts.join(' · ') || u.total}</span>`;
               }).join(' ');
-              const metricPills = [];
-              if (ts.total_followers > 0) metricPills.push(`<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(59,130,246,0.14);color:#93c5fd;">👥 ${fmtNum(ts.total_followers)} followers</span>`);
-              if (ts.total_views > 0) metricPills.push(`<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(16,185,129,0.14);color:#6ee7b7;">👁️ ${fmtNum(ts.total_views)} views</span>`);
-              if (ts.total_likes > 0) metricPills.push(`<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(244,63,94,0.14);color:#fda4af;">❤️ ${fmtNum(ts.total_likes)} likes</span>`);
-              if (ts.total_pages > 0) metricPills.push(`<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(148,163,184,0.14);color:#cbd5e1;">📄 ${ts.total_pages} pages</span>`);
-              const telemetryHtml = (unreadPills || metricPills.length)
-                ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;padding-top:6px;border-top:1px dashed rgba(255,255,255,0.08);">
-                    ${unreadPills}
-                    ${metricPills.join(' ')}
-                    ${d.telemetry_updated_at ? `<span style="font-size:10px;color:var(--text-dim);margin-left:auto;">Cập nhật ${esc(d.telemetry_updated_at.slice(11, 16))}</span>` : ''}
-                  </div>`
-                : '';
               return `
-                <div style="background:#171922;border:1px solid ${isWarn ? 'rgba(239,68,68,0.45)' : 'var(--border)'};border-radius:var(--radius-md);padding:10px 12px;">
+                <div style="background:#13151e;border:1px solid ${isWarn ? 'rgba(239,68,68,0.45)' : 'var(--border)'};border-radius:var(--radius-sm);padding:8px 10px;margin-top:6px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                    <span style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:12.5px;">
-                      <span class="dev-dot ${dotCls}"></span> ${esc(d.machine_label || d.device_id)}
+                    <span style="display:flex;align-items:center;gap:6px;font-weight:700;font-size:12px;">
+                      <span class="dev-dot ${dotCls}"></span> ${esc(profTitle)}
                     </span>
-                    <span style="font-size:11px;color:var(--text-muted);">${stateTxt}</span>
+                    <span style="font-size:10.5px;color:var(--text-muted);">${stateTxt}</span>
                   </div>
-                  <div style="font-size:11.5px;color:var(--text-muted);margin-top:4px;">
-                    Nhân sự: <strong style="color:var(--text);">${esc(d.staff_name || '—')}</strong> · Tiệm: <strong style="color:#93c5fd;">${esc(pMap[d.profile_id] || d.profile_id || 'Chưa gắn')}</strong>
-                    ${d.active_platform ? ` · Tab: <strong>${d.active_platform.toUpperCase()}</strong>` : ''}
+                  <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">
+                    Phụ trách: <strong style="color:var(--text);">${esc(d.staff_name || '—')}</strong> · ID: <code style="font-size:10px;opacity:.8;">${esc(d.device_id)}</code>
                   </div>
-                  ${accsHtml ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px;">${accsHtml}</div>` : ''}
-                  ${telemetryHtml}
-                  ${d.last_action ? `<div style="font-size:11px;color:var(--text-dim);margin-top:4px;">Gần nhất: ${esc(d.last_action)} (${esc((d.last_seen_at || '').slice(11, 16))})</div>` : ''}
-                  <div style="display:flex;justify-content:flex-end;margin-top:6px;">
-                    <button class="btn-notion danger" style="font-size:10.5px;padding:2px 7px;" onclick="removeDeviceBinding('${esc(d.device_id)}')">Gỡ thiết bị</button>
+                  <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;">${chHtml}</div>
+                  ${unreadPills ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px;">${unreadPills}</div>` : ''}
+                  <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
+                    <span style="font-size:10px;color:var(--text-dim);">${d.last_action ? esc(d.last_action) : ''} ${d.last_seen_at ? `(${esc(d.last_seen_at.slice(11, 16))})` : ''}</span>
+                    <button class="btn-notion danger" style="font-size:10px;padding:2px 6px;" onclick="removeDeviceBinding('${esc(d.device_id)}')">Gỡ</button>
                   </div>
                 </div>
               `;
-            }).join('')
-          : '<div style="font-size:12px;color:var(--text-dim);padding:8px;background:#14161f;border-radius:var(--radius-md);">Chưa có Chrome SidePanel v3 nào kết nối về Server.</div>';
+            }).join('');
+            return `
+              <div style="background:#171922;border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 12px;margin-bottom:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;">
+                  <strong style="font-size:13px;color:var(--text);">🖥️ ${esc(mName)}</strong>
+                  <span style="font-size:10.5px;color:var(--text-muted);">${onlineCount}/${list.length} Profile Online</span>
+                </div>
+                ${profilesHtml}
+              </div>
+            `;
+          }).join('');
+        }
       }
 
       $('profilesListContainer').innerHTML = STATE.profiles.map(p => `

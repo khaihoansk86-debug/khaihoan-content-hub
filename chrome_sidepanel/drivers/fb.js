@@ -10,44 +10,62 @@
 
   function extractPages() {
     const pages = [];
-    const seen = new Set();
-    const skipUrls = [
-      "/pages/", "/notifications", "/messages", "/ad_center", "/adsmanager",
-      "/bookmarks", "/groups", "/events", "/marketplace", "/watch", "/gaming",
-      "/settings", "/help", "/privacy", "/latest/"
-    ];
-    const anchors = [...document.querySelectorAll('a[href*="facebook.com/"], a[href^="/"]')];
+    const seenUrls = new Set();
+    const seenNames = new Set();
+    const root = document.querySelector('[role="main"]') || document.body;
+    const blockedSegs = new Set([
+      "pages", "reel", "reels", "notifications", "messages", "inbox",
+      "ad_center", "adsmanager", "ads", "bookmarks", "groups", "events",
+      "marketplace", "watch", "gaming", "settings", "help", "privacy",
+      "latest", "professional_dashboard", "stories", "content", "friends",
+      "saved", "memories", "feeds", "photo", "video", "videos", "post", "posts",
+      "profile.php", "business", "meta", "login", "checkpoint", "recover"
+    ]);
+
+    const anchors = [...root.querySelectorAll('a[href*="facebook.com/"], a[href^="/"]')];
     for (const a of anchors) {
-      const rawHref = a.getAttribute("href") || "";
-      const text = (a.innerText || a.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
-      if (!text || text.length < 3 || text.length > 100) continue;
-      if (/^(xem tất cả|tạo bài viết|quảng cáo|tin nhắn|thông báo|meta business suite|hộp thư|thông tin chi tiết|khám phá|followed pages|trang của bạn|quảng bá|chuyển ngay|gửi tin nhắn|kích hoạt)/i.test(text)) {
+      // ONLY use visible innerText (never aria-label like "Ảnh đại diện của ...")
+      const text = (a.innerText || "").replace(/\s+/g, " ").trim();
+      if (!text || text.length < 2 || text.length > 95) continue;
+      if (/^(ảnh đại diện|profile picture|chưa đọc|unread|xem tất cả|tạo bài viết|quảng cáo|tin nhắn|thông báo|meta business suite|hộp thư|thông tin chi tiết|khám phá|followed pages|trang của bạn|quảng bá|chuyển ngay|gửi tin nhắn|kích hoạt|xem thêm|chỉnh sửa|quản lý|tìm hiểu thêm)/i.test(text)) {
         continue;
       }
+      if (/\d+\s*(giờ|phút|ngày|tuần|tháng|thông báo|tin nhắn|lượt xem)/i.test(text)) continue;
+
+      const rawHref = a.getAttribute("href") || "";
       let url = rawHref.startsWith("http") ? rawHref : ("https://www.facebook.com" + rawHref);
       const assetMatch = url.match(/[?&](?:asset_id|id)=(\d{6,})/);
       const cleanUrl = url.split("?")[0].replace(/\/+$/, "");
-      if (!cleanUrl.includes("facebook.com/")) continue;
-      if (skipUrls.some(s => cleanUrl.toLowerCase().includes(s))) continue;
-      const path = cleanUrl.replace(/^https?:\/\/[^/]+/, "");
-      if (!path || path === "/" || path.split("/").filter(Boolean).length > 2) continue;
+      if (!/^https?:\/\/(www\.|m\.)?facebook\.com\//i.test(cleanUrl)) continue;
 
-      // Capture notification/message counts shown near this page card if on /pages/?category=your_pages
-      const cardText = (a.closest('[role="listitem"], div')?.innerText || "").replace(/\s+/g, " ");
-      const notifM = cardText.match(/(\d+)\s*thông báo/i);
-      const msgM = cardText.match(/(\d+)\s*tin nhắn/i);
+      const segs = cleanUrl.replace(/^https?:\/\/[^/]+/, "").split("/").filter(Boolean);
+      // Managed Facebook Page links are strictly 1 top-level segment: /<slug> or /<numeric_id>
+      if (segs.length !== 1) continue;
+      const seg = segs[0].toLowerCase();
+      if (blockedSegs.has(seg)) continue;
 
-      const key = text.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
+      // Skip deactivated/deleted pages section
+      const blockText = (a.closest('[role="listitem"], div')?.innerText || "");
+      if (/vô hiệu hóa|liên hệ với quản trị viên/i.test(blockText)) continue;
+
+      const urlKey = cleanUrl.toLowerCase();
+      const nameKey = text.toLowerCase();
+      if (seenUrls.has(urlKey) || seenNames.has(nameKey)) continue;
+      seenUrls.add(urlKey);
+      seenNames.add(nameKey);
+
+      const numericId = /^\d{8,}$/.test(segs[0]) ? segs[0] : (assetMatch ? assetMatch[1] : "");
+      const notifM = blockText.match(/(\d+)\s*thông báo/i);
+      const msgM = blockText.match(/(\d+)\s*tin nhắn/i);
+
       pages.push({
         name: text,
         url: cleanUrl,
-        asset_id: assetMatch ? assetMatch[1] : "",
+        asset_id: numericId,
         unread_notifications: notifM ? Number(notifM[1]) : 0,
         unread_messages: msgM ? Number(msgM[1]) : 0,
       });
-      if (pages.length >= 30) break;
+      if (pages.length >= 25) break;
     }
     return pages;
   }

@@ -26,10 +26,10 @@
 
   <!-- MAIN COMPACT UI -->
   <div id="mainApp" style="display:none;flex-direction:column;gap:8px;">
-    <!-- 1. CURRENT CHROME PROFILE (AUTO-DETECTED) -->
+    <!-- 1. CURRENT CHROME PROFILE (LOCAL MACHINE ONLY — NEVER PULLS OTHER MACHINES) -->
     <div class="section">
       <div class="sec-title">
-        <span>🖥️ Profile Chrome Này</span>
+        <span>🖥️ Profile Chrome Máy Này</span>
         <span id="syncStateBadge" class="badge ok">🟢 Online</span>
       </div>
       <div class="profile-hero">
@@ -39,7 +39,6 @@
         </div>
         <button id="btnLogout" class="icon-btn" title="Đăng xuất">⏻</button>
       </div>
-      <select id="profileSelect" title="Gắn Chrome Profile này với Tiệm trên Content Hub"></select>
     </div>
 
     <!-- 2. CHANNELS IN THIS PROFILE (GROUPED + TRUNCATED 1-LINE) -->
