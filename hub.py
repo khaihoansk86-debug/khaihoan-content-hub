@@ -1961,52 +1961,8 @@ def sync_device_binding(
                 now,
             ),
         )
-        # Auto-mirror detected social accounts directly into profile.accounts_json AND profile.channels_json
-        if final_profile and merged_accs:
-            prow = db.execute("SELECT accounts_json, channels_json FROM profiles WHERE id=?", (final_profile,)).fetchone()
-            if prow:
-                p_accs = json.loads(prow["accounts_json"] or "{}")
-                p_accs.update(merged_accs)
-                try:
-                    p_channels = json.loads(prow["channels_json"] or "[]")
-                    if not isinstance(p_channels, list):
-                        p_channels = []
-                except Exception:
-                    p_channels = []
-                url_map = account_urls or {}
-                for plat, acc_name in (accounts or {}).items():
-                    clean_name = str(acc_name or "").strip()
-                    if plat not in PLATFORMS or not clean_name:
-                        continue
-                    det_url = str(url_map.get(plat) or "").strip()
-                    # Check if exact channel (same platform + same name) already exists
-                    exact = next((c for c in p_channels if c.get("platform") == plat and str(c.get("name", "")).strip().lower() == clean_name.lower()), None)
-                    if exact:
-                        if det_url and exact.get("url") != det_url:
-                            exact["url"] = det_url
-                            channels_changed = True
-                    else:
-                        # Replace auto-generated placeholder channel if present, otherwise append new channel
-                        placeholder = next((c for c in p_channels if c.get("platform") == plat and str(c.get("name", "")).endswith(f"({plat.upper()})")), None)
-                        if placeholder:
-                            placeholder["name"] = clean_name
-                            if det_url:
-                                placeholder["url"] = det_url
-                            channels_changed = True
-                        else:
-                            p_channels.append({
-                                "id": f"ch_{plat}_ext_{int(time.time() * 1000)}_{random.randint(10, 99)}",
-                                "platform": plat,
-                                "name": clean_name,
-                                "url": det_url or PLATFORMS[plat]["composer_url"],
-                                "active": True,
-                                "source": "extension",
-                            })
-                            channels_changed = True
-                db.execute(
-                    "UPDATE profiles SET accounts_json=?, channels_json=?, updated_at=? WHERE id=?",
-                    (json.dumps(p_accs, ensure_ascii=False), json.dumps(p_channels, ensure_ascii=False), now, final_profile),
-                )
+        # Do NOT auto-append device heartbeat accounts into profiles.channels_json
+        # (prevents third-party TikTok/Threads accounts viewed while browsing from polluting shop channels).
         row = db.execute("SELECT * FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
     res = _hydrate_device(row)
     res["channels_updated"] = channels_changed
