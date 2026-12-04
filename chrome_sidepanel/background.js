@@ -163,17 +163,27 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
       ? localStore.ch_v3_local_channels.channels
       : [];
 
+    let machineProfiles = [];
+    try {
+      const mpRes = await fetch(`${cfg.hub_url.replace(/\/+$/, "")}/_local/chrome-profiles`);
+      if (mpRes.ok) {
+        const mpData = await mpRes.json();
+        machineProfiles = Array.isArray(mpData.profiles) ? mpData.profiles : [];
+      }
+    } catch (_) {}
+
     const base = cfg.hub_url.replace(/\/+$/, "");
     const body = {
       device_id: cfg.device_id,
       profile_id: cfg.bound_profile_id || "",
-      machine_name: cfg.machine_name || "Mac",
+      machine_name: cfg.machine_name || (machineProfiles[0]?.machine_name) || "Mac",
       machine_label: cfg.machine_label || "Chrome Profile",
       chrome_profile_dir: cfg.chrome_profile_dir || "",
       chrome_profile_name: cfg.chrome_profile_name || "",
       accounts,
       account_urls,
       discovered_channels: savedChannels,
+      machine_profiles: machineProfiles,
       active_platform: activePlatform,
       active_url: activeUrl,
       auth_state: worstAuthState,
@@ -200,8 +210,8 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
 async function deepScanAllChannels(cfg, syncToProfile = true) {
   const targets = [
     { key: "fb", url: "https://www.facebook.com/pages/?category=your_pages" },
-    { key: "threads", url: "https://www.threads.com/", clickProfile: 'a[href^="/@"], a[aria-label="Profile"], a[aria-label="Trang cá nhân"]' },
-    { key: "tiktok", url: "https://www.tiktok.com/", clickProfile: 'a[data-e2e="nav-profile"]' },
+    { key: "threads", url: "https://www.threads.com/", clickProfile: 'a[href^="/@"], a[aria-label="Profile"], a[aria-label="Trang cá nhân"]', clickText: "Profile" },
+    { key: "tiktok", url: "https://www.tiktok.com/", clickProfile: 'a[data-e2e="nav-profile"]', clickText: "Hồ sơ" },
     { key: "ig", url: "https://www.instagram.com/" },
   ];
 
@@ -215,14 +225,23 @@ async function deepScanAllChannels(cfg, syncToProfile = true) {
       tempTabs.push({ ...t, tabId: tab.id });
     }
     await Promise.all(tempTabs.map(t => waitForTabComplete(t.tabId, 12000)));
-    await waitMs(2500);
+    await waitMs(2800);
 
     for (const t of tempTabs) {
       let info = await sendTabMessage(t.tabId, { action: "EXTRACT_CHANNEL_INFO" }).catch(() => null);
 
-      if (info && info.auth_state === "ok" && !info.account_name && t.clickProfile) {
-        await sendTabMessage(t.tabId, { action: "CLICK_OR_TYPE", payload: { selector: t.clickProfile } }).catch(() => {});
-        await waitMs(2800);
+      if (info && info.auth_state === "ok" && !info.account_name && (t.clickProfile || t.clickText)) {
+        const clk = await sendTabMessage(t.tabId, {
+          action: "CLICK_OR_TYPE",
+          payload: { selector: t.clickProfile, button_text: t.clickText },
+        }).catch(() => null);
+        if (!clk?.ok && t.clickText) {
+          await sendTabMessage(t.tabId, {
+            action: "CLICK_OR_TYPE",
+            payload: { button_text: t.clickText },
+          }).catch(() => {});
+        }
+        await waitMs(3200);
         info = await sendTabMessage(t.tabId, { action: "EXTRACT_CHANNEL_INFO" }).catch(() => info);
       }
 
@@ -232,8 +251,10 @@ async function deepScanAllChannels(cfg, syncToProfile = true) {
         if (info.auth_state === "ok" && Array.isArray(info.fb_pages) && info.fb_pages.length) {
           summary.fb_pages = info.fb_pages;
           for (const pg of info.fb_pages) {
+            const urlSlug = String(pg.url || "").split("/").filter(Boolean).pop() || pg.name;
+            const cleanSlug = urlSlug.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "").slice(0, 42);
             discovered.push({
-              id: "ch_fb_" + pg.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 24),
+              id: "ch_fb_" + (cleanSlug || Math.random().toString(36).slice(2, 8)),
               platform: "fb",
               name: pg.name,
               url: pg.url,

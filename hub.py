@@ -1861,6 +1861,7 @@ def sync_device_binding(
     chrome_profile_dir: str = "",
     chrome_profile_name: str = "",
     discovered_channels: list[dict[str, Any]] | None = None,
+    machine_profiles: list[dict[str, Any]] | None = None,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     did = device_id.strip()
@@ -1961,6 +1962,54 @@ def sync_device_binding(
                 now,
             ),
         )
+        # Auto-register all other Chrome Profiles discovered on the same machine (as Offline until opened)
+        # so Admin immediately sees the full Machine -> Profiles roster across 20+ machines.
+        if isinstance(machine_profiles, list):
+            for mp in machine_profiles:
+                if not isinstance(mp, dict):
+                    continue
+                mp_did = str(mp.get("stable_device_id") or "").strip()
+                if not mp_did or mp_did == did:
+                    continue
+                mp_machine = str(mp.get("machine_name") or final_machine or "").strip()
+                mp_cdir = str(mp.get("chrome_profile_dir") or "").strip()
+                mp_cname = str(mp.get("chrome_profile_name") or mp_cdir).strip()
+                mp_label = str(mp.get("machine_label") or f"{mp_machine} · {mp_cname}").strip()
+                exists = db.execute("SELECT device_id FROM profile_bindings WHERE device_id=?", (mp_did,)).fetchone()
+                if not exists:
+                    db.execute(
+                        """
+                        INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, machine_name, chrome_profile_dir, chrome_profile_name, channels_json, accounts_json, active_platform, active_url, auth_state, last_action, notifications_json, metrics_json, telemetry_updated_at, last_seen_at, updated_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        """,
+                        (
+                            mp_did,
+                            mp_did,
+                            user_id,
+                            staff_name,
+                            mp_label,
+                            mp_machine,
+                            mp_cdir,
+                            mp_cname,
+                            "[]",
+                            "{}",
+                            "",
+                            "",
+                            "ok",
+                            "Phát hiện từ máy (chưa mở Extension)",
+                            "{}",
+                            "{}",
+                            "",
+                            "2000-01-01T00:00:00",
+                            now,
+                        ),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE profile_bindings SET machine_name=?, chrome_profile_dir=?, chrome_profile_name=?, machine_label=? WHERE device_id=? AND (machine_name='' OR chrome_profile_dir='')",
+                        (mp_machine, mp_cdir, mp_cname, mp_label, mp_did),
+                    )
+
         # Do NOT auto-append device heartbeat accounts into profiles.channels_json
         # (prevents third-party TikTok/Threads accounts viewed while browsing from polluting shop channels).
         row = db.execute("SELECT * FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
