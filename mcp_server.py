@@ -46,6 +46,7 @@ _load_dotenv(Path(__file__).resolve().parent / ".env")
 import auth
 import hub
 import media
+import zalo_notify
 
 HOST = os.environ.get("CONTENT_HUB_HOST", "0.0.0.0")
 PORT = int(os.environ.get("CONTENT_HUB_PORT", "8896"))
@@ -459,6 +460,69 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_list_connected_chromes",
+        description="Tai-Mắt AI: Xem toàn bộ Chrome Profile thật (đã đăng nhập tay) đang online và gắn Extension, kèm device_id, profile_id, tài khoản MXH, trạng thái đăng nhập (ok/checkpoint/login_required) và URL đang mở.",
+        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
+    ),
+    types.Tool(
+        name="hub_chrome_command",
+        description=(
+            "Tai-Mắt-Tay-Chân AI: Gửi lệnh trực tiếp xuống Chrome Extension v3 đang mở trên Profile thật đã đăng nhập tay và nhận kết quả ngay. "
+            "Hỗ trợ action: list_tabs (xem tất cả tab), open_url (mở/chuyển URL), read_page (đọc nội dung + nút bấm + ô nhập trên trang), "
+            "inject_post (bơm bài từ Content Hub gồm ảnh/video + caption vào ô đăng bài), click_or_type (bấm nút theo selector/button_text hoặc gõ chữ), "
+            "switch_channel (chuyển/mở đúng kênh hoặc composer fb/threads/ig/tiktok), deep_scan_channels (quét toàn bộ Fanpage FB + asset_id + @handle Threads/TikTok/IG), "
+            "scrape_notifications (cào thông báo & tin nhắn chưa đọc), scrape_channel_data (cào chỉ số followers/views/likes/pages), "
+            "run_platform_script (chạy driver đổ bài theo nền tảng)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "list_tabs",
+                        "open_url",
+                        "read_page",
+                        "inject_post",
+                        "click_or_type",
+                        "switch_channel",
+                        "deep_scan_channels",
+                        "scrape_notifications",
+                        "scrape_channel_data",
+                        "run_platform_script",
+                    ],
+                },
+                "device_id": {"type": "string", "description": "ID thiết bị từ hub_list_connected_chromes (để trống nếu chọn theo profile_id)"},
+                "profile_id": {"type": "string", "description": "ID Tiệm/Profile (vd: khai_hoan)"},
+                "payload": {
+                    "type": "object",
+                    "description": (
+                        "Tham số lệnh: {url}, {tab_id}, {post_id}, {caption, media_files}, {selector, button_text, text}, "
+                        "{platform, channel_name, asset_id, composer}, {platforms, script, mode}"
+                    ),
+                },
+                "wait_seconds": {"type": "integer", "description": "Thời gian chờ Extension trả kết quả (mặc định 20s, tối đa 90s)"},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_get_telemetry_report",
+        description=(
+            "Báo cáo Telemetry AI-First tổng hợp sạch dạng JSON cho Anti đọc ngay: "
+            "danh sách Chrome Profile online/offline, tình trạng auth (ok/login_required/checkpoint), "
+            "tổng thông báo & tin nhắn chưa đọc theo từng nền tảng (FB Pages, Threads, TikTok, IG) và chỉ số kênh mới nhất (followers/views/likes/pages)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "Tùy chọn: lọc riêng 1 Tiệm/Profile theo profile_id (để trống = toàn bộ hệ thống)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 
@@ -673,6 +737,30 @@ async def _dispatch_async(name: str, args: dict) -> object:
             res["platform_warnings"] = audit["warnings"]
         await broadcast_event("posts_updated", res)
         return res
+    if name == "hub_list_connected_chromes":
+        return {"devices": hub.list_device_bindings()}
+    if name == "hub_get_telemetry_report":
+        return hub.get_telemetry_report(profile_id=args.get("profile_id", ""))
+    if name == "hub_chrome_command":
+        cmd = hub.enqueue_ext_command(
+            action=args["action"],
+            payload=args.get("payload") or {},
+            device_id=args.get("device_id", ""),
+            profile_id=args.get("profile_id", ""),
+            created_by="mcp_agent",
+        )
+        wait_s = min(max(int(args.get("wait_seconds", 20)), 3), 90)
+        deadline = asyncio.get_event_loop().time() + wait_s
+        while asyncio.get_event_loop().time() < deadline:
+            cur = hub.get_ext_command(cmd["id"])
+            if cur and cur["status"] in ("done", "error"):
+                return cur
+            await asyncio.sleep(0.5)
+        return {
+            "id": cmd["id"],
+            "status": "timeout",
+            "note": f"Đã gửi lệnh '{cmd['action']}' nhưng Extension chưa phản hồi trong {wait_s}s. Hãy kiểm tra Chrome Profile đã mở và đã đăng nhập Extension chưa.",
+        }
     raise ValueError(f"Unknown tool: {name}")
 
 
@@ -963,6 +1051,7 @@ async def api_state(request):
         "profiles": visible_profiles,
         "all_profiles_admin": all_profiles if auth.can_manage_users(user) else [],
         "devices": devices,
+        "telemetry": hub.get_telemetry_report() if has_content else {},
         "skills": hub.list_platform_skills() if has_content else [],
         "knowledge_categories": hub.list_knowledge_categories() if has_content else [],
         "knowledge": hub.list_knowledge() if has_content else [],
@@ -1161,10 +1250,29 @@ async def api_post_duplicate(request):
         if not auth.can_access_profile(user, existing["profile_id"]):
             return JSONResponse({"error": "Không có quyền truy cập Tiệm này."}, status_code=403)
         body = await request.json() if await request.body() else {}
+        target_profile_ids = body.get("target_profile_ids")
+        target_platforms = body.get("target_platforms")
+        target_date = body.get("target_date", "")
+
+        # Bulk multi-page / multi-platform clone mode
+        if isinstance(target_profile_ids, list) or isinstance(target_platforms, list):
+            pids = [p for p in (target_profile_ids or [existing["profile_id"]]) if auth.can_access_profile(user, p)]
+            plats = [pl for pl in (target_platforms or [existing["platform"]]) if pl in hub.PLATFORMS]
+            if not pids or not plats:
+                return JSONResponse({"error": "Vui lòng chọn ít nhất 1 Tiệm và 1 Nền tảng hợp lệ."}, status_code=400)
+            created = []
+            for pid in pids:
+                for pl in plats:
+                    created.append(hub.duplicate_post(post_id=post_id, target_platform=pl, target_date=target_date, target_profile_id=pid))
+            hub.log_activity(user["display_name"], "bulk_duplicate_post", "post", post_id, f"Nhân bản hàng loạt {len(created)} bài ({len(pids)} Tiệm × {len(plats)} Kênh)", user_id=user["id"])
+            await broadcast_event("posts_updated", {"bulk_duplicated": len(created)})
+            return JSONResponse({"created_count": len(created), "posts": created, "id": created[0]["id"]})
+
         res = hub.duplicate_post(
             post_id=post_id,
             target_platform=body.get("target_platform", ""),
-            target_date=body.get("target_date", ""),
+            target_date=target_date,
+            target_profile_id=body.get("target_profile_id", ""),
         )
         hub.log_activity(user["display_name"], "duplicate_post", "post", res["id"], f"Nhân bản từ {post_id} → {res['platform']}", user_id=user["id"])
         await broadcast_event("posts_updated", res)
@@ -1256,6 +1364,12 @@ async def api_post_comments_add(request):
         body = await request.json()
         res = hub.add_comment(post_id, body.get("content", ""), user_id=user["id"], author_name=user["display_name"])
         hub.log_activity(user["display_name"], "comment", "post", post_id, body.get("content", "")[:120], user_id=user["id"])
+        try:
+            post_obj = hub.get_post(post_id)
+            with hub.get_db() as db:
+                zalo_notify.notify_on_comment(db, user["id"], user["display_name"], post_obj, body.get("content", ""))
+        except Exception:
+            pass
         await broadcast_event("comment_created", res)
         return JSONResponse(res)
     except Exception as exc:
@@ -1439,6 +1553,51 @@ async def api_admin_tokens_delete(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_admin_zalo_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới xem cấu hình thông báo Zalo."}, status_code=403)
+    with hub.get_db() as db:
+        cfg = zalo_notify.get_config(db)
+    return JSONResponse({"config": cfg})
+
+
+async def api_admin_zalo_save(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới sửa cấu hình thông báo Zalo."}, status_code=403)
+    try:
+        body = await request.json()
+        with hub.get_db() as db:
+            cfg = zalo_notify.save_config(db, body)
+        hub.log_activity(user["display_name"], "update_zalo_notify", "settings", "zalo_notify", f"Bật={cfg['enabled']} · Gateway={cfg['gateway_url']}", user_id=user["id"])
+        return JSONResponse({"config": cfg})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_admin_zalo_test(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới được gửi thử Zalo."}, status_code=403)
+    try:
+        body = await request.json()
+        with hub.get_db() as db:
+            cfg = zalo_notify.get_config(db)
+        phone = body.get("phone") or cfg.get("default_admin_phone") or user.get("zalo_phone") or ""
+        msg = body.get("message") or f"✅ [Content Hub] Tin nhắn kiểm tra kết nối Zalo thành công! ({hub._now()})"
+        res = await asyncio.to_thread(zalo_notify.send_zalo_message, phone, msg, cfg)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 400)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
 # ---------------------------------------------------------------------------
 # Operation Hub API (Content <-> Dev/Ads Handoff & Product Listing Pipeline)
 # ---------------------------------------------------------------------------
@@ -1562,8 +1721,18 @@ async def api_dev_tasks_create(request):
             test_notes=body.get("test_notes", ""),
             created_by=user["id"],
             task_id=body.get("id", ""),
+            repo_id=body.get("repo_id", ""),
+            branch_name=body.get("branch_name", ""),
+            checklist=body.get("checklist"),
+            env_commands=body.get("env_commands", ""),
         )
         hub.log_activity(user["display_name"], "upsert_dev_task", "dev_task", res["id"], f"[{res['module']}] {res['title']}", user_id=user["id"])
+        try:
+            if res.get("assignee_id"):
+                with hub.get_db() as db:
+                    zalo_notify.notify_on_assignment(db, user["id"], user["display_name"], res["assignee_id"], res["title"], "Task Dev & IT")
+        except Exception:
+            pass
         await broadcast_event("dev_updated", res)
         return JSONResponse(res)
     except Exception as exc:
@@ -1597,6 +1766,125 @@ async def api_dev_tasks_delete(request):
         tid = request.path_params["tid"]
         res = hub.delete_dev_task(tid)
         hub.log_activity(user["display_name"], "delete_dev_task", "dev_task", tid, "Xóa Dev task", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+# ---------------------------------------------------------------------------
+# Git Connections & Dev Repositories API
+# ---------------------------------------------------------------------------
+
+async def api_dev_git_connections_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền truy cập Kho Git."}, status_code=403)
+    return JSONResponse({"connections": hub.list_git_connections(), "repos": hub.list_dev_repos()})
+
+
+async def api_dev_git_connections_create(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền nối nguồn Git."}, status_code=403)
+    try:
+        body = await request.json()
+        conn_obj = hub.upsert_git_connection(
+            label=body.get("label", ""),
+            provider=body.get("provider", "github"),
+            username_or_org=body.get("username_or_org", ""),
+            token=body.get("token", ""),
+            connection_id=body.get("id", ""),
+        )
+        sync_res = None
+        if body.get("sync_now", True):
+            try:
+                sync_res = await asyncio.to_thread(hub.sync_git_connection, conn_obj["id"])
+            except Exception as se:
+                sync_res = {"error": str(se)}
+        hub.log_activity(user["display_name"], "connect_git", "git_connection", conn_obj["id"], f"Nối nguồn Git '{conn_obj['label']}'", user_id=user["id"])
+        await broadcast_event("dev_updated", {"git_connection": conn_obj["id"]})
+        return JSONResponse({"connection": conn_obj, "sync": sync_res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_git_connections_sync(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền đồng bộ Git."}, status_code=403)
+    try:
+        cid = request.path_params["cid"]
+        res = await asyncio.to_thread(hub.sync_git_connection, cid)
+        hub.log_activity(user["display_name"], "sync_git", "git_connection", cid, f"Đồng bộ {res['synced']} repo từ GitHub", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_git_connections_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền xóa nguồn Git."}, status_code=403)
+    try:
+        cid = request.path_params["cid"]
+        res = hub.delete_git_connection(cid)
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_repos_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền thao tác Repo."}, status_code=403)
+    try:
+        body = await request.json()
+        rid = request.path_params.get("rid") or body.get("id", "")
+        res = hub.upsert_dev_repo(
+            repo_id=rid,
+            name=body.get("name", ""),
+            full_name=body.get("full_name", ""),
+            project_group=body.get("project_group", "Chung"),
+            html_url=body.get("html_url", ""),
+            clone_url=body.get("clone_url", ""),
+            default_branch=body.get("default_branch", "main"),
+            language=body.get("language", ""),
+            is_private=bool(body.get("is_private", False)),
+            description=body.get("description", ""),
+            deploy_url=body.get("deploy_url", ""),
+            linked_repos=body.get("linked_repos"),
+            architecture_doc=body.get("architecture_doc", ""),
+            connection_id=body.get("connection_id", ""),
+        )
+        hub.log_activity(user["display_name"], "save_dev_repo", "dev_repo", res["id"], f"Repo '{res['name']}' (Dự án: {res['project_group']})", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_repos_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền xóa Repo."}, status_code=403)
+    try:
+        rid = request.path_params["rid"]
+        res = hub.delete_dev_repo(rid)
         await broadcast_event("dev_updated", res)
         return JSONResponse(res)
     except Exception as exc:
@@ -1700,6 +1988,8 @@ async def api_devices_sync(request):
             active_url=body.get("active_url", ""),
             auth_state=body.get("auth_state", "ok"),
             last_action=body.get("last_action", ""),
+            notifications=body.get("notifications") if "notifications" in body else None,
+            metrics=body.get("metrics") if "metrics" in body else None,
         )
         if body.get("last_action"):
             hub.log_activity(user["display_name"], "device_action", "device", res["device_id"], f"[{res['machine_label']}] {body['last_action']}", user_id=user["id"])
@@ -1719,6 +2009,19 @@ async def api_devices_list(request):
     all_devs = hub.list_device_bindings(profile_id=pid)
     visible = [d for d in all_devs if (not d["profile_id"] or auth.can_access_profile(user, d["profile_id"]))]
     return JSONResponse({"devices": visible})
+
+
+async def api_telemetry_report(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "").strip()
+    if pid and not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền xem telemetry của Tiệm này."}, status_code=403)
+    report = hub.get_telemetry_report(profile_id=pid)
+    if not auth.can_manage_users(user):
+        report["profiles"] = [p for p in report["profiles"] if auth.can_access_profile(user, p["profile_id"])]
+    return JSONResponse(report)
 
 
 async def api_devices_delete(request):
@@ -2011,10 +2314,40 @@ async def api_download_extension(request):
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
+async def api_ext_commands_poll(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    device_id = request.query_params.get("device_id", "")
+    profile_id = request.query_params.get("profile_id", "")
+    cmd = hub.claim_next_ext_command(device_id=device_id, profile_id=profile_id)
+    return JSONResponse({"command": cmd})
+
+
+async def api_ext_commands_result(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        cmd_id = request.path_params["cmd_id"]
+        body = await request.json()
+        res = hub.complete_ext_command(
+            cmd_id=cmd_id,
+            status=body.get("status", "done"),
+            result=body.get("result"),
+            error=body.get("error", ""),
+        )
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 routes = [
     Route("/", ui_index, methods=["GET"]),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
     Route("/health", api_health, methods=["GET"]),
+    Route("/api/ext/commands/poll", api_ext_commands_poll, methods=["GET"]),
+    Route("/api/ext/commands/{cmd_id}/result", api_ext_commands_result, methods=["POST"]),
     Route("/api/kit/info", api_kit_info, methods=["GET"]),
     Route("/api/download/extension", api_download_extension, methods=["GET"]),
     Route("/api/download/mcp-config", api_download_mcp_config, methods=["GET"]),
@@ -2056,6 +2389,9 @@ routes = [
     Route("/api/admin/tokens", api_admin_tokens_list, methods=["GET"]),
     Route("/api/admin/tokens", api_admin_tokens_create, methods=["POST"]),
     Route("/api/admin/tokens/{tid}", api_admin_tokens_delete, methods=["DELETE"]),
+    Route("/api/admin/zalo-notify", api_admin_zalo_get, methods=["GET"]),
+    Route("/api/admin/zalo-notify", api_admin_zalo_save, methods=["POST"]),
+    Route("/api/admin/zalo-notify/test", api_admin_zalo_test, methods=["POST"]),
     Route("/api/operation/overview", api_operation_overview, methods=["GET"]),
     Route("/api/operation/posts/{post_id}", api_operation_post_patch, methods=["PATCH"]),
     Route("/api/operation/products", api_operation_products_upsert, methods=["POST"]),
@@ -2065,12 +2401,20 @@ routes = [
     Route("/api/dev/tasks", api_dev_tasks_create, methods=["POST"]),
     Route("/api/dev/tasks/{tid}", api_dev_tasks_patch, methods=["PATCH"]),
     Route("/api/dev/tasks/{tid}", api_dev_tasks_delete, methods=["DELETE"]),
+    Route("/api/dev/git/connections", api_dev_git_connections_list, methods=["GET"]),
+    Route("/api/dev/git/connections", api_dev_git_connections_create, methods=["POST"]),
+    Route("/api/dev/git/connections/{cid}/sync", api_dev_git_connections_sync, methods=["POST"]),
+    Route("/api/dev/git/connections/{cid}", api_dev_git_connections_delete, methods=["DELETE"]),
+    Route("/api/dev/repos", api_dev_repos_upsert, methods=["POST"]),
+    Route("/api/dev/repos/{rid}", api_dev_repos_upsert, methods=["PATCH"]),
+    Route("/api/dev/repos/{rid}", api_dev_repos_delete, methods=["DELETE"]),
     Route("/api/notes", api_notes_list, methods=["GET"]),
     Route("/api/notes", api_notes_upsert, methods=["POST"]),
     Route("/api/notes/{nid}", api_notes_delete, methods=["DELETE"]),
     Route("/api/devices/sync", api_devices_sync, methods=["POST"]),
     Route("/api/devices", api_devices_list, methods=["GET"]),
     Route("/api/devices/{device_id}", api_devices_delete, methods=["DELETE"]),
+    Route("/api/telemetry", api_telemetry_report, methods=["GET"]),
     Route("/api/skills", api_skills_list, methods=["GET"]),
     Route("/api/skills", api_skills_upsert, methods=["POST"]),
     Route("/api/skills/{sid}", api_skills_delete, methods=["DELETE"]),

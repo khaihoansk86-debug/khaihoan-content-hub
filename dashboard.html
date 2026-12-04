@@ -52,6 +52,14 @@
       <span>Khải Hoàn Content OS</span>
     </div>
 
+    <!-- GLOBAL QUICK SEARCH TRIGGER (NOTION CTRL+K) -->
+    <div style="padding:8px 10px 4px;">
+      <button type="button" onclick="openGlobalSearch()" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:var(--radius-md);background:#151720;border:1px solid var(--border);color:var(--text-muted);font-size:12px;cursor:pointer;transition:var(--transition-fast);" onmouseover="this.style.borderColor='var(--border-hover)';this.style.color='var(--text)'" onmouseout="this.style.borderColor='var(--border)';this.style.color='var(--text-muted)'">
+        <span style="display:flex;align-items:center;gap:7px;"><i data-lucide="search" style="width:13px;height:13px;"></i> Tìm nhanh mục, bài, repo...</span>
+        <kbd style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-family:inherit;">Ctrl K</kbd>
+      </button>
+    </div>
+
     <div class="sidebar-scroll">
       <!-- MODULE 1: CONTENT HUB -->
       <div id="sidebarContentSection">
@@ -595,33 +603,39 @@
 
   <!-- 7. MODAL: DUPLICATE POST MODAL -->
   <div id="duplicateModalBackdrop" class="eagle-modal-backdrop" onclick="closeDuplicateModal()">
-    <div class="eagle-modal" style="width:440px;" onclick="event.stopPropagation()">
+    <div class="eagle-modal" style="width:540px;max-width:94vw;" onclick="event.stopPropagation()">
       <div class="eagle-modal-header">
         <strong style="display:flex;align-items:center;gap:8px;font-size:14px;">
-          <i data-lucide="copy" style="color:#c084fc;width:16px;height:16px;"></i> Nhân Bản Bài Viết
+          <i data-lucide="copy" style="color:#c084fc;width:16px;height:16px;"></i> Nhân Bản Đa Page &amp; Đa Nền Tảng (1 Chạm)
         </strong>
         <button class="btn-notion" onclick="closeDuplicateModal()">✕</button>
       </div>
-      <div style="padding:20px;display:flex;flex-direction:column;gap:14px;">
+      <div style="padding:18px 20px;display:flex;flex-direction:column;gap:14px;max-height:78vh;overflow-y:auto;">
         <div style="font-size:12.5px;color:var(--text-muted);" id="duplicatePostTitle"></div>
         <div>
-          <label style="font-size:11.5px;font-weight:600;color:var(--text-dim);display:block;margin-bottom:6px;">Sao chép sang nền tảng:</label>
-          <select id="duplicatePlatformSelect" class="filter-select" style="width:100%;">
-            <option value="">Giữ nguyên nền tảng</option>
-            <option value="fb">Facebook Page</option>
-            <option value="ig">Instagram</option>
-            <option value="threads">Threads</option>
-            <option value="tiktok">TikTok Video</option>
-            <option value="web">Website SEO</option>
-          </select>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+            <label style="font-size:11.5px;font-weight:600;color:var(--text-dim);">1. Chọn Tiệm / Page đích (tick nhiều để phủ đồng loạt):</label>
+            <button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="toggleAllDupShops()">Chọn / Bỏ tất cả</button>
+          </div>
+          <div id="duplicateShopsBox" style="display:flex;gap:6px;flex-wrap:wrap;max-height:140px;overflow-y:auto;padding:4px 0;"></div>
         </div>
         <div>
-          <label style="font-size:11.5px;font-weight:600;color:var(--text-dim);display:block;margin-bottom:6px;">Lịch ngày đăng mới:</label>
+          <label style="font-size:11.5px;font-weight:600;color:var(--text-dim);display:block;margin-bottom:6px;">2. Chọn Nền tảng đích:</label>
+          <div id="duplicatePlatformsBox" style="display:flex;gap:6px;flex-wrap:wrap;">
+            <label class="perm-chip"><input type="checkbox" class="dup-plat-cb" value="fb" onchange="updateDupCountBtn()"> Facebook</label>
+            <label class="perm-chip"><input type="checkbox" class="dup-plat-cb" value="ig" onchange="updateDupCountBtn()"> Instagram</label>
+            <label class="perm-chip"><input type="checkbox" class="dup-plat-cb" value="threads" onchange="updateDupCountBtn()"> Threads</label>
+            <label class="perm-chip"><input type="checkbox" class="dup-plat-cb" value="tiktok" onchange="updateDupCountBtn()"> TikTok</label>
+            <label class="perm-chip"><input type="checkbox" class="dup-plat-cb" value="web" onchange="updateDupCountBtn()"> Website SEO</label>
+          </div>
+        </div>
+        <div>
+          <label style="font-size:11.5px;font-weight:600;color:var(--text-dim);display:block;margin-bottom:6px;">3. Lịch ngày đăng mới:</label>
           <input type="date" id="duplicateDateInput" class="brand-input" style="width:100%;">
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px;">
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
           <button class="btn-notion" onclick="closeDuplicateModal()">Hủy</button>
-          <button class="btn-notion primary" onclick="confirmDuplicatePost()">
+          <button id="btnConfirmDupSubmit" class="btn-notion primary" onclick="confirmDuplicatePost()">
             <i data-lucide="check"></i> Tạo Bản Sao
           </button>
         </div>
@@ -789,6 +803,35 @@
         <div id="adminApiTokensList" style="display:flex;flex-direction:column;gap:6px;"></div>
       </div>
 
+      <!-- ZALO NOTIFICATION CONFIG (GỬI THÔNG BÁO VỀ SĐT ZALO NHÂN VIÊN) -->
+      <div id="adminZaloNotifyBox" style="display:none;background:#171922;border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;flex-direction:column;gap:9px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <div style="font-size:12.5px;font-weight:700;color:#60a5fa;display:flex;align-items:center;gap:6px;">
+            <i data-lucide="bell-ring" style="width:14px;height:14px;"></i> Thông Báo Zalo Nhân Viên (Comment / @Nhắc tên / Giao việc)
+          </div>
+          <label style="font-size:11.5px;color:var(--text);display:flex;align-items:center;gap:5px;cursor:pointer;">
+            <input type="checkbox" id="zaloNotifyEnabled"> Bật gửi
+          </label>
+        </div>
+        <input id="zaloGatewayUrl" class="brand-input" style="font-size:11.5px;" placeholder="Zalo Gateway URL (vd: http://127.0.0.1:3000/api/send-message)">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <input id="zaloApiKey" type="password" class="brand-input" style="font-size:11.5px;" placeholder="API Key / Bearer Token (nếu có)">
+          <input id="zaloAccountId" class="brand-input" style="font-size:11.5px;" placeholder="Account ID Zalo (tùy chọn)">
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <input id="zaloAdminPhone" class="brand-input" style="font-size:11.5px;" placeholder="SĐT Zalo nhận mặc định / Test (09...)">
+          <input id="zaloHubUrl" class="brand-input" style="font-size:11.5px;" placeholder="Link Hub gắn trong tin nhắn">
+        </div>
+        <div style="display:flex;gap:6px;justify-content:flex-end;">
+          <button class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="testZaloNotify()">
+            <i data-lucide="send" style="width:12px;height:12px;"></i> Gửi thử Zalo
+          </button>
+          <button class="btn-notion primary" style="font-size:11.5px;padding:4px 10px;" onclick="saveZaloNotifyConfig()">
+            <i data-lucide="save" style="width:12px;height:12px;"></i> Lưu cấu hình
+          </button>
+        </div>
+      </div>
+
       <div style="display:flex;align-items:center;justify-content:space-between;">
         <strong style="font-size:12.5px;color:var(--text-muted);">NHẬT KÝ THAO TÁC GẦN ĐÂY</strong>
         <button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="loadAdminLogs()">Làm mới</button>
@@ -882,6 +925,140 @@
     </div>
   </div>
 
+  <!-- 10B. NOTION-STYLE DEV TASK SUB-PAGE (SIDE PEEK CANVAS CHO DEV) -->
+  <div id="devPeekBackdrop" class="side-peek-backdrop" onclick="closeDevTaskSidePeek()"></div>
+  <aside id="devPeekPanel" class="side-peek-panel" style="width:760px;">
+    <div class="peek-header">
+      <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
+        <i data-lucide="code-2" style="width:16px;height:16px;color:#22d3ee;"></i>
+        <span id="devPeekHeaderLabel">Trang Công Việc Dev</span>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="btn-notion" onclick="copyDevAiPrompt()" title="Copy toàn bộ Spec + Repo + Checklist thành Prompt giao cho AI Code (Anti / Cursor)">
+          <i data-lucide="sparkles" style="color:#c084fc;"></i> Copy Prompt AI
+        </button>
+        <button id="btnDeleteDevPeek" class="btn-notion danger" onclick="deleteCurrentDevTask()" style="display:none;">
+          <i data-lucide="trash-2"></i> Xóa
+        </button>
+        <button class="btn-notion primary" onclick="saveDevTaskSidePeek()">
+          <i data-lucide="save"></i> Lưu Task
+        </button>
+        <button class="btn-notion" onclick="closeDevTaskSidePeek()">Đóng</button>
+      </div>
+    </div>
+
+    <div class="peek-body">
+      <input id="devPeekId" type="hidden">
+      <input id="devPeekTitle" class="doc-title-input" placeholder="Tên công việc kỹ thuật / tính năng / bug cần xử lý...">
+
+      <!-- LINKED REPO QUICK CARD -->
+      <div id="devPeekRepoCard" style="display:none;background:#171922;border:1px solid rgba(6,182,212,0.3);border-radius:var(--radius-lg);padding:12px 14px;flex-direction:column;gap:8px;"></div>
+
+      <!-- DEV PROPERTIES -->
+      <div class="props-block">
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="git-branch"></i> Repo gắn kèm</div>
+          <div class="prop-field">
+            <select id="devPeekRepoId" onchange="onDevPeekRepoChange()" style="width:100%;"></select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="git-pull-request"></i> Branch / PR</div>
+          <div class="prop-field" style="display:flex;gap:6px;align-items:center;">
+            <input id="devPeekBranch" placeholder="feat/ten-tinh-nang" style="flex:1;font-family:ui-monospace,monospace;">
+            <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11px;" onclick="copyDevCheckoutCmd()" title="Copy lệnh git checkout -b">
+              <i data-lucide="terminal" style="width:12px;height:12px;"></i> Copy checkout
+            </button>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="link"></i> Link PR / Commit</div>
+          <div class="prop-field" style="display:flex;gap:6px;">
+            <input id="devPeekGitLink" placeholder="https://github.com/.../pull/12" style="flex:1;">
+            <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11px;" onclick="const u=$('devPeekGitLink').value.trim(); if(u) window.open(u,'_blank');">Mở ↗</button>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="box"></i> Dự án / Module</div>
+          <div class="prop-field" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <select id="devPeekModule">
+              <option value="Content Hub">Content Hub</option>
+              <option value="POS">POS</option>
+              <option value="Web">Web Derma/Pharma</option>
+              <option value="Shopee Tool">Shopee Tool</option>
+              <option value="Automation">Automation / n8n</option>
+              <option value="Khác">Khác</option>
+            </select>
+            <select id="devPeekType">
+              <option value="feature">✨ Feature</option>
+              <option value="bug">🐛 Bug</option>
+              <option value="automation">🤖 Automation</option>
+              <option value="infra">⚙️ Infra / DevOps</option>
+            </select>
+            <select id="devPeekPriority">
+              <option value="high">🔴 Cao</option>
+              <option value="medium">🟡 Trung bình</option>
+              <option value="low">⚪ Thấp</option>
+            </select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="activity"></i> Tiến độ &amp; Giao việc</div>
+          <div class="prop-field" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <select id="devPeekStatus">
+              <option value="backlog">📋 Backlog</option>
+              <option value="in_progress">🔨 Đang làm</option>
+              <option value="testing">🧪 Testing / QA</option>
+              <option value="done">✅ Hoàn thành</option>
+            </select>
+            <select id="devPeekAssignee"></select>
+            <input id="devPeekDue" type="date">
+          </div>
+        </div>
+      </div>
+
+      <!-- DEV SUBTASKS CHECKLIST -->
+      <div style="background:#14161f;border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <strong style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
+            <i data-lucide="list-checks" style="width:14px;height:14px;color:#34d399;"></i> CHECKLIST ĐẦU VIỆC / TIÊU CHÍ NGHIỆM THU
+          </strong>
+          <span id="devChecklistProgress" style="font-size:11.5px;font-weight:700;color:#34d399;">0/0</span>
+        </div>
+        <div id="devChecklistItems" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <div style="display:flex;gap:6px;">
+          <input id="devNewCheckItem" class="brand-input" style="flex:1;font-size:12px;" placeholder="Thêm đầu việc nhỏ (Enter để thêm)..." onkeydown="if(event.key==='Enter'){event.preventDefault();addDevCheckItem();}">
+          <button type="button" class="btn-notion" onclick="addDevCheckItem()"><i data-lucide="plus"></i> Thêm</button>
+        </div>
+      </div>
+
+      <!-- TECHNICAL SPEC -->
+      <div class="editor-section">
+        <div class="editor-toolbar">
+          <span>📐 ĐẶC TẢ KỸ THUẬT &amp; MÔ TẢ CHI TIẾT (SPEC)</span>
+        </div>
+        <textarea id="devPeekDesc" class="notion-textarea-canvas" style="min-height:170px;" placeholder="Mô tả luồng dữ liệu, API cần sửa, input/output, edge-case cần xử lý..."></textarea>
+      </div>
+
+      <!-- RUN / TEST / DEPLOY COMMANDS -->
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">💻 LỆNH CHẠY LOCAL / TEST / DEPLOY</span>
+          <button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;" onclick="copyDevEnvCommands()">
+            <i data-lucide="copy" style="width:11px;height:11px;"></i> Copy lệnh
+          </button>
+        </div>
+        <textarea id="devPeekCommands" class="notion-textarea-canvas" style="min-height:80px;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#93c5fd;" placeholder="npm run dev&#10;pytest tests/&#10;git push origin feat/..."></textarea>
+      </div>
+
+      <!-- QA / TEST NOTES -->
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">🧪 GHI CHÚ QA / KẾT QUẢ TEST</span>
+        <textarea id="devPeekTestNotes" class="notion-textarea-canvas" style="min-height:70px;font-size:13px;" placeholder="Kết quả test trên staging/production, bug còn tồn đọng..."></textarea>
+      </div>
+    </div>
+  </aside>
+
   <!-- 11. MODAL: EDIT USER PERMISSIONS (TABS + SHOPS) -->
   <div id="editPermModalBackdrop" class="eagle-modal-backdrop" onclick="closeEditPermModal()">
     <div class="eagle-modal" style="width:520px;" onclick="event.stopPropagation()">
@@ -904,6 +1081,10 @@
             <option value="ads">Ads (Quảng cáo)</option>
             <option value="admin">Admin (Toàn quyền)</option>
           </select>
+        </div>
+        <div>
+          <label style="font-size:12px;font-weight:600;color:var(--text-muted);display:block;margin-bottom:6px;">📱 Số điện thoại Zalo nhận thông báo (Comment / @Nhắc tên / Giao việc)</label>
+          <input id="editPermZaloPhone" class="brand-input" style="width:100%;" placeholder="VD: 0901234567">
         </div>
         <div>
           <label style="font-size:12px;font-weight:600;color:var(--text-muted);display:block;margin-bottom:6px;">Các Tab được phép truy cập (Tick bật / tắt)</label>
@@ -946,6 +1127,18 @@
         <button class="btn-notion" onclick="closeQuickModal()">✕</button>
       </div>
       <div id="quickModalBody" class="eagle-modal-body" style="display:flex;flex-direction:column;gap:12px;"></div>
+    </div>
+  </div>
+
+  <!-- 14. GLOBAL QUICK SEARCH COMMAND PALETTE (NOTION CTRL+K) -->
+  <div id="cmdPaletteBackdrop" class="eagle-modal-backdrop" style="align-items:flex-start;padding-top:10vh;" onclick="closeGlobalSearch()">
+    <div class="eagle-modal" style="width:600px;max-width:94vw;overflow:hidden;" onclick="event.stopPropagation()">
+      <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);background:#151720;">
+        <i data-lucide="search" style="width:17px;height:17px;color:#60a5fa;flex-shrink:0;"></i>
+        <input id="cmdPaletteInput" type="text" placeholder="Tìm nhanh Tiệm/Page, Bài viết, Sản phẩm, Task Dev, Repo Git, hoặc Tab..." style="flex:1;background:transparent;border:none;outline:none;color:var(--text);font-size:14px;font-family:inherit;" oninput="renderGlobalSearchResults(this.value)" onkeydown="onGlobalSearchKeydown(event)">
+        <kbd style="font-size:10.5px;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,0.06);border:1px solid var(--border);color:var(--text-dim);">ESC</kbd>
+      </div>
+      <div id="cmdPaletteResults" style="max-height:58vh;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:4px;"></div>
     </div>
   </div>
 

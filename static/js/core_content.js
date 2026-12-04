@@ -392,9 +392,13 @@ const $ = id => document.getElementById(id);
         const pDevs = devs.filter(d => d.profile_id === p.id);
         const hasWarn = pDevs.some(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
         const hasOnline = pDevs.some(d => d.is_online);
+        const pUnread = pDevs.reduce((acc, d) => acc + Number((d.telemetry_summary || {}).total_unread || 0), 0);
         const dotHtml = hasWarn
           ? '<span class="dev-dot warn" title="Cảnh báo: Thiết bị bị out nick / checkpoint"></span>'
           : (hasOnline ? '<span class="dev-dot online" title="Đang có máy Content online"></span>' : '');
+        const unreadSbHtml = pUnread > 0
+          ? `<span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:rgba(239,68,68,0.18);color:#fca5a5;border:1px solid rgba(239,68,68,0.35);flex-shrink:0;" title="${pUnread} thông báo & tin nhắn chưa đọc">🔔${pUnread}</span>`
+          : '';
 
         const branchesHtml = isOpen ? `
           <div class="sb-tree-branch">
@@ -424,6 +428,7 @@ const $ = id => document.getElementById(id);
               <span class="sb-tree-caret" onclick="toggleSidebarShopTree('${esc(p.id)}', event)">${isOpen ? '▾' : '▸'}</span>
               <span style="flex-shrink:0;">🏪</span>
               <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</span>
+              ${unreadSbHtml}
               ${dotHtml}
               <span class="sb-cnt-badge">${shopPosts.length}</span>
             </div>
@@ -791,7 +796,11 @@ const $ = id => document.getElementById(id);
         const pDevs = devices.filter(d => d.profile_id === pr.id);
         const hasWarn = pDevs.some(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
         const hasOnline = pDevs.some(d => d.is_online);
-        return { pr, pPosts, pToday, pNext7, pOverdue, pReview, chs, chCoverage, hasWarn, hasOnline };
+        const pUnreadN = pDevs.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread_notifications || 0), 0);
+        const pUnreadM = pDevs.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread_messages || 0), 0);
+        const pFollowers = pDevs.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_followers || 0), 0);
+        const pViews = pDevs.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_views || 0), 0);
+        return { pr, pPosts, pToday, pNext7, pOverdue, pReview, chs, chCoverage, hasWarn, hasOnline, pUnreadN, pUnreadM, pUnreadTotal: pUnreadN + pUnreadM, pFollowers, pViews };
       });
 
       const unconfiguredProfiles = pageMetrics.filter(m => m.chs.length === 0);
@@ -892,9 +901,18 @@ const $ = id => document.getElementById(id);
         const next7Badge = m.pNext7.length > 0
           ? `<span style="font-size:12px;font-weight:600;color:var(--text);">${m.pNext7.length} bài</span>`
           : `<span class="ov-mini-badge err">Trống lịch</span>`;
+        const fmtNum = n => {
+          const v = Number(n || 0);
+          if (v >= 1000000) return (v / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+          if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
+          return String(v);
+        };
         const statusPieces = [];
         if (m.hasWarn) statusPieces.push('<span style="color:#f87171;">⚠️ Out nick</span>');
         else if (m.hasOnline) statusPieces.push('<span style="color:#34d399;">● Online</span>');
+        if (m.pUnreadTotal > 0) statusPieces.push(`<span style="background:rgba(239,68,68,0.16);color:#fca5a5;padding:1px 5px;border-radius:4px;font-weight:600;" title="${m.pUnreadN} thông báo · ${m.pUnreadM} tin nhắn chưa đọc">🔔 ${m.pUnreadTotal}</span>`);
+        if (m.pFollowers > 0) statusPieces.push(`<span style="color:#93c5fd;" title="Tổng Followers">👥 ${fmtNum(m.pFollowers)}</span>`);
+        if (m.pViews > 0) statusPieces.push(`<span style="color:#a7f3d0;" title="Tổng Views">👁️ ${fmtNum(m.pViews)}</span>`);
         if (m.pOverdue.length) statusPieces.push(`<span style="color:#f87171;">${m.pOverdue.length} trễ</span>`);
         if (m.pReview.length) statusPieces.push(`<span style="color:#fbbf24;">${m.pReview.length} chờ duyệt</span>`);
         if (!statusPieces.length) statusPieces.push('<span style="color:var(--text-dim);">Ổn định</span>');
@@ -955,6 +973,11 @@ const $ = id => document.getElementById(id);
         </div>
       ` : '';
 
+      const telSummary = (STATE.telemetry && STATE.telemetry.summary) || {};
+      const totalUnreadAll = Number(telSummary.total_unread || devices.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread || 0), 0));
+      const totalUnreadNAll = Number(telSummary.total_unread_notifications || devices.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread_notifications || 0), 0));
+      const totalUnreadMAll = Number(telSummary.total_unread_messages || devices.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread_messages || 0), 0));
+
       mount.innerHTML = `
         <div class="home-wrap" style="gap:12px;">
           ${warnBannerHtml}
@@ -970,6 +993,7 @@ const $ = id => document.getElementById(id);
               <span class="ov-asset-pill tiktok" onclick="jumpToFilteredAll('tiktok','')">🎬 <b>${chCounts.tiktok}</b> TikTok</span>
             </div>
             <div class="ov-strip-group">
+              ${totalUnreadAll > 0 ? `<span class="ov-alert-pill err" onclick="drawerProfiles.classList.add('open')" title="${totalUnreadNAll} thông báo · ${totalUnreadMAll} tin nhắn chưa đọc từ Chrome Extension">🔔 Chưa đọc: <b>${totalUnreadAll}</b></span>` : ''}
               <span class="ov-alert-pill ${overduePosts.length ? 'err' : 'ok'}" onclick="selectWorkspaceView('all')">🔴 Trễ hạn: <b>${overduePosts.length}</b></span>
               <span class="ov-alert-pill ${missingChannelSlots.length ? 'warn' : 'ok'}" onclick="$('homeMissingChannelsBox')?.scrollIntoView({behavior:'smooth'})">🟡 Thiếu kênh hôm nay: <b>${missingChannelSlots.length}/${totalActiveChannels}</b></span>
               ${auditWarnCount ? `<span class="ov-alert-pill warn" onclick="selectWorkspaceView('review')">⚠️ Lỗi chuẩn/E-E-A-T: <b>${auditWarnCount}</b></span>` : ''}
@@ -1041,10 +1065,102 @@ const $ = id => document.getElementById(id);
               </table>
             </div>
           </div>
+
+          <!-- TIER 4: 7-DAY WEEKLY COVERAGE MATRIX (TIỆM × 7 NGÀY TỚI) -->
+          ${buildWeeklyCoverageMatrixHtml(profiles, all)}
         </div>
       `;
       refreshIcons();
     }
+
+    function buildWeeklyCoverageMatrixHtml(profiles, all) {
+      if (!profiles.length) return '';
+      const dayNames = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+      const days = [];
+      for (let i = 0; i < 7; i++) {
+        const d = new Date();
+        d.setDate(d.getDate() + i);
+        const iso = getLocalDateStr(d);
+        days.push({
+          iso,
+          label: i === 0 ? 'Hôm nay' : `${dayNames[d.getDay()]} ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`,
+          isToday: i === 0,
+        });
+      }
+
+      let coveredCells = 0;
+      const totalCells = profiles.length * 7;
+
+      const rowsHtml = profiles.map(pr => {
+        const cellsHtml = days.map(day => {
+          const dayPosts = all.filter(p => p.profile_id === pr.id && p.scheduled_date === day.iso);
+          if (dayPosts.length > 0) {
+            coveredCells++;
+            const first = dayPosts[0];
+            return `
+              <td style="text-align:center;padding:6px;">
+                <span class="pill status-approved" style="cursor:pointer;font-size:10.5px;padding:2px 8px;" onclick="openSidePeek('${first.id}')" title="${esc(dayPosts.map(x => '[' + x.platform.toUpperCase() + '] ' + (x.title || 'Bài')).join(' · '))}">
+                  ✓ ${dayPosts.length} bài
+                </span>
+              </td>
+            `;
+          }
+          return `
+            <td style="text-align:center;padding:6px;">
+              <button type="button" class="btn-notion" style="padding:2px 9px;font-size:11px;opacity:0.55;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.55'" onclick="createNewPostForShopDate('${esc(pr.id)}', '${day.iso}')" title="Tạo bài cho ${esc(pr.name)} ngày ${day.iso}">+</button>
+            </td>
+          `;
+        }).join('');
+        return `
+          <tr>
+            <td style="font-weight:600;white-space:nowrap;cursor:pointer;" onclick="selectShopPage('${esc(pr.id)}')">${esc(pr.name)}</td>
+            ${cellsHtml}
+          </tr>
+        `;
+      }).join('');
+
+      const pct = totalCells ? Math.round((coveredCells / totalCells) * 100) : 0;
+      return `
+        <div class="home-panel" style="padding:14px;">
+          <div class="home-panel-head" style="margin-bottom:10px;">
+            <h3 class="home-panel-title" style="font-size:13.5px;">📅 Ma Trận Phủ Sóng 7 Ngày Tới (${coveredCells}/${totalCells} ô · ${pct}%)</h3>
+            <span style="font-size:11.5px;color:var(--text-dim);">Bấm <strong>+</strong> ở ô trống để điền bài nhanh cho đúng Tiệm &amp; Ngày</span>
+          </div>
+          <div class="notion-table-wrap" style="overflow-x:auto;">
+            <table class="notion-table ov-compact-table">
+              <thead>
+                <tr>
+                  <th style="min-width:160px;">Tiệm / Page</th>
+                  ${days.map(d => `<th style="text-align:center;${d.isToday ? 'color:#60a5fa;' : ''}">${d.label}</th>`).join('')}
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    window.createNewPostForShopDate = async (pid, dateStr) => {
+      try {
+        const newDoc = await req('/api/posts', {
+          method: 'POST',
+          body: JSON.stringify({
+            profile_id: pid,
+            platform: 'fb',
+            title: '',
+            caption: '',
+            pillar: 'knowledge',
+            scheduled_date: dateStr,
+            scheduled_time: '09:00',
+            status: 'draft',
+            owner_agent: 'human',
+          }),
+        });
+        await loadData();
+        openSidePeek(newDoc.id);
+      } catch (e) { toast(e.message); }
+    };
 
     // -----------------------------------------------------------------
     // MULTI-CHANNEL MANAGER & BRAND VOICE SUB-PAGE
@@ -2045,9 +2161,34 @@ const $ = id => document.getElementById(id);
       const p = (STATE.all_posts || STATE.posts).find(x => x.id === postId);
       if (!p) return;
       $('duplicatePostTitle').textContent = `Bài gốc: "${p.title || 'Chưa có tiêu đề'}" (${p.platform.toUpperCase()})`;
-      $('duplicatePlatformSelect').value = '';
+      $('duplicateShopsBox').innerHTML = (STATE.profiles || []).map(pr => `
+        <label class="perm-chip">
+          <input type="checkbox" class="dup-shop-cb" value="${esc(pr.id)}" ${pr.id === p.profile_id ? 'checked' : ''} onchange="updateDupCountBtn()">
+          <span>${esc(pr.name)}</span>
+        </label>
+      `).join('');
+      document.querySelectorAll('.dup-plat-cb').forEach(cb => {
+        cb.checked = cb.value === p.platform;
+      });
       $('duplicateDateInput').value = p.scheduled_date || getLocalDateStr();
+      updateDupCountBtn();
       $('duplicateModalBackdrop').style.display = 'flex';
+      refreshIcons();
+    };
+
+    window.toggleAllDupShops = () => {
+      const cbs = [...document.querySelectorAll('.dup-shop-cb')];
+      const allChecked = cbs.every(c => c.checked);
+      cbs.forEach(c => { c.checked = !allChecked; });
+      updateDupCountBtn();
+    };
+
+    window.updateDupCountBtn = () => {
+      const sCnt = document.querySelectorAll('.dup-shop-cb:checked').length;
+      const pCnt = document.querySelectorAll('.dup-plat-cb:checked').length;
+      const total = sCnt * pCnt;
+      const btn = $('btnConfirmDupSubmit');
+      if (btn) btn.innerHTML = `<i data-lucide="check"></i> Tạo ${total} Bản Sao`;
       refreshIcons();
     };
 
@@ -2058,21 +2199,23 @@ const $ = id => document.getElementById(id);
 
     window.confirmDuplicatePost = async () => {
       if (!DUPLICATE_TARGET_ID) return;
-      const targetPlat = $('duplicatePlatformSelect').value;
-      const targetDate = $('duplicateDateInput').value;
+      const target_profile_ids = [...document.querySelectorAll('.dup-shop-cb:checked')].map(c => c.value);
+      const target_platforms = [...document.querySelectorAll('.dup-plat-cb:checked')].map(c => c.value);
+      const target_date = $('duplicateDateInput').value;
+      if (!target_profile_ids.length || !target_platforms.length) {
+        return toast('Vui lòng chọn ít nhất 1 Tiệm và 1 Nền tảng!');
+      }
 
       try {
-        const newDoc = await req(`/api/posts/${DUPLICATE_TARGET_ID}/duplicate`, {
+        const res = await req(`/api/posts/${DUPLICATE_TARGET_ID}/duplicate`, {
           method: 'POST',
-          body: JSON.stringify({
-            target_platform: targetPlat,
-            target_date: targetDate
-          })
+          body: JSON.stringify({ target_profile_ids, target_platforms, target_date })
         });
         closeDuplicateModal();
         await loadData();
-        openSidePeek(newDoc.id);
-        toast('✅ Đã nhân bản bài viết thành công!');
+        const cnt = res.created_count || 1;
+        if (cnt === 1 && res.id) openSidePeek(res.id);
+        toast(`✅ Đã nhân bản thành công ${cnt} bài viết!`);
       } catch (e) {
         toast('Lỗi nhân bản: ' + e.message);
       }
@@ -2326,12 +2469,225 @@ const $ = id => document.getElementById(id);
             $('adminApiTokensBox').style.display = 'flex';
             await loadIntegrationTokens();
           }
+          if ($('adminZaloNotifyBox')) {
+            $('adminZaloNotifyBox').style.display = 'flex';
+            await loadZaloNotifyConfig();
+          }
         } catch (_) {}
       } else {
         $('adminMcpSettingsBox').style.display = 'none';
         if ($('adminApiTokensBox')) $('adminApiTokensBox').style.display = 'none';
+        if ($('adminZaloNotifyBox')) $('adminZaloNotifyBox').style.display = 'none';
       }
       refreshIcons();
+    };
+
+    // -------------------------------------------------------------
+    // ZALO STAFF NOTIFICATION SETTINGS
+    // -------------------------------------------------------------
+    window.loadZaloNotifyConfig = async () => {
+      try {
+        const res = await req('/api/admin/zalo-notify');
+        const c = res.config || {};
+        if ($('zaloNotifyEnabled')) $('zaloNotifyEnabled').checked = !!c.enabled;
+        if ($('zaloGatewayUrl')) $('zaloGatewayUrl').value = c.gateway_url || '';
+        if ($('zaloApiKey')) $('zaloApiKey').value = c.api_key || '';
+        if ($('zaloAccountId')) $('zaloAccountId').value = c.account_id || '';
+        if ($('zaloAdminPhone')) $('zaloAdminPhone').value = c.default_admin_phone || '';
+        if ($('zaloHubUrl')) $('zaloHubUrl').value = c.hub_base_url || window.location.origin;
+      } catch (_) {}
+    };
+
+    window.saveZaloNotifyConfig = async () => {
+      try {
+        await req('/api/admin/zalo-notify', {
+          method: 'POST',
+          body: JSON.stringify({
+            enabled: $('zaloNotifyEnabled')?.checked || false,
+            gateway_url: ($('zaloGatewayUrl')?.value || '').trim(),
+            api_key: ($('zaloApiKey')?.value || '').trim(),
+            account_id: ($('zaloAccountId')?.value || '').trim(),
+            default_admin_phone: ($('zaloAdminPhone')?.value || '').trim(),
+            hub_base_url: ($('zaloHubUrl')?.value || '').trim(),
+          }),
+        });
+        toast('✅ Đã lưu cấu hình gửi thông báo Zalo!');
+      } catch (e) { toast(e.message); }
+    };
+
+    window.testZaloNotify = async () => {
+      const phone = ($('zaloAdminPhone')?.value || '').trim();
+      toast('📤 Đang gửi thử tin nhắn Zalo...');
+      try {
+        await saveZaloNotifyConfig();
+        const res = await req('/api/admin/zalo-notify/test', {
+          method: 'POST',
+          body: JSON.stringify({ phone }),
+        });
+        toast(`✅ Đã gửi thử Zalo tới ${res.phone || phone}!`);
+      } catch (e) { toast('❌ Gửi thử Zalo thất bại: ' + e.message); }
+    };
+
+    // -------------------------------------------------------------
+    // GLOBAL QUICK SEARCH (NOTION CTRL+K / CMD+K)
+    // -------------------------------------------------------------
+    let CMD_RESULTS = [];
+    let CMD_ACTIVE_IDX = 0;
+
+    document.addEventListener('keydown', e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        if (!CURRENT_USER) return;
+        const bd = $('cmdPaletteBackdrop');
+        if (bd && bd.style.display === 'flex') closeGlobalSearch();
+        else openGlobalSearch();
+      } else if (e.key === 'Escape' && $('cmdPaletteBackdrop')?.style.display === 'flex') {
+        closeGlobalSearch();
+      }
+    });
+
+    window.openGlobalSearch = () => {
+      const bd = $('cmdPaletteBackdrop');
+      if (!bd) return;
+      bd.style.display = 'flex';
+      const inp = $('cmdPaletteInput');
+      if (inp) {
+        inp.value = '';
+        setTimeout(() => inp.focus(), 30);
+      }
+      renderGlobalSearchResults('');
+      refreshIcons();
+    };
+
+    window.closeGlobalSearch = () => {
+      if ($('cmdPaletteBackdrop')) $('cmdPaletteBackdrop').style.display = 'none';
+    };
+
+    window.onGlobalSearchKeydown = e => {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        CMD_ACTIVE_IDX = Math.min(CMD_ACTIVE_IDX + 1, Math.max(0, CMD_RESULTS.length - 1));
+        highlightCmdItem();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        CMD_ACTIVE_IDX = Math.max(0, CMD_ACTIVE_IDX - 1);
+        highlightCmdItem();
+      } else if (e.key === 'Enter' && CMD_RESULTS[CMD_ACTIVE_IDX]) {
+        e.preventDefault();
+        executeCmdItem(CMD_ACTIVE_IDX);
+      }
+    };
+
+    function highlightCmdItem() {
+      document.querySelectorAll('.cmd-res-row').forEach((el, idx) => {
+        el.style.background = idx === CMD_ACTIVE_IDX ? 'rgba(59,130,246,0.16)' : 'transparent';
+        el.style.borderColor = idx === CMD_ACTIVE_IDX ? 'rgba(59,130,246,0.35)' : 'transparent';
+      });
+    }
+
+    window.executeCmdItem = idx => {
+      const it = CMD_RESULTS[idx];
+      if (!it) return;
+      closeGlobalSearch();
+      it.run();
+    };
+
+    window.renderGlobalSearchResults = rawQuery => {
+      const q = (rawQuery || '').trim().toLowerCase();
+      const items = [];
+      const tabs = CURRENT_USER?.allowed_tabs || [];
+      const isAdmin = CURRENT_USER?.role === 'admin';
+      const canTab = t => isAdmin || tabs.includes(t);
+
+      // 1. Navigation & Tabs
+      const navList = [
+        canTab('content') && { icon: '🏠', cat: 'Điều hướng', title: 'Trang chủ (Tổng quan)', sub: 'KPI & phủ sóng tiệm hôm nay', run: () => selectWorkspaceView('home') },
+        canTab('content') && { icon: '📋', cat: 'Điều hướng', title: 'Tất cả bài viết Content', sub: 'Bảng / Kanban / Lịch tháng', run: () => selectWorkspaceView('all') },
+        canTab('content') && { icon: '⏳', cat: 'Điều hướng', title: 'Hàng đợi chờ duyệt (Review)', sub: 'Kiểm tra & duyệt bài', run: () => selectWorkspaceView('review') },
+        canTab('operation') && { icon: '⚡', cat: 'Điều hướng', title: 'Khu Vận Hành (Operation Hub)', sub: 'Ánh xạ Ads/Seeding & Lên SP Web/Shopee', run: () => selectWorkspaceView('operation') },
+        canTab('dev') && { icon: '🛠️', cat: 'Điều hướng', title: 'Dev & IT Hub (Công việc hằng ngày)', sub: 'Kanban & Bảng Notion kỹ thuật', run: () => { if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = 'tasks'; selectWorkspaceView('dev'); } },
+        canTab('dev') && { icon: '🔀', cat: 'Điều hướng', title: 'Kho Git & Dự Án (GitHub Repos)', sub: 'Danh sách repo liên thông', run: () => { if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = 'repos'; selectWorkspaceView('dev'); } },
+        canTab('private_notes') && { icon: '🔒', cat: 'Điều hướng', title: 'Góc riêng của tôi', sub: 'Ghi chú cá nhân', run: () => selectWorkspaceView('private_notes') },
+        canTab('admin') && { icon: '👥', cat: 'Điều hướng', title: 'Quản trị nhân sự & Phân quyền', sub: 'Tài khoản, Tab & SĐT Zalo', run: () => selectWorkspaceView('admin_users') },
+      ].filter(Boolean);
+
+      navList.forEach(n => {
+        if (!q || n.title.toLowerCase().includes(q) || n.sub.toLowerCase().includes(q)) items.push(n);
+      });
+
+      // 2. Shops / Pages
+      if (canTab('content')) {
+        (STATE.profiles || []).forEach(p => {
+          if (!q || (p.name || '').toLowerCase().includes(q) || (p.eagle_tag || '').toLowerCase().includes(q)) {
+            items.push({
+              icon: '🏪',
+              cat: 'Tiệm / Page',
+              title: p.name,
+              sub: `Tag #${p.eagle_tag || ''} · Chrome: ${p.chrome_profile_dir || ''}`,
+              run: () => selectShopPage(p.id),
+            });
+          }
+        });
+      }
+
+      // 3. Content Posts
+      if (canTab('content') && q) {
+        (STATE.all_posts || []).filter(p =>
+          (p.title || '').toLowerCase().includes(q) || (p.caption || '').toLowerCase().includes(q)
+        ).slice(0, 8).forEach(p => {
+          items.push({
+            icon: '📄',
+            cat: `Bài viết · ${(p.platform || '').toUpperCase()}`,
+            title: p.title || (p.caption || '').slice(0, 50) || 'Chưa có tiêu đề',
+            sub: `${p.scheduled_date || ''} · ${p.status}`,
+            run: () => openSidePeek(p.id),
+          });
+        });
+      }
+
+      // 4. Dev Tasks & Repos
+      if (canTab('dev') && q) {
+        (STATE.dev_tasks || []).filter(t =>
+          (t.title || '').toLowerCase().includes(q) || (t.module || '').toLowerCase().includes(q) || (t.branch_name || '').toLowerCase().includes(q)
+        ).slice(0, 6).forEach(t => {
+          items.push({
+            icon: '🛠️',
+            cat: `Task Dev · ${t.module}`,
+            title: t.title,
+            sub: `${t.status} · ${t.branch_name || t.priority}`,
+            run: () => { selectWorkspaceView('dev'); setTimeout(() => openDevTaskSidePeek(t.id), 120); },
+          });
+        });
+        if (typeof DEV_GIT_CACHE !== 'undefined') {
+          (DEV_GIT_CACHE.repos || []).filter(r =>
+            (r.name || '').toLowerCase().includes(q) || (r.project_group || '').toLowerCase().includes(q)
+          ).slice(0, 5).forEach(r => {
+            items.push({
+              icon: '🔀',
+              cat: `Git Repo · ${r.project_group}`,
+              title: r.name,
+              sub: r.description || r.html_url || '',
+              run: () => { DEV_MAIN_TAB = 'repos'; selectWorkspaceView('dev'); },
+            });
+          });
+        }
+      }
+
+      CMD_RESULTS = items.slice(0, 18);
+      CMD_ACTIVE_IDX = 0;
+      const box = $('cmdPaletteResults');
+      box.innerHTML = CMD_RESULTS.length ? CMD_RESULTS.map((it, idx) => `
+        <div class="cmd-res-row" onclick="executeCmdItem(${idx})" onmouseenter="CMD_ACTIVE_IDX=${idx};highlightCmdItem();"
+             style="display:flex;align-items:center;gap:10px;padding:8px 11px;border-radius:var(--radius-md);cursor:pointer;border:1px solid transparent;transition:all 0.1s;">
+          <span style="font-size:15px;">${it.icon}</span>
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.title)}</div>
+            <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.sub)}</div>
+          </div>
+          <span class="pill" style="font-size:10px;padding:1px 6px;background:rgba(255,255,255,0.05);color:var(--text-muted);">${esc(it.cat)}</span>
+        </div>
+      `).join('') : '<div style="padding:24px;text-align:center;font-size:12.5px;color:var(--text-dim);">Không tìm thấy kết quả phù hợp.</div>';
+      highlightCmdItem();
     };
 
     window.loadIntegrationTokens = async () => {
@@ -2559,6 +2915,12 @@ const $ = id => document.getElementById(id);
     function renderProfilesDrawer() {
       const pMap = Object.fromEntries(STATE.profiles.map(p => [p.id, p.name]));
       const devs = STATE.devices || [];
+      const fmtNum = n => {
+        const v = Number(n || 0);
+        if (v >= 1000000) return (v / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+        if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
+        return String(v);
+      };
       if ($('liveDevicesContainer')) {
         $('liveDevicesContainer').innerHTML = devs.length
           ? devs.map(d => {
@@ -2566,6 +2928,25 @@ const $ = id => document.getElementById(id);
               const dotCls = isWarn ? 'warn' : (d.is_online ? 'online' : 'offline');
               const stateTxt = isWarn ? '🔴 Out nick / Checkpoint' : (d.is_online ? '🟢 Online' : '⚪ Offline');
               const accsHtml = Object.entries(d.accounts || {}).map(([k, v]) => `<span class="pill ${k}" style="font-size:10px;padding:1px 5px;">${k.toUpperCase()}: ${esc(v)}</span>`).join(' ');
+              const ts = d.telemetry_summary || {};
+              const unreadPills = Object.entries(ts.unread_by_platform || {}).map(([plat, u]) => {
+                const parts = [];
+                if (u.notifications) parts.push(`${u.notifications} TB`);
+                if (u.messages) parts.push(`${u.messages} Inbox`);
+                return `<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(239,68,68,0.16);color:#fca5a5;border:1px solid rgba(239,68,68,0.3);font-weight:600;">🔔 ${plat.toUpperCase()}: ${parts.join(' · ') || u.total}</span>`;
+              }).join(' ');
+              const metricPills = [];
+              if (ts.total_followers > 0) metricPills.push(`<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(59,130,246,0.14);color:#93c5fd;">👥 ${fmtNum(ts.total_followers)} followers</span>`);
+              if (ts.total_views > 0) metricPills.push(`<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(16,185,129,0.14);color:#6ee7b7;">👁️ ${fmtNum(ts.total_views)} views</span>`);
+              if (ts.total_likes > 0) metricPills.push(`<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(244,63,94,0.14);color:#fda4af;">❤️ ${fmtNum(ts.total_likes)} likes</span>`);
+              if (ts.total_pages > 0) metricPills.push(`<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(148,163,184,0.14);color:#cbd5e1;">📄 ${ts.total_pages} pages</span>`);
+              const telemetryHtml = (unreadPills || metricPills.length)
+                ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:6px;padding-top:6px;border-top:1px dashed rgba(255,255,255,0.08);">
+                    ${unreadPills}
+                    ${metricPills.join(' ')}
+                    ${d.telemetry_updated_at ? `<span style="font-size:10px;color:var(--text-dim);margin-left:auto;">Cập nhật ${esc(d.telemetry_updated_at.slice(11, 16))}</span>` : ''}
+                  </div>`
+                : '';
               return `
                 <div style="background:#171922;border:1px solid ${isWarn ? 'rgba(239,68,68,0.45)' : 'var(--border)'};border-radius:var(--radius-md);padding:10px 12px;">
                   <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -2579,6 +2960,7 @@ const $ = id => document.getElementById(id);
                     ${d.active_platform ? ` · Tab: <strong>${d.active_platform.toUpperCase()}</strong>` : ''}
                   </div>
                   ${accsHtml ? `<div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:5px;">${accsHtml}</div>` : ''}
+                  ${telemetryHtml}
                   ${d.last_action ? `<div style="font-size:11px;color:var(--text-dim);margin-top:4px;">Gần nhất: ${esc(d.last_action)} (${esc((d.last_seen_at || '').slice(11, 16))})</div>` : ''}
                   <div style="display:flex;justify-content:flex-end;margin-top:6px;">
                     <button class="btn-notion danger" style="font-size:10.5px;padding:2px 7px;" onclick="removeDeviceBinding('${esc(d.device_id)}')">Gỡ thiết bị</button>
@@ -2586,7 +2968,7 @@ const $ = id => document.getElementById(id);
                 </div>
               `;
             }).join('')
-          : '<div style="font-size:12px;color:var(--text-dim);padding:8px;background:#14161f;border-radius:var(--radius-md);">Chưa có Chrome SidePanel v2 nào kết nối về Server.</div>';
+          : '<div style="font-size:12px;color:var(--text-dim);padding:8px;background:#14161f;border-radius:var(--radius-md);">Chưa có Chrome SidePanel v3 nào kết nối về Server.</div>';
       }
 
       $('profilesListContainer').innerHTML = STATE.profiles.map(p => `

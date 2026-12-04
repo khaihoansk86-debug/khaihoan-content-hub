@@ -15,6 +15,7 @@ import json
 import os
 import platform
 import random
+import re
 import sqlite3
 import subprocess
 import time
@@ -213,6 +214,9 @@ def get_db(db_path: Path = DB_PATH):
             active_url TEXT DEFAULT '',
             auth_state TEXT DEFAULT 'ok',
             last_action TEXT DEFAULT '',
+            notifications_json TEXT DEFAULT '{}',
+            metrics_json TEXT DEFAULT '{}',
+            telemetry_updated_at TEXT DEFAULT '',
             last_seen_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
@@ -230,6 +234,50 @@ def get_db(db_path: Path = DB_PATH):
             assignee TEXT DEFAULT '',
             notes TEXT DEFAULT '',
             created_by TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS git_connections (
+            id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            provider TEXT NOT NULL DEFAULT 'github',
+            username_or_org TEXT DEFAULT '',
+            token TEXT DEFAULT '',
+            last_synced_at TEXT DEFAULT '',
+            repo_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS dev_repos (
+            id TEXT PRIMARY KEY,
+            connection_id TEXT DEFAULT '',
+            name TEXT NOT NULL,
+            full_name TEXT DEFAULT '',
+            project_group TEXT DEFAULT 'Chung',
+            html_url TEXT DEFAULT '',
+            clone_url TEXT DEFAULT '',
+            default_branch TEXT DEFAULT 'main',
+            language TEXT DEFAULT '',
+            is_private INTEGER NOT NULL DEFAULT 0,
+            description TEXT DEFAULT '',
+            deploy_url TEXT DEFAULT '',
+            linked_repos_json TEXT DEFAULT '[]',
+            architecture_doc TEXT DEFAULT '',
+            pushed_at TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ext_commands (
+            id TEXT PRIMARY KEY,
+            device_id TEXT DEFAULT '',
+            profile_id TEXT DEFAULT '',
+            action TEXT NOT NULL,
+            payload_json TEXT DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'pending',
+            result_json TEXT DEFAULT '{}',
+            error TEXT DEFAULT '',
+            created_by TEXT DEFAULT 'agent',
+            created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
         """
@@ -250,6 +298,13 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE posts ADD COLUMN angle_note TEXT DEFAULT ''",
         "ALTER TABLE posts ADD COLUMN revisions_json TEXT DEFAULT '[]'",
         "ALTER TABLE profiles ADD COLUMN channels_json TEXT DEFAULT '[]'",
+        "ALTER TABLE dev_tasks ADD COLUMN repo_id TEXT DEFAULT ''",
+        "ALTER TABLE dev_tasks ADD COLUMN branch_name TEXT DEFAULT ''",
+        "ALTER TABLE dev_tasks ADD COLUMN checklist_json TEXT DEFAULT '[]'",
+        "ALTER TABLE dev_tasks ADD COLUMN env_commands TEXT DEFAULT ''",
+        "ALTER TABLE profile_bindings ADD COLUMN notifications_json TEXT DEFAULT '{}'",
+        "ALTER TABLE profile_bindings ADD COLUMN metrics_json TEXT DEFAULT '{}'",
+        "ALTER TABLE profile_bindings ADD COLUMN telemetry_updated_at TEXT DEFAULT ''",
     ):
         try:
             conn.execute(alter_sql)
@@ -806,18 +861,19 @@ def batch_approve_posts(date_str: str = "", profile_id: str = "", only_review: b
     return {"approved_count": count, "date": date_str, "profile_id": profile_id}
 
 
-def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
-    """Duplicate an existing post, optionally targeting a different platform or date."""
+def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "", target_profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Duplicate an existing post, optionally targeting a different profile, platform, or date."""
     with get_db(db_path) as db:
         row = db.execute("SELECT * FROM posts WHERE id=? AND COALESCE(deleted_at, '') = ''", (post_id,)).fetchone()
     if not row:
         raise KeyError(f"Không tìm thấy post_id='{post_id}'")
     orig = dict(row)
     new_pid = f"post_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+    prof_id = target_profile_id.strip() if target_profile_id and target_profile_id.strip() else orig["profile_id"]
     plat = target_platform if target_platform in PLATFORMS else orig["platform"]
     sdate = target_date or orig["scheduled_date"]
     new_title = orig["title"]
-    if not target_platform and not target_date:
+    if not target_platform and not target_date and prof_id == orig["profile_id"]:
         new_title = f"{orig['title']} (Bản sao)"
     elif target_platform and target_platform != orig["platform"]:
         new_title = f"[{plat.upper()}] {orig['title']}"
@@ -830,7 +886,7 @@ def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "
             """,
             (
                 new_pid,
-                orig["profile_id"],
+                prof_id,
                 plat,
                 new_title,
                 orig.get("caption", ""),
@@ -1051,7 +1107,20 @@ def delete_ops_product(product_id: str, db_path: Path = DB_PATH) -> dict[str, An
     return {"deleted": product_id}
 
 
-def list_dev_tasks(status: str = "", module: str = "", task_type: str = "", db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+def _hydrate_dev_task(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    raw_cl = d.pop("checklist_json", "[]") or "[]"
+    try:
+        d["checklist"] = json.loads(raw_cl) if isinstance(raw_cl, str) else []
+    except Exception:
+        d["checklist"] = []
+    d.setdefault("repo_id", "")
+    d.setdefault("branch_name", "")
+    d.setdefault("env_commands", "")
+    return d
+
+
+def list_dev_tasks(status: str = "", module: str = "", task_type: str = "", repo_id: str = "", db_path: Path = DB_PATH) -> list[dict[str, Any]]:
     clauses, params = [], []
     if status:
         clauses.append("status = ?")
@@ -1062,10 +1131,13 @@ def list_dev_tasks(status: str = "", module: str = "", task_type: str = "", db_p
     if task_type:
         clauses.append("task_type = ?")
         params.append(task_type)
+    if repo_id:
+        clauses.append("repo_id = ?")
+        params.append(repo_id)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     with get_db(db_path) as db:
         rows = db.execute(f"SELECT * FROM dev_tasks {where} ORDER BY CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, updated_at DESC", params).fetchall()
-    return [dict(r) for r in rows]
+    return [_hydrate_dev_task(r) for r in rows]
 
 
 def upsert_dev_task(
@@ -1081,6 +1153,10 @@ def upsert_dev_task(
     test_notes: str = "",
     created_by: str = "",
     task_id: str = "",
+    repo_id: str = "",
+    branch_name: str = "",
+    checklist: list[dict[str, Any]] | None = None,
+    env_commands: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     t_title = title.strip() or "Task kỹ thuật mới"
@@ -1091,11 +1167,12 @@ def upsert_dev_task(
     if priority not in VALID_DEV_PRIORITIES:
         priority = "medium"
     tid = task_id or f"dev_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+    cl_json = json.dumps(checklist if isinstance(checklist, list) else [], ensure_ascii=False)
     with get_db(db_path) as db:
         db.execute(
             """
-            INSERT INTO dev_tasks(id, title, module, task_type, priority, status, assignee_id, due_date, git_link, description, test_notes, created_by, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO dev_tasks(id, title, module, task_type, priority, status, assignee_id, due_date, git_link, description, test_notes, created_by, repo_id, branch_name, checklist_json, env_commands, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 module=excluded.module,
@@ -1107,17 +1184,23 @@ def upsert_dev_task(
                 git_link=excluded.git_link,
                 description=excluded.description,
                 test_notes=excluded.test_notes,
+                repo_id=excluded.repo_id,
+                branch_name=excluded.branch_name,
+                checklist_json=excluded.checklist_json,
+                env_commands=excluded.env_commands,
                 updated_at=excluded.updated_at
             """,
-            (tid, t_title, module.strip() or "Content Hub", task_type, priority, status, assignee_id, due_date, git_link, description, test_notes, created_by, _now()),
+            (tid, t_title, module.strip() or "Content Hub", task_type, priority, status, assignee_id, due_date, git_link, description, test_notes, created_by, repo_id.strip(), branch_name.strip(), cl_json, env_commands, _now()),
         )
         row = db.execute("SELECT * FROM dev_tasks WHERE id=?", (tid,)).fetchone()
-    return dict(row)
+    return _hydrate_dev_task(row)
 
 
 def update_dev_task(task_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
-    allowed = {"title", "module", "task_type", "priority", "status", "assignee_id", "due_date", "git_link", "description", "test_notes"}
+    allowed = {"title", "module", "task_type", "priority", "status", "assignee_id", "due_date", "git_link", "description", "test_notes", "repo_id", "branch_name", "env_commands"}
     updates = {k: v for k, v in fields.items() if k in allowed}
+    if "checklist" in fields and isinstance(fields["checklist"], list):
+        updates["checklist_json"] = json.dumps(fields["checklist"], ensure_ascii=False)
     if "status" in updates and updates["status"] not in VALID_DEV_STATUSES:
         raise ValueError(f"Trạng thái Dev '{updates['status']}' không hợp lệ.")
     if not updates:
@@ -1129,7 +1212,7 @@ def update_dev_task(task_id: str, fields: dict[str, Any], db_path: Path = DB_PAT
         if cur.rowcount == 0:
             raise KeyError(f"Không tìm thấy dev task '{task_id}'")
         row = db.execute("SELECT * FROM dev_tasks WHERE id=?", (task_id,)).fetchone()
-    return dict(row)
+    return _hydrate_dev_task(row)
 
 
 def delete_dev_task(task_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
@@ -1138,6 +1221,298 @@ def delete_dev_task(task_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
         if cur.rowcount == 0:
             raise KeyError(f"Không tìm thấy dev task '{task_id}'")
     return {"deleted": task_id}
+
+
+# ---------------------------------------------------------------------------
+# Git Connections & Linked Dev Repositories (Multi-GitHub Sync)
+# ---------------------------------------------------------------------------
+
+def _hydrate_dev_repo(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["linked_repos"] = json.loads(d.pop("linked_repos_json", "[]") or "[]")
+    except Exception:
+        d["linked_repos"] = []
+    d["is_private"] = bool(d.get("is_private", 0))
+    return d
+
+
+def list_git_connections(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    with get_db(db_path) as db:
+        rows = db.execute("SELECT id, label, provider, username_or_org, token, last_synced_at, repo_count, created_at FROM git_connections ORDER BY created_at DESC").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        tok = d.pop("token", "") or ""
+        d["has_token"] = bool(tok)
+        d["token_preview"] = (tok[:8] + "..." + tok[-4:]) if len(tok) > 12 else ("***" if tok else "")
+        out.append(d)
+    return out
+
+
+def upsert_git_connection(
+    label: str,
+    provider: str = "github",
+    username_or_org: str = "",
+    token: str = "",
+    connection_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    clean_label = (label or "").strip() or (username_or_org or "GitHub").strip()
+    cid = connection_id or f"git_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO git_connections(id, label, provider, username_or_org, token, last_synced_at, repo_count, created_at)
+            VALUES(?,?,?,?,?,'',0,?)
+            ON CONFLICT(id) DO UPDATE SET
+                label=excluded.label,
+                provider=excluded.provider,
+                username_or_org=excluded.username_or_org,
+                token=CASE WHEN excluded.token != '' THEN excluded.token ELSE git_connections.token END
+            """,
+            (cid, clean_label, provider or "github", username_or_org.strip(), token.strip(), _now()),
+        )
+    return next(c for c in list_git_connections(db_path) if c["id"] == cid)
+
+
+def delete_git_connection(connection_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        cur = db.execute("DELETE FROM git_connections WHERE id=?", (connection_id,))
+        if cur.rowcount == 0:
+            raise KeyError(f"Không tìm thấy nguồn Git '{connection_id}'")
+    return {"deleted": connection_id}
+
+
+def list_dev_repos(project_group: str = "", connection_id: str = "", db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    clauses, params = [], []
+    if project_group:
+        clauses.append("project_group = ?")
+        params.append(project_group)
+    if connection_id:
+        clauses.append("connection_id = ?")
+        params.append(connection_id)
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    with get_db(db_path) as db:
+        rows = db.execute(f"SELECT * FROM dev_repos {where} ORDER BY project_group ASC, pushed_at DESC, name ASC", params).fetchall()
+    return [_hydrate_dev_repo(r) for r in rows]
+
+
+def upsert_dev_repo(
+    name: str,
+    full_name: str = "",
+    project_group: str = "Chung",
+    html_url: str = "",
+    clone_url: str = "",
+    default_branch: str = "main",
+    language: str = "",
+    is_private: bool = False,
+    description: str = "",
+    deploy_url: str = "",
+    linked_repos: list[str] | None = None,
+    architecture_doc: str = "",
+    connection_id: str = "",
+    pushed_at: str = "",
+    repo_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("Tên Repo không được để trống.")
+    rid = repo_id or f"repo_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+    c_url = clone_url.strip() or (f"{html_url.rstrip('/')}.git" if html_url.strip() else "")
+    lr_json = json.dumps(linked_repos if isinstance(linked_repos, list) else [], ensure_ascii=False)
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO dev_repos(id, connection_id, name, full_name, project_group, html_url, clone_url, default_branch, language, is_private, description, deploy_url, linked_repos_json, architecture_doc, pushed_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name,
+                full_name=excluded.full_name,
+                project_group=excluded.project_group,
+                html_url=excluded.html_url,
+                clone_url=excluded.clone_url,
+                default_branch=excluded.default_branch,
+                language=excluded.language,
+                is_private=excluded.is_private,
+                description=excluded.description,
+                deploy_url=excluded.deploy_url,
+                linked_repos_json=excluded.linked_repos_json,
+                architecture_doc=excluded.architecture_doc,
+                pushed_at=CASE WHEN excluded.pushed_at != '' THEN excluded.pushed_at ELSE dev_repos.pushed_at END,
+                updated_at=excluded.updated_at
+            """,
+            (rid, connection_id, clean_name, full_name.strip() or clean_name, project_group.strip() or "Chung", html_url.strip(), c_url, default_branch.strip() or "main", language.strip(), 1 if is_private else 0, description.strip(), deploy_url.strip(), lr_json, architecture_doc, pushed_at, _now()),
+        )
+        row = db.execute("SELECT * FROM dev_repos WHERE id=?", (rid,)).fetchone()
+    return _hydrate_dev_repo(row)
+
+
+def delete_dev_repo(repo_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        cur = db.execute("DELETE FROM dev_repos WHERE id=?", (repo_id,))
+        if cur.rowcount == 0:
+            raise KeyError(f"Không tìm thấy Repo '{repo_id}'")
+    return {"deleted": repo_id}
+
+
+def sync_git_connection(connection_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        conn_row = db.execute("SELECT * FROM git_connections WHERE id=?", (connection_id,)).fetchone()
+    if not conn_row:
+        raise KeyError(f"Không tìm thấy nguồn Git '{connection_id}'")
+    token = (conn_row["token"] or "").strip()
+    user_or_org = (conn_row["username_or_org"] or "").strip()
+
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "KhaiHoan-ContentHub-DevOps",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+        url = "https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member"
+    elif user_or_org:
+        url = f"https://api.github.com/users/{urllib.parse.quote(user_or_org)}/repos?per_page=100&sort=updated"
+    else:
+        raise ValueError("Cần nhập GitHub Token hoặc Username/Org để đồng bộ Repo.")
+
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        repos_data = json.loads(resp.read().decode("utf-8"))
+
+    synced = 0
+    now = _now()
+    with get_db(db_path) as db:
+        for item in repos_data:
+            full_name = item.get("full_name") or item.get("name") or ""
+            if not full_name:
+                continue
+            rid = "gh_" + str(item.get("id") or full_name.replace("/", "_"))
+            existing = db.execute("SELECT project_group, deploy_url, linked_repos_json, architecture_doc FROM dev_repos WHERE id=?", (rid,)).fetchone()
+            p_group = existing["project_group"] if existing else (conn_row["label"] or "GitHub")
+            deploy_u = existing["deploy_url"] if existing else (item.get("homepage") or "")
+            linked_j = existing["linked_repos_json"] if existing else "[]"
+            arch_doc = existing["architecture_doc"] if existing else ""
+            db.execute(
+                """
+                INSERT INTO dev_repos(id, connection_id, name, full_name, project_group, html_url, clone_url, default_branch, language, is_private, description, deploy_url, linked_repos_json, architecture_doc, pushed_at, updated_at)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(id) DO UPDATE SET
+                    connection_id=excluded.connection_id,
+                    name=excluded.name,
+                    full_name=excluded.full_name,
+                    html_url=excluded.html_url,
+                    clone_url=excluded.clone_url,
+                    default_branch=excluded.default_branch,
+                    language=excluded.language,
+                    is_private=excluded.is_private,
+                    description=excluded.description,
+                    pushed_at=excluded.pushed_at,
+                    updated_at=excluded.updated_at
+                """,
+                (
+                    rid,
+                    connection_id,
+                    item.get("name") or full_name,
+                    full_name,
+                    p_group,
+                    item.get("html_url") or "",
+                    item.get("clone_url") or "",
+                    item.get("default_branch") or "main",
+                    item.get("language") or "",
+                    1 if item.get("private") else 0,
+                    item.get("description") or "",
+                    deploy_u,
+                    linked_j,
+                    arch_doc,
+                    item.get("pushed_at") or "",
+                    now,
+                ),
+            )
+            synced += 1
+        db.execute("UPDATE git_connections SET last_synced_at=?, repo_count=? WHERE id=?", (now, synced, connection_id))
+    return {"connection_id": connection_id, "synced": synced, "last_synced_at": now}
+
+
+# ---------------------------------------------------------------------------
+# Chrome Extension Remote Command Bus (AI Eyes, Ears & Hands via MCP)
+# ---------------------------------------------------------------------------
+
+def _hydrate_ext_cmd(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["payload"] = json.loads(d.pop("payload_json", "{}") or "{}")
+    except Exception:
+        d["payload"] = {}
+    try:
+        d["result"] = json.loads(d.pop("result_json", "{}") or "{}")
+    except Exception:
+        d["result"] = {}
+    return d
+
+
+def enqueue_ext_command(
+    action: str,
+    payload: dict[str, Any] | None = None,
+    device_id: str = "",
+    profile_id: str = "",
+    created_by: str = "agent",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    cid = f"cmd_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+    now = _now()
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO ext_commands(id, device_id, profile_id, action, payload_json, status, result_json, error, created_by, created_at, updated_at)
+            VALUES(?,?,?,?,?,'pending','{}','',?,?,?)
+            """,
+            (cid, device_id.strip(), profile_id.strip(), action.strip(), json.dumps(payload or {}, ensure_ascii=False), created_by, now, now),
+        )
+        row = db.execute("SELECT * FROM ext_commands WHERE id=?", (cid,)).fetchone()
+    return _hydrate_ext_cmd(row)
+
+
+def claim_next_ext_command(device_id: str = "", profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any] | None:
+    with get_db(db_path) as db:
+        row = db.execute(
+            """
+            SELECT * FROM ext_commands
+            WHERE status = 'pending'
+              AND (
+                (device_id != '' AND device_id = ?)
+                OR (device_id = '' AND profile_id != '' AND profile_id = ?)
+                OR (device_id = '' AND profile_id = '')
+              )
+            ORDER BY created_at ASC LIMIT 1
+            """,
+            (device_id.strip(), profile_id.strip()),
+        ).fetchone()
+        if not row:
+            return None
+        db.execute("UPDATE ext_commands SET status='running', updated_at=? WHERE id=?", (_now(), row["id"]))
+        updated = db.execute("SELECT * FROM ext_commands WHERE id=?", (row["id"],)).fetchone()
+    return _hydrate_ext_cmd(updated)
+
+
+def complete_ext_command(cmd_id: str, status: str = "done", result: dict[str, Any] | None = None, error: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    st = "done" if status == "done" else "error"
+    with get_db(db_path) as db:
+        cur = db.execute(
+            "UPDATE ext_commands SET status=?, result_json=?, error=?, updated_at=? WHERE id=?",
+            (st, json.dumps(result or {}, ensure_ascii=False), str(error or ""), _now(), cmd_id),
+        )
+        if cur.rowcount == 0:
+            raise KeyError(f"Không tìm thấy command '{cmd_id}'")
+        row = db.execute("SELECT * FROM ext_commands WHERE id=?", (cmd_id,)).fetchone()
+    return _hydrate_ext_cmd(row)
+
+
+def get_ext_command(cmd_id: str, db_path: Path = DB_PATH) -> dict[str, Any] | None:
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM ext_commands WHERE id=?", (cmd_id,)).fetchone()
+    return _hydrate_ext_cmd(row) if row else None
 
 
 # ---------------------------------------------------------------------------
@@ -1224,8 +1599,196 @@ def delete_note(note_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Device / Chrome Profile Bindings & Live Heartbeat Tracking
+# Device / Chrome Profile Bindings & Live Heartbeat + Telemetry Tracking
 # ---------------------------------------------------------------------------
+
+_TELEMETRY_PLATFORM_ALIASES = {
+    "fb": "fb",
+    "facebook": "fb",
+    "fb_pages": "fb",
+    "meta": "fb",
+    "ig": "ig",
+    "instagram": "ig",
+    "threads": "threads",
+    "thread": "threads",
+    "tiktok": "tiktok",
+    "tt": "tiktok",
+    "web": "web",
+}
+
+
+def _norm_telemetry_platform(key: str) -> str:
+    return _TELEMETRY_PLATFORM_ALIASES.get(str(key or "").strip().lower(), "")
+
+
+def _parse_metric_number(val: Any) -> int:
+    if val is None or isinstance(val, bool):
+        return 0
+    if isinstance(val, (int, float)):
+        return max(0, int(round(val)))
+    s = str(val).strip().upper().replace(",", "").replace(" ", "")
+    if not s:
+        return 0
+    mult = 1.0
+    if s.endswith("K"):
+        mult = 1_000.0
+        s = s[:-1]
+    elif s.endswith("M"):
+        mult = 1_000_000.0
+        s = s[:-1]
+    elif s.endswith("B"):
+        mult = 1_000_000_000.0
+        s = s[:-1]
+    m = re.search(r"\d+(?:\.\d+)?", s)
+    if not m:
+        return 0
+    try:
+        return max(0, int(round(float(m.group(0)) * mult)))
+    except Exception:
+        return 0
+
+
+def _summarize_device_telemetry(notifications: Any, metrics: Any) -> dict[str, Any]:
+    notifs_raw = notifications if isinstance(notifications, dict) else {}
+    metrics_raw = metrics if isinstance(metrics, dict) else {}
+
+    unread_by_platform: dict[str, dict[str, int]] = {
+        p: {"notifications": 0, "messages": 0, "total": 0}
+        for p in ("fb", "ig", "threads", "tiktok", "web")
+    }
+
+    def _add_unread(plat: str, n_cnt: int, m_cnt: int) -> None:
+        if plat not in unread_by_platform:
+            return
+        unread_by_platform[plat]["notifications"] += max(0, n_cnt)
+        unread_by_platform[plat]["messages"] += max(0, m_cnt)
+        unread_by_platform[plat]["total"] = unread_by_platform[plat]["notifications"] + unread_by_platform[plat]["messages"]
+
+    def _extract_notif_node(plat: str, node: Any) -> None:
+        if isinstance(node, (int, float, str)):
+            _add_unread(plat, _parse_metric_number(node), 0)
+            return
+        if isinstance(node, list):
+            for item in node:
+                if isinstance(item, dict):
+                    _extract_notif_node(plat, item)
+                else:
+                    _add_unread(plat, 1, 0)
+            return
+        if not isinstance(node, dict):
+            return
+        n_val = _parse_metric_number(
+            node.get("unread_notifications")
+            if node.get("unread_notifications") is not None
+            else (
+                node.get("notifications")
+                if not isinstance(node.get("notifications"), (dict, list)) and node.get("notifications") is not None
+                else (node.get("notif_count") if node.get("notif_count") is not None else node.get("alerts"))
+            )
+        )
+        m_val = _parse_metric_number(
+            node.get("unread_messages")
+            if node.get("unread_messages") is not None
+            else (
+                node.get("messages")
+                if not isinstance(node.get("messages"), (dict, list)) and node.get("messages") is not None
+                else (node.get("inbox") if node.get("inbox") is not None else (node.get("dms") if node.get("dms") is not None else node.get("msg_count")))
+            )
+        )
+        if n_val == 0 and m_val == 0 and isinstance(node.get("pages"), list):
+            for pg in node["pages"]:
+                if isinstance(pg, dict):
+                    _extract_notif_node(plat, pg)
+            return
+        if n_val == 0 and m_val == 0:
+            fallback = _parse_metric_number(
+                node.get("unread") if node.get("unread") is not None else (node.get("total") if node.get("total") is not None else node.get("count"))
+            )
+            n_val = fallback
+        _add_unread(plat, n_val, m_val)
+
+    notif_sources = [notifs_raw]
+    for nested_key in ("platforms", "by_platform"):
+        if isinstance(notifs_raw.get(nested_key), dict):
+            notif_sources.append(notifs_raw[nested_key])
+    for src in notif_sources:
+        for k, v in src.items():
+            plat = _norm_telemetry_platform(k)
+            if plat:
+                _extract_notif_node(plat, v)
+    if isinstance(notifs_raw.get("pages"), list):
+        for pg in notifs_raw["pages"]:
+            if isinstance(pg, dict):
+                plat = _norm_telemetry_platform(pg.get("platform") or "fb") or "fb"
+                _extract_notif_node(plat, pg)
+
+    total_n = sum(v["notifications"] for v in unread_by_platform.values())
+    total_m = sum(v["messages"] for v in unread_by_platform.values())
+    if total_n == 0 and total_m == 0:
+        total_n = _parse_metric_number(notifs_raw.get("unread_notifications") or notifs_raw.get("notifications") or notifs_raw.get("unread") or 0)
+        total_m = _parse_metric_number(notifs_raw.get("unread_messages") or notifs_raw.get("messages") or notifs_raw.get("inbox") or 0)
+
+    metrics_by_platform: dict[str, dict[str, int]] = {
+        p: {"followers": 0, "views": 0, "likes": 0, "pages_count": 0}
+        for p in ("fb", "ig", "threads", "tiktok", "web")
+    }
+
+    def _extract_metric_node(plat: str, node: Any) -> None:
+        if plat not in metrics_by_platform or not isinstance(node, dict):
+            return
+        fol = _parse_metric_number(node.get("followers") if node.get("followers") is not None else node.get("fans"))
+        vws = _parse_metric_number(node.get("views") if node.get("views") is not None else (node.get("reach") if node.get("reach") is not None else node.get("impressions")))
+        lks = _parse_metric_number(node.get("likes") if node.get("likes") is not None else node.get("hearts"))
+        pgs = node.get("pages") if isinstance(node.get("pages"), list) else []
+        pg_cnt = _parse_metric_number(node.get("pages_count")) or len(pgs)
+        if pgs and fol == 0 and vws == 0 and lks == 0:
+            for pg in pgs:
+                if isinstance(pg, dict):
+                    fol += _parse_metric_number(pg.get("followers") if pg.get("followers") is not None else pg.get("fans"))
+                    vws += _parse_metric_number(pg.get("views") if pg.get("views") is not None else pg.get("reach"))
+                    lks += _parse_metric_number(pg.get("likes") if pg.get("likes") is not None else pg.get("hearts"))
+        metrics_by_platform[plat]["followers"] += fol
+        metrics_by_platform[plat]["views"] += vws
+        metrics_by_platform[plat]["likes"] += lks
+        metrics_by_platform[plat]["pages_count"] += pg_cnt
+
+    metric_sources = [metrics_raw]
+    for nested_key in ("platforms", "by_platform"):
+        if isinstance(metrics_raw.get(nested_key), dict):
+            metric_sources.append(metrics_raw[nested_key])
+    for src in metric_sources:
+        for k, v in src.items():
+            plat = _norm_telemetry_platform(k)
+            if plat:
+                _extract_metric_node(plat, v)
+    if isinstance(metrics_raw.get("pages"), list):
+        for pg in metrics_raw["pages"]:
+            if isinstance(pg, dict):
+                plat = _norm_telemetry_platform(pg.get("platform") or "fb") or "fb"
+                _extract_metric_node(plat, pg)
+                metrics_by_platform[plat]["pages_count"] += 1
+
+    total_followers = sum(v["followers"] for v in metrics_by_platform.values())
+    total_views = sum(v["views"] for v in metrics_by_platform.values())
+    total_likes = sum(v["likes"] for v in metrics_by_platform.values())
+    total_pages = sum(v["pages_count"] for v in metrics_by_platform.values())
+    if total_followers == 0 and total_views == 0 and total_likes == 0:
+        total_followers = _parse_metric_number(metrics_raw.get("followers"))
+        total_views = _parse_metric_number(metrics_raw.get("views") or metrics_raw.get("reach"))
+        total_likes = _parse_metric_number(metrics_raw.get("likes"))
+
+    return {
+        "total_unread_notifications": total_n,
+        "total_unread_messages": total_m,
+        "total_unread": total_n + total_m,
+        "unread_by_platform": {k: v for k, v in unread_by_platform.items() if v["total"] > 0},
+        "total_followers": total_followers,
+        "total_views": total_views,
+        "total_likes": total_likes,
+        "total_pages": total_pages,
+        "metrics_by_platform": {k: v for k, v in metrics_by_platform.items() if (v["followers"] or v["views"] or v["likes"] or v["pages_count"])},
+    }
+
 
 def _hydrate_device(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
@@ -1233,6 +1796,16 @@ def _hydrate_device(row: sqlite3.Row) -> dict[str, Any]:
         d["accounts"] = json.loads(d.pop("accounts_json", "{}") or "{}")
     except Exception:
         d["accounts"] = {}
+    try:
+        d["notifications"] = json.loads(d.pop("notifications_json", "{}") or "{}")
+    except Exception:
+        d["notifications"] = {}
+    try:
+        d["metrics"] = json.loads(d.pop("metrics_json", "{}") or "{}")
+    except Exception:
+        d["metrics"] = {}
+    d["telemetry_updated_at"] = d.get("telemetry_updated_at") or ""
+    d["telemetry_summary"] = _summarize_device_telemetry(d["notifications"], d["metrics"])
     online = False
     try:
         seen = dt.datetime.fromisoformat(d["last_seen_at"])
@@ -1255,6 +1828,8 @@ def sync_device_binding(
     active_url: str = "",
     auth_state: str = "ok",
     last_action: str = "",
+    notifications: dict[str, Any] | None = None,
+    metrics: dict[str, Any] | None = None,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     did = device_id.strip()
@@ -1269,10 +1844,40 @@ def sync_device_binding(
         final_action = last_action.strip() or (existing["last_action"] if existing else "")
         final_profile = profile_id if profile_id else (existing["profile_id"] if existing else "")
         final_label = machine_label.strip() or (existing["machine_label"] if existing else did)
+
+        prev_notifs = {}
+        prev_metrics = {}
+        prev_tel_at = ""
+        if existing:
+            try:
+                prev_notifs = json.loads(existing["notifications_json"] or "{}") if "notifications_json" in existing.keys() else {}
+            except Exception:
+                prev_notifs = {}
+            try:
+                prev_metrics = json.loads(existing["metrics_json"] or "{}") if "metrics_json" in existing.keys() else {}
+            except Exception:
+                prev_metrics = {}
+            prev_tel_at = (existing["telemetry_updated_at"] or "") if "telemetry_updated_at" in existing.keys() else ""
+
+        tel_changed = False
+        if notifications is not None and isinstance(notifications, dict):
+            merged_notifs = {**prev_notifs, **notifications} if notifications else {}
+            tel_changed = True
+        else:
+            merged_notifs = prev_notifs
+
+        if metrics is not None and isinstance(metrics, dict):
+            merged_metrics = {**prev_metrics, **metrics} if metrics else {}
+            tel_changed = True
+        else:
+            merged_metrics = prev_metrics
+
+        final_tel_at = now if tel_changed else prev_tel_at
+
         db.execute(
             """
-            INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, accounts_json, active_platform, active_url, auth_state, last_action, last_seen_at, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, accounts_json, active_platform, active_url, auth_state, last_action, notifications_json, metrics_json, telemetry_updated_at, last_seen_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(device_id) DO UPDATE SET
                 profile_id=excluded.profile_id,
                 user_id=excluded.user_id,
@@ -1283,6 +1888,9 @@ def sync_device_binding(
                 active_url=excluded.active_url,
                 auth_state=excluded.auth_state,
                 last_action=excluded.last_action,
+                notifications_json=excluded.notifications_json,
+                metrics_json=excluded.metrics_json,
+                telemetry_updated_at=excluded.telemetry_updated_at,
                 last_seen_at=excluded.last_seen_at,
                 updated_at=excluded.updated_at
             """,
@@ -1297,6 +1905,9 @@ def sync_device_binding(
                 active_url[:400],
                 auth_state if auth_state in ("ok", "login_required", "checkpoint") else "ok",
                 final_action,
+                json.dumps(merged_notifs, ensure_ascii=False),
+                json.dumps(merged_metrics, ensure_ascii=False),
+                final_tel_at,
                 now,
                 now,
             ),
@@ -1368,6 +1979,139 @@ def delete_device_binding(device_id: str, db_path: Path = DB_PATH) -> dict[str, 
         if cur.rowcount == 0:
             raise KeyError(f"Không tìm thấy thiết bị '{device_id}'")
     return {"deleted": device_id}
+
+
+def get_telemetry_report(profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Aggregated AI-First telemetry report across Chrome Profiles: online/offline, auth, unread notifications/messages & channel metrics."""
+    pid_filter = (profile_id or "").strip()
+    all_profiles = list_profiles(db_path=db_path)
+    if pid_filter:
+        all_profiles = [p for p in all_profiles if p["id"] == pid_filter]
+    devices = list_device_bindings(profile_id=pid_filter, db_path=db_path)
+
+    total_unread_n = 0
+    total_unread_m = 0
+    unread_by_platform: dict[str, dict[str, int]] = {
+        p: {"notifications": 0, "messages": 0, "total": 0}
+        for p in ("fb", "ig", "threads", "tiktok", "web")
+    }
+    metrics_by_platform: dict[str, dict[str, int]] = {
+        p: {"followers": 0, "views": 0, "likes": 0, "pages_count": 0}
+        for p in ("fb", "ig", "threads", "tiktok", "web")
+    }
+
+    for d in devices:
+        ts = d.get("telemetry_summary") or {}
+        total_unread_n += int(ts.get("total_unread_notifications", 0) or 0)
+        total_unread_m += int(ts.get("total_unread_messages", 0) or 0)
+        for plat, u in (ts.get("unread_by_platform") or {}).items():
+            if plat in unread_by_platform:
+                unread_by_platform[plat]["notifications"] += int(u.get("notifications", 0) or 0)
+                unread_by_platform[plat]["messages"] += int(u.get("messages", 0) or 0)
+                unread_by_platform[plat]["total"] = unread_by_platform[plat]["notifications"] + unread_by_platform[plat]["messages"]
+        for plat, m in (ts.get("metrics_by_platform") or {}).items():
+            if plat in metrics_by_platform:
+                metrics_by_platform[plat]["followers"] += int(m.get("followers", 0) or 0)
+                metrics_by_platform[plat]["views"] += int(m.get("views", 0) or 0)
+                metrics_by_platform[plat]["likes"] += int(m.get("likes", 0) or 0)
+                metrics_by_platform[plat]["pages_count"] += int(m.get("pages_count", 0) or 0)
+
+    def _pack_dev(d: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "device_id": d["device_id"],
+            "profile_id": d.get("profile_id", ""),
+            "machine_label": d.get("machine_label", ""),
+            "staff_name": d.get("staff_name", ""),
+            "is_online": bool(d.get("is_online")),
+            "auth_state": d.get("auth_state", "ok"),
+            "active_platform": d.get("active_platform", ""),
+            "active_url": d.get("active_url", ""),
+            "accounts": d.get("accounts") or {},
+            "last_action": d.get("last_action", ""),
+            "last_seen_at": d.get("last_seen_at", ""),
+            "telemetry_updated_at": d.get("telemetry_updated_at", ""),
+            "notifications": d.get("notifications") or {},
+            "metrics": d.get("metrics") or {},
+            "telemetry_summary": d.get("telemetry_summary") or {},
+        }
+
+    profile_reports = []
+    bound_dev_ids = set()
+    for p in all_profiles:
+        p_devs = [d for d in devices if d.get("profile_id") == p["id"]]
+        for d in p_devs:
+            bound_dev_ids.add(d["device_id"])
+        p_online = sum(1 for d in p_devs if d.get("is_online"))
+        p_offline = len(p_devs) - p_online
+        p_auth = "ok"
+        if any(d.get("auth_state") == "checkpoint" for d in p_devs):
+            p_auth = "checkpoint"
+        elif any(d.get("auth_state") == "login_required" for d in p_devs):
+            p_auth = "login_required"
+        elif not p_devs:
+            p_auth = "no_device"
+
+        p_unread_n = sum(int((d.get("telemetry_summary") or {}).get("total_unread_notifications", 0) or 0) for d in p_devs)
+        p_unread_m = sum(int((d.get("telemetry_summary") or {}).get("total_unread_messages", 0) or 0) for d in p_devs)
+        p_unread_plat: dict[str, dict[str, int]] = {}
+        p_metrics_plat: dict[str, dict[str, int]] = {}
+        latest_tel_at = ""
+        for d in p_devs:
+            ts = d.get("telemetry_summary") or {}
+            if (d.get("telemetry_updated_at") or "") > latest_tel_at:
+                latest_tel_at = d.get("telemetry_updated_at") or ""
+            for plat, u in (ts.get("unread_by_platform") or {}).items():
+                cur = p_unread_plat.setdefault(plat, {"notifications": 0, "messages": 0, "total": 0})
+                cur["notifications"] += int(u.get("notifications", 0) or 0)
+                cur["messages"] += int(u.get("messages", 0) or 0)
+                cur["total"] = cur["notifications"] + cur["messages"]
+            for plat, m in (ts.get("metrics_by_platform") or {}).items():
+                cur = p_metrics_plat.setdefault(plat, {"followers": 0, "views": 0, "likes": 0, "pages_count": 0})
+                cur["followers"] += int(m.get("followers", 0) or 0)
+                cur["views"] += int(m.get("views", 0) or 0)
+                cur["likes"] += int(m.get("likes", 0) or 0)
+                cur["pages_count"] += int(m.get("pages_count", 0) or 0)
+
+        profile_reports.append({
+            "profile_id": p["id"],
+            "profile_name": p["name"],
+            "chrome_profile_dir": p.get("chrome_profile_dir", ""),
+            "channels_count": len([c for c in (p.get("channels") or []) if c.get("active", True)]),
+            "online_count": p_online,
+            "offline_count": p_offline,
+            "status": "online" if p_online > 0 else "offline",
+            "auth_state": p_auth,
+            "unread_notifications": p_unread_n,
+            "unread_messages": p_unread_m,
+            "total_unread": p_unread_n + p_unread_m,
+            "unread_by_platform": p_unread_plat,
+            "metrics_by_platform": p_metrics_plat,
+            "telemetry_updated_at": latest_tel_at,
+            "devices": [_pack_dev(d) for d in p_devs],
+        })
+
+    unbound_devices = [_pack_dev(d) for d in devices if d["device_id"] not in bound_dev_ids]
+
+    return {
+        "generated_at": _now(),
+        "filter_profile_id": pid_filter,
+        "summary": {
+            "total_profiles": len(profile_reports),
+            "online_profiles": sum(1 for pr in profile_reports if pr["online_count"] > 0),
+            "offline_profiles": sum(1 for pr in profile_reports if pr["online_count"] == 0),
+            "total_devices": len(devices),
+            "online_devices": sum(1 for d in devices if d.get("is_online")),
+            "offline_devices": sum(1 for d in devices if not d.get("is_online")),
+            "auth_warnings": sum(1 for d in devices if d.get("auth_state") in ("login_required", "checkpoint")),
+            "total_unread_notifications": total_unread_n,
+            "total_unread_messages": total_unread_m,
+            "total_unread": total_unread_n + total_unread_m,
+            "unread_by_platform": unread_by_platform,
+            "channel_metrics_by_platform": metrics_by_platform,
+        },
+        "profiles": profile_reports,
+        "unbound_devices": unbound_devices,
+    }
 
 
 # ---------------------------------------------------------------------------

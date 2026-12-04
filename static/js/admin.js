@@ -88,7 +88,7 @@
                       <tr>
                         <td>
                           <strong>${esc(u.display_name)}</strong>
-                          <div style="font-size:11px;color:var(--text-dim);">@${esc(u.username)}</div>
+                          <div style="font-size:11px;color:var(--text-dim);">@${esc(u.username)}${u.zalo_phone ? ` · 📱 ${esc(u.zalo_phone)}` : ''}</div>
                         </td>
                         <td><span class="role-badge role-${u.role}">${esc(u.role)}</span></td>
                         <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${tabsHtml || '<span style="color:var(--text-dim);">Không có</span>'}</div></td>
@@ -148,6 +148,7 @@
       $('editPermUserId').value = u.id;
       $('editPermTitle').textContent = `Phân quyền cho ${u.display_name} (@${u.username})`;
       $('editPermRole').value = u.role;
+      if ($('editPermZaloPhone')) $('editPermZaloPhone').value = u.zalo_phone || '';
       $('editPermTabsBox').innerHTML = Object.entries(TAB_META).map(([k, m]) => `
         <label class="perm-chip">
           <input type="checkbox" class="edit-perm-tab-cb" value="${k}" ${(u.allowed_tabs || []).includes(k) ? 'checked' : ''}>
@@ -169,12 +170,13 @@
     window.saveEditPermissions = async () => {
       const uid = $('editPermUserId').value;
       const role = $('editPermRole').value;
+      const zalo_phone = ($('editPermZaloPhone')?.value || '').trim();
       const allowed_tabs = [...document.querySelectorAll('.edit-perm-tab-cb:checked')].map(el => el.value);
       const allowed_profiles = [...document.querySelectorAll('.edit-perm-shop-cb:checked')].map(el => el.value);
       try {
         await req(`/api/users/${uid}`, {
           method: 'PATCH',
-          body: JSON.stringify({ role, allowed_tabs, allowed_profiles }),
+          body: JSON.stringify({ role, zalo_phone, allowed_tabs, allowed_profiles }),
         });
         closeEditPermModal();
         toast('✅ Đã cập nhật phân quyền Tab & Tiệm!');

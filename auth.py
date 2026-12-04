@@ -114,10 +114,14 @@ def init_auth_tables(conn: sqlite3.Connection) -> None:
         );
         """
     )
-    try:
-        conn.execute("ALTER TABLE users ADD COLUMN allowed_tabs_json TEXT DEFAULT ''")
-    except sqlite3.OperationalError:
-        pass
+    for alter_sql in (
+        "ALTER TABLE users ADD COLUMN allowed_tabs_json TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN zalo_phone TEXT DEFAULT ''",
+    ):
+        try:
+            conn.execute(alter_sql)
+        except sqlite3.OperationalError:
+            pass
     # Seed default admin if no users exist yet
     count = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
     if count == 0:
@@ -285,6 +289,8 @@ def update_user(
         updates["allowed_tabs_json"] = json.dumps(tabs, ensure_ascii=False)
     if "is_active" in fields:
         updates["is_active"] = 1 if fields["is_active"] else 0
+    if "zalo_phone" in fields:
+        updates["zalo_phone"] = str(fields["zalo_phone"] or "").strip()
     if "password" in fields and str(fields["password"]).strip():
         pw = str(fields["password"]).strip()
         if len(pw) < 4:

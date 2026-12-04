@@ -71,6 +71,63 @@ chrome.runtime.onMessage.addListener((req, sender, sendResponse) => {
       .catch(err => sendResponse({ success: false, error: err.message }));
     return true;
   }
+
+  if (req.action === "READ_PAGE") {
+    const plat = detectPlatform();
+    const maxChars = Math.min(Number(req.payload?.max_chars) || 3500, 8000);
+    const buttons = [...document.querySelectorAll('button, div[role="button"], a[role="button"]')]
+      .map(el => (el.innerText || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim())
+      .filter(t => t && t.length <= 60)
+      .slice(0, 35);
+    const inputs = [...document.querySelectorAll('input:not([type="hidden"]), textarea, div[role="textbox"][contenteditable="true"]')]
+      .map(el => ({
+        tag: el.tagName.toLowerCase(),
+        placeholder: el.getAttribute("placeholder") || el.getAttribute("aria-label") || el.getAttribute("aria-placeholder") || "",
+      }))
+      .slice(0, 15);
+    sendResponse({
+      platform: plat,
+      url: window.location.href,
+      title: document.title,
+      auth_state: detectAuthState(),
+      account_name: detectAccountName(plat),
+      text_preview: (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, maxChars),
+      buttons: Array.from(new Set(buttons)),
+      inputs,
+    });
+    return true;
+  }
+
+  if (req.action === "CLICK_OR_TYPE") {
+    const { selector, button_text, text } = req.payload || {};
+    let el = selector ? document.querySelector(selector) : null;
+    if (!el && button_text) {
+      const needle = button_text.toLowerCase().trim();
+      const candidates = [...document.querySelectorAll('button, div[role="button"], a[role="button"], span[role="button"]')];
+      el = candidates.find(c => {
+        const t = (c.innerText || c.getAttribute("aria-label") || "").trim().toLowerCase();
+        return t === needle || t.includes(needle);
+      });
+    }
+    if (!el) {
+      sendResponse({ ok: false, error: `Không tìm thấy phần tử (${selector || button_text || "trống"})` });
+      return true;
+    }
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.focus();
+    el.click();
+    if (typeof text === "string" && text.length > 0) {
+      const ok = document.execCommand("insertText", false, text);
+      if (!ok) {
+        if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") el.value = text;
+        else el.textContent = text;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    }
+    sendResponse({ ok: true, matched: (el.innerText || el.getAttribute("aria-label") || el.tagName).slice(0, 80) });
+    return true;
+  }
 });
 
 async function handleInjectPost({ caption, media_files, image_url, filename, auth_token }) {
