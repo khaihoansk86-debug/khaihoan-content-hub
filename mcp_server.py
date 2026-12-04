@@ -2489,6 +2489,7 @@ app = CORSMiddleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_private_network=True,
 )
 
 if __name__ == "__main__":
@@ -2503,4 +2504,4 @@ if __name__ == "__main__":
     print(f"Realtime SSE:       http://{HOST}:{PORT}/api/events")
     print(f"MCP Endpoint:       http://{HOST}:{PORT}/mcp")
     print(f"MCP Bearer Token:   {_tok}")
-    uvicorn.run(app, host=HOST, port=PORT, access_log=False)
+    uvicorn.run(app, host=HOST, port=PORT, access_log=True)
