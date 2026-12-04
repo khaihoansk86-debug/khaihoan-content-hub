@@ -3214,6 +3214,16 @@ const $ = id => document.getElementById(id);
           }
           $('liveDevicesContainer').innerHTML = Array.from(byMachine.entries()).map(([mName, list]) => {
             const onlineCount = list.filter(x => x.is_online).length;
+            const mInfo = (list.find(x => x.machine_info && Object.keys(x.machine_info).length) || {}).machine_info || {};
+            const hwParts = [];
+            if (mInfo.chip) hwParts.push(mInfo.chip);
+            if (mInfo.ram_gb) hwParts.push(`${mInfo.ram_gb}GB RAM`);
+            if (mInfo.os_version) hwParts.push(mInfo.os_version);
+            if (mInfo.lan_ip) hwParts.push(`IP ${mInfo.lan_ip}`);
+            if (mInfo.os_user) hwParts.push(`@${mInfo.os_user}`);
+            const hwLine = hwParts.length
+              ? `<div style="font-size:10.5px;color:var(--text-dim);margin-top:3px;">${esc(hwParts.join(' · '))}</div>`
+              : '';
             const profilesHtml = list.map(d => {
               const isWarn = d.auth_state === 'login_required' || d.auth_state === 'checkpoint';
               const dotCls = isWarn ? 'warn' : (d.is_online ? 'online' : 'offline');
@@ -3264,6 +3274,7 @@ const $ = id => document.getElementById(id);
                   <strong style="font-size:13px;color:var(--text);">🖥️ ${esc(mName)}</strong>
                   <span style="font-size:10.5px;color:var(--text-muted);">${onlineCount}/${list.length} Profile Online</span>
                 </div>
+                ${hwLine}
                 ${profilesHtml}
               </div>
             `;

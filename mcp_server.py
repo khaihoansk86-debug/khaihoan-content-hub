@@ -1994,6 +1994,7 @@ async def api_devices_sync(request):
             notifications=body.get("notifications") if "notifications" in body else None,
             metrics=body.get("metrics") if "metrics" in body else None,
             machine_name=body.get("machine_name", ""),
+            machine_info=body.get("machine_info") if isinstance(body.get("machine_info"), dict) else None,
             chrome_profile_dir=body.get("chrome_profile_dir", ""),
             chrome_profile_name=body.get("chrome_profile_name", ""),
             discovered_channels=body.get("discovered_channels") if isinstance(body.get("discovered_channels"), list) else None,

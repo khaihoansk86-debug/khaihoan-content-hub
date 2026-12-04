@@ -50,6 +50,7 @@ async function resolveLocalChromeProfile(cfg) {
         device_id: data.stable_device_id || cfg.device_id,
         bound_profile_id: data.stable_device_id || cfg.device_id,
         machine_name: data.machine_name || cfg.machine_name || "Mac",
+        machine_info: data.machine_info || cfg.machine_info || {},
         chrome_profile_dir: data.chrome_profile_dir,
         chrome_profile_name: data.chrome_profile_name,
         chrome_profile_email: data.email || "",
@@ -172,11 +173,15 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
       }
     } catch (_) {}
 
+    const liveMinfo = machineProfiles[0]?.machine_info || cfg.machine_info || {};
+    const liveMname = liveMinfo.computer_name || machineProfiles[0]?.machine_name || cfg.machine_name || "Mac";
+
     const base = cfg.hub_url.replace(/\/+$/, "");
     const body = {
       device_id: cfg.device_id,
       profile_id: cfg.bound_profile_id || "",
-      machine_name: cfg.machine_name || (machineProfiles[0]?.machine_name) || "Mac",
+      machine_name: liveMname,
+      machine_info: liveMinfo,
       machine_label: cfg.machine_label || "Chrome Profile",
       chrome_profile_dir: cfg.chrome_profile_dir || "",
       chrome_profile_name: cfg.chrome_profile_name || "",

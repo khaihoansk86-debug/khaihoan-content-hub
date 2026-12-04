@@ -306,6 +306,7 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE profile_bindings ADD COLUMN metrics_json TEXT DEFAULT '{}'",
         "ALTER TABLE profile_bindings ADD COLUMN telemetry_updated_at TEXT DEFAULT ''",
         "ALTER TABLE profile_bindings ADD COLUMN machine_name TEXT DEFAULT ''",
+        "ALTER TABLE profile_bindings ADD COLUMN machine_info_json TEXT DEFAULT '{}'",
         "ALTER TABLE profile_bindings ADD COLUMN chrome_profile_dir TEXT DEFAULT ''",
         "ALTER TABLE profile_bindings ADD COLUMN chrome_profile_name TEXT DEFAULT ''",
         "ALTER TABLE profile_bindings ADD COLUMN channels_json TEXT DEFAULT '[]'",
@@ -1828,7 +1829,11 @@ def _hydrate_device(row: sqlite3.Row) -> dict[str, Any]:
         d["channels"] = ch_list if isinstance(ch_list, list) else []
     except Exception:
         d["channels"] = []
-    d["machine_name"] = (d.get("machine_name") or "").strip() or (d.get("machine_label") or "").split("·")[0].strip() or "Máy chưa đặt tên"
+    try:
+        d["machine_info"] = json.loads(d.pop("machine_info_json", "{}") or "{}")
+    except Exception:
+        d["machine_info"] = {}
+    d["machine_name"] = (d.get("machine_name") or "").strip() or (d["machine_info"].get("computer_name") or "").strip() or (d.get("machine_label") or "").split("·")[0].strip() or "Máy chưa đặt tên"
     d["chrome_profile_dir"] = (d.get("chrome_profile_dir") or "").strip()
     d["chrome_profile_name"] = (d.get("chrome_profile_name") or "").strip()
     d["telemetry_updated_at"] = d.get("telemetry_updated_at") or ""
@@ -1858,6 +1863,7 @@ def sync_device_binding(
     notifications: dict[str, Any] | None = None,
     metrics: dict[str, Any] | None = None,
     machine_name: str = "",
+    machine_info: dict[str, Any] | None = None,
     chrome_profile_dir: str = "",
     chrome_profile_name: str = "",
     discovered_channels: list[dict[str, Any]] | None = None,
@@ -1906,6 +1912,13 @@ def sync_device_binding(
 
         final_tel_at = now if tel_changed else prev_tel_at
         final_machine = (machine_name or "").strip() or ((existing["machine_name"] or "") if existing and "machine_name" in existing.keys() else "")
+        prev_minfo = {}
+        if existing and "machine_info_json" in existing.keys():
+            try:
+                prev_minfo = json.loads(existing["machine_info_json"] or "{}")
+            except Exception:
+                prev_minfo = {}
+        final_minfo = {**prev_minfo, **(machine_info or {})} if isinstance(machine_info, dict) and machine_info else prev_minfo
         final_cdir = (chrome_profile_dir or "").strip() or ((existing["chrome_profile_dir"] or "") if existing and "chrome_profile_dir" in existing.keys() else "")
         final_cname = (chrome_profile_name or "").strip() or ((existing["chrome_profile_name"] or "") if existing and "chrome_profile_name" in existing.keys() else "")
         prev_channels = []
@@ -1918,14 +1931,15 @@ def sync_device_binding(
 
         db.execute(
             """
-            INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, machine_name, chrome_profile_dir, chrome_profile_name, channels_json, accounts_json, active_platform, active_url, auth_state, last_action, notifications_json, metrics_json, telemetry_updated_at, last_seen_at, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, machine_name, machine_info_json, chrome_profile_dir, chrome_profile_name, channels_json, accounts_json, active_platform, active_url, auth_state, last_action, notifications_json, metrics_json, telemetry_updated_at, last_seen_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(device_id) DO UPDATE SET
                 profile_id=excluded.profile_id,
                 user_id=excluded.user_id,
                 staff_name=excluded.staff_name,
                 machine_label=excluded.machine_label,
                 machine_name=excluded.machine_name,
+                machine_info_json=excluded.machine_info_json,
                 chrome_profile_dir=excluded.chrome_profile_dir,
                 chrome_profile_name=excluded.chrome_profile_name,
                 channels_json=excluded.channels_json,
@@ -1947,6 +1961,7 @@ def sync_device_binding(
                 staff_name,
                 final_label,
                 final_machine,
+                json.dumps(final_minfo, ensure_ascii=False),
                 final_cdir,
                 final_cname,
                 json.dumps(final_channels, ensure_ascii=False),
