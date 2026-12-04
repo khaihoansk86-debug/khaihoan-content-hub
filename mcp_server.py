@@ -753,9 +753,10 @@ async def _dispatch_async(name: str, args: dict) -> object:
         deadline = asyncio.get_event_loop().time() + wait_s
         while asyncio.get_event_loop().time() < deadline:
             cur = hub.get_ext_command(cmd["id"])
-            if cur and cur["status"] in ("done", "error"):
+            if cur and cur["status"] in ("done", "error", "timeout"):
                 return cur
             await asyncio.sleep(0.5)
+        hub.expire_ext_command_if_pending(cmd["id"], f"Timed out after {wait_s}s")
         return {
             "id": cmd["id"],
             "status": "timeout",
@@ -945,6 +946,7 @@ async def api_users_create(request):
                 role=body.get("role", "content"),
                 allowed_profiles=body.get("allowed_profiles") or [],
                 allowed_tabs=body.get("allowed_tabs"),
+                zalo_phone=body.get("zalo_phone", ""),
             )
         hub.log_activity(user["display_name"], "create_user", "user", created["id"], f"Tạo tài khoản {created['username']} ({created['role']}) · tabs={created['allowed_tabs']}", user_id=user["id"])
         return JSONResponse(created)
@@ -1051,7 +1053,7 @@ async def api_state(request):
         "profiles": visible_profiles,
         "all_profiles_admin": all_profiles if auth.can_manage_users(user) else [],
         "devices": devices,
-        "telemetry": hub.get_telemetry_report() if has_content else {},
+        "telemetry": _filter_telemetry_for_user(user, hub.get_telemetry_report()) if has_content else {},
         "skills": hub.list_platform_skills() if has_content else [],
         "knowledge_categories": hub.list_knowledge_categories() if has_content else [],
         "knowledge": hub.list_knowledge() if has_content else [],
@@ -1697,7 +1699,8 @@ async def api_dev_tasks_list(request):
     status = request.query_params.get("status", "")
     module = request.query_params.get("module", "")
     task_type = request.query_params.get("task_type", "")
-    return JSONResponse({"tasks": hub.list_dev_tasks(status=status, module=module, task_type=task_type)})
+    repo_id = request.query_params.get("repo_id", "")
+    return JSONResponse({"tasks": hub.list_dev_tasks(status=status, module=module, task_type=task_type, repo_id=repo_id)})
 
 
 async def api_dev_tasks_create(request):
@@ -2011,6 +2014,13 @@ async def api_devices_list(request):
     return JSONResponse({"devices": visible})
 
 
+def _filter_telemetry_for_user(user: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
+    if auth.can_manage_users(user):
+        return report
+    visible_profiles = [p for p in (report.get("profiles") or []) if auth.can_access_profile(user, p["profile_id"])]
+    return {**report, "profiles": visible_profiles}
+
+
 async def api_telemetry_report(request):
     user, err = _require_user(request)
     if err:
@@ -2019,9 +2029,7 @@ async def api_telemetry_report(request):
     if pid and not auth.can_access_profile(user, pid):
         return JSONResponse({"error": "Không có quyền xem telemetry của Tiệm này."}, status_code=403)
     report = hub.get_telemetry_report(profile_id=pid)
-    if not auth.can_manage_users(user):
-        report["profiles"] = [p for p in report["profiles"] if auth.can_access_profile(user, p["profile_id"])]
-    return JSONResponse(report)
+    return JSONResponse(_filter_telemetry_for_user(user, report))
 
 
 async def api_devices_delete(request):
@@ -2288,6 +2296,8 @@ async def api_download_extension(request):
             if not file_path.is_file():
                 continue
             rel = file_path.relative_to(ext_dir).as_posix()
+            if any(part in ("__pycache__", ".git", ".DS_Store", "Thumbs.db") or part.endswith(".pyc") for part in file_path.parts):
+                continue
             arcname = f"content_hub_extension/{rel}"
             if rel == "sidepanel.js":
                 text = file_path.read_text(encoding="utf-8")
@@ -2319,7 +2329,9 @@ async def api_ext_commands_poll(request):
     if err:
         return err
     device_id = request.query_params.get("device_id", "")
-    profile_id = request.query_params.get("profile_id", "")
+    profile_id = request.query_params.get("profile_id", "").strip()
+    if profile_id and not auth.can_access_profile(user, profile_id):
+        return JSONResponse({"error": "Không có quyền poll lệnh của Tiệm này."}, status_code=403)
     cmd = hub.claim_next_ext_command(device_id=device_id, profile_id=profile_id)
     return JSONResponse({"command": cmd})
 

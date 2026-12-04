@@ -881,8 +881,8 @@ def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "
     with get_db(db_path) as db:
         db.execute(
             """
-            INSERT INTO posts(id, profile_id, platform, title, caption, pillar, post_format, eagle_id, image_path, media_json, scheduled_date, scheduled_time, status, owner_agent, assignee_id, notes, deleted_at, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)
+            INSERT INTO posts(id, profile_id, platform, title, caption, pillar, post_format, eagle_id, image_path, media_json, scheduled_date, scheduled_time, status, owner_agent, assignee_id, angle_note, notes, deleted_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)
             """,
             (
                 new_pid,
@@ -900,6 +900,7 @@ def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "
                 "draft",
                 orig.get("owner_agent", "human"),
                 orig.get("assignee_id", ""),
+                orig.get("angle_note", ""),
                 f"Sao chép từ {orig['id']}",
                 _now(),
             ),
@@ -1474,8 +1475,14 @@ def enqueue_ext_command(
     return _hydrate_ext_cmd(row)
 
 
-def claim_next_ext_command(device_id: str = "", profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any] | None:
+def claim_next_ext_command(device_id: str = "", profile_id: str = "", max_age_seconds: int = 180, db_path: Path = DB_PATH) -> dict[str, Any] | None:
+    now = _now()
+    cutoff = (dt.datetime.now() - dt.timedelta(seconds=max(30, max_age_seconds))).isoformat(timespec="seconds")
     with get_db(db_path) as db:
+        db.execute(
+            "UPDATE ext_commands SET status='timeout', error='Command expired before extension polled', updated_at=? WHERE status='pending' AND created_at < ?",
+            (now, cutoff),
+        )
         row = db.execute(
             """
             SELECT * FROM ext_commands
@@ -1491,9 +1498,17 @@ def claim_next_ext_command(device_id: str = "", profile_id: str = "", db_path: P
         ).fetchone()
         if not row:
             return None
-        db.execute("UPDATE ext_commands SET status='running', updated_at=? WHERE id=?", (_now(), row["id"]))
+        db.execute("UPDATE ext_commands SET status='running', updated_at=? WHERE id=?", (now, row["id"]))
         updated = db.execute("SELECT * FROM ext_commands WHERE id=?", (row["id"],)).fetchone()
     return _hydrate_ext_cmd(updated)
+
+
+def expire_ext_command_if_pending(cmd_id: str, reason: str = "Timed out waiting for Chrome Extension", db_path: Path = DB_PATH) -> None:
+    with get_db(db_path) as db:
+        db.execute(
+            "UPDATE ext_commands SET status='timeout', error=?, updated_at=? WHERE id=? AND status='pending'",
+            (str(reason), _now(), cmd_id),
+        )
 
 
 def complete_ext_command(cmd_id: str, status: str = "done", result: dict[str, Any] | None = None, error: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:

@@ -225,6 +225,7 @@ def create_user(
     role: str = "content",
     allowed_profiles: list[str] | None = None,
     allowed_tabs: list[str] | None = None,
+    zalo_phone: str = "",
 ) -> dict[str, Any]:
     uname = username.strip().lower()
     if not uname or len(uname) < 2:
@@ -245,8 +246,8 @@ def create_user(
     now = _now()
     conn.execute(
         """
-        INSERT INTO users(id, username, display_name, password_hash, role, allowed_profiles_json, allowed_tabs_json, is_active, created_at, updated_at)
-        VALUES(?,?,?,?,?,?,?,1,?,?)
+        INSERT INTO users(id, username, display_name, password_hash, role, allowed_profiles_json, allowed_tabs_json, zalo_phone, is_active, created_at, updated_at)
+        VALUES(?,?,?,?,?,?,?,?,1,?,?)
         """,
         (
             uid,
@@ -256,6 +257,7 @@ def create_user(
             role,
             json.dumps(allowed_profiles or [], ensure_ascii=False),
             json.dumps(tabs, ensure_ascii=False),
+            str(zalo_phone or "").strip(),
             now,
             now,
         ),
