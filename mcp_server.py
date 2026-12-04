@@ -2036,6 +2036,23 @@ async def api_telemetry_report(request):
     return JSONResponse(_filter_telemetry_for_user(user, report))
 
 
+async def api_devices_patch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được cập nhật Chrome Profile."}, status_code=403)
+    try:
+        did = request.path_params["device_id"]
+        body = await request.json()
+        res = hub.update_device_binding(did, body)
+        hub.log_activity(user["display_name"], "update_device", "device", did, f"Gắn Tiệm={res.get('profile_id') or 'Chưa gắn'} · Kênh={len(res.get('channels') or [])}", user_id=user["id"])
+        await broadcast_event("devices_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 async def api_devices_delete(request):
     user, err = _require_user(request)
     if err:
@@ -2429,6 +2446,7 @@ routes = [
     Route("/api/notes/{nid}", api_notes_delete, methods=["DELETE"]),
     Route("/api/devices/sync", api_devices_sync, methods=["POST"]),
     Route("/api/devices", api_devices_list, methods=["GET"]),
+    Route("/api/devices/{device_id}", api_devices_patch, methods=["PATCH"]),
     Route("/api/devices/{device_id}", api_devices_delete, methods=["DELETE"]),
     Route("/api/telemetry", api_telemetry_report, methods=["GET"]),
     Route("/api/skills", api_skills_list, methods=["GET"]),

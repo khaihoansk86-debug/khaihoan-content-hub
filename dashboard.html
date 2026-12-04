@@ -107,10 +107,23 @@
         </div>
       </div>
 
+      <!-- NESTED FLEET TREE: MÁY -> CHROME PROFILE -> PAGES -->
+      <div id="sidebarFleetSection">
+        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('fleet')">
+          <span><span id="sbSecCaret_fleet" class="sb-sec-caret">▾</span> MÁY &amp; CHROME PROFILES</span>
+          <button onclick="event.stopPropagation(); selectWorkspaceView('fleet')" class="cal-add-btn" style="opacity:1;" title="Mở quản lý toàn bộ Máy & Chrome Profile">
+            <i data-lucide="monitor" style="width:13px;height:13px;"></i>
+          </button>
+        </div>
+        <div id="sbSecBody_fleet">
+          <div id="sidebarFleetTree" style="display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>
+
       <!-- NESTED PAGES: DANH SÁCH TIỆM / BRANDS -->
       <div id="sidebarShopsSection">
         <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('shops')">
-          <span><span id="sbSecCaret_shops" class="sb-sec-caret">▾</span> TIỆM / PAGES</span>
+          <span><span id="sbSecCaret_shops" class="sb-sec-caret">▾</span> TIỆM / BRAND (CONTENT)</span>
           <button id="btnAddShopSidebar" onclick="event.stopPropagation(); promptAddShop()" class="cal-add-btn" style="opacity:1;" title="Thêm Tiệm mới">
             <i data-lucide="plus" style="width:14px;height:14px;"></i>
           </button>
@@ -167,9 +180,9 @@
         <i data-lucide="shield-check"></i>
         <span>Nhật ký & MCP Server</span>
       </div>
-      <div id="navChromeProfiles" class="nav-item" onclick="drawerProfiles.classList.add('open')">
+      <div id="navChromeProfiles" class="nav-item" data-nav="fleet" onclick="selectWorkspaceView('fleet')">
         <i data-lucide="chrome"></i>
-        <span>Google Chrome Profiles</span>
+        <span>Máy &amp; Chrome Profiles</span>
       </div>
       <div id="navMcpInbox" class="nav-item" onclick="drawerAiChat.classList.add('open')">
         <i data-lucide="plug-zap"></i>

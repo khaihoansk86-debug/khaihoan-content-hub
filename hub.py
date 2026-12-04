@@ -1978,6 +1978,24 @@ def list_device_bindings(profile_id: str = "", db_path: Path = DB_PATH) -> list[
     return [_hydrate_device(r) for r in rows]
 
 
+def update_device_binding(device_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Update a Chrome device binding (shop assignment, machine name, or cleaned channels) without overwriting staff/accounts."""
+    allowed = {"profile_id", "machine_name", "machine_label", "chrome_profile_dir", "chrome_profile_name"}
+    updates: dict[str, Any] = {k: str(v or "").strip() for k, v in fields.items() if k in allowed}
+    if "channels" in fields and isinstance(fields["channels"], list):
+        updates["channels_json"] = json.dumps(fields["channels"], ensure_ascii=False)
+    if not updates:
+        raise ValueError("Không có trường nào hợp lệ để cập nhật.")
+    updates["updated_at"] = _now()
+    sets = ", ".join(f"{k}=?" for k in updates)
+    with get_db(db_path) as db:
+        cur = db.execute(f"UPDATE profile_bindings SET {sets} WHERE device_id=?", [*updates.values(), device_id.strip()])
+        if cur.rowcount == 0:
+            raise KeyError(f"Không tìm thấy thiết bị '{device_id}'")
+        row = db.execute("SELECT * FROM profile_bindings WHERE device_id=?", (device_id.strip(),)).fetchone()
+    return _hydrate_device(row)
+
+
 def delete_device_binding(device_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
     with get_db(db_path) as db:
         cur = db.execute("DELETE FROM profile_bindings WHERE device_id=?", (device_id,))

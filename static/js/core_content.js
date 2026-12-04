@@ -10,6 +10,10 @@ const $ = id => document.getElementById(id);
     let DRAGGED_POST_ID = null;
     let DUPLICATE_TARGET_ID = null;
     let ACTIVE_CHANNEL_ID = '';
+    let FLEET_SELECTED_MACHINE = '';
+    let FLEET_SELECTED_DEVICE_ID = '';
+    let FLEET_SEARCH = '';
+    let BRAND_CHANNEL_SEARCH = '';
 
     let FILTERS = {
       search: '',
@@ -191,6 +195,7 @@ const $ = id => document.getElementById(id);
       }
       $('sidebarContentSection').style.display = canContent ? 'block' : 'none';
       if ($('sidebarKnowledgeSection')) $('sidebarKnowledgeSection').style.display = canContent ? 'block' : 'none';
+      if ($('sidebarFleetSection')) $('sidebarFleetSection').style.display = canContent ? 'block' : 'none';
       $('sidebarShopsSection').style.display = canContent ? 'block' : 'none';
       if ($('navTabOperation')) $('navTabOperation').style.display = canOperation ? 'flex' : 'none';
       $('navTabDev').style.display = canDev ? 'flex' : 'none';
@@ -249,6 +254,38 @@ const $ = id => document.getElementById(id);
     const SB_COLLAPSED_SECTIONS = new Set();
     const SB_EXPANDED_SHOPS = new Set();
     const SB_EXPANDED_KB_CATS = new Set(['eeat', 'planning']);
+    const SB_EXPANDED_MACHINES = new Set();
+
+    function getDeviceMachineName(d) {
+      return (d?.machine_name || (d?.machine_label || '').split('·')[0] || 'Máy chưa đặt tên').trim();
+    }
+
+    function getDeviceProfileTitle(d) {
+      return d?.chrome_profile_name
+        ? `${d.chrome_profile_name}${d.chrome_profile_dir ? ` (${d.chrome_profile_dir})` : ''}`
+        : (d?.machine_label || d?.device_id || 'Chrome Profile');
+    }
+
+    function getDeviceChannels(d) {
+      if (Array.isArray(d?.channels) && d.channels.length) return d.channels;
+      return Object.entries(d?.accounts || {})
+        .filter(([, v]) => v)
+        .map(([k, v]) => ({ platform: k, name: v, url: '' }));
+    }
+
+    window.toggleSidebarMachineTree = (mName, ev) => {
+      if (ev) ev.stopPropagation();
+      if (SB_EXPANDED_MACHINES.has(mName)) SB_EXPANDED_MACHINES.delete(mName);
+      else SB_EXPANDED_MACHINES.add(mName);
+      renderSidebar();
+    };
+
+    window.selectFleetDeviceFromSidebar = (machineName = '', deviceId = '') => {
+      FLEET_SELECTED_MACHINE = machineName || '';
+      FLEET_SELECTED_DEVICE_ID = deviceId || '';
+      if (machineName) SB_EXPANDED_MACHINES.add(machineName);
+      selectWorkspaceView('fleet');
+    };
 
     window.toggleSidebarSection = secKey => {
       if (SB_COLLAPSED_SECTIONS.has(secKey)) SB_COLLAPSED_SECTIONS.delete(secKey);
@@ -378,8 +415,64 @@ const $ = id => document.getElementById(id);
         `;
       }
 
-      // Render Notion Shop Tree (Shop -> Channels & Sub-pages)
+      // Render Notion Fleet Tree (Machine -> Chrome Profile)
       const devs = STATE.devices || [];
+      const fleetMount = $('sidebarFleetTree');
+      if (fleetMount) {
+        const byMachine = new Map();
+        for (const d of devs) {
+          const mName = getDeviceMachineName(d);
+          if (!byMachine.has(mName)) byMachine.set(mName, []);
+          byMachine.get(mName).push(d);
+          if (d.is_online || (CURRENT_PAGE === 'fleet' && FLEET_SELECTED_MACHINE === mName)) {
+            SB_EXPANDED_MACHINES.add(mName);
+          }
+        }
+        const isAllFleet = CURRENT_PAGE === 'fleet' && !FLEET_SELECTED_MACHINE && !FLEET_SELECTED_DEVICE_ID;
+        fleetMount.innerHTML = `
+          <div class="sb-tree-item ${isAllFleet ? 'active' : ''}" onclick="selectFleetDeviceFromSidebar('', '')">
+            <span class="sb-tree-caret">·</span>
+            <span>🖥️</span>
+            <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Tất cả Máy &amp; Profile</span>
+            <span class="sb-cnt-badge">${devs.filter(d => d.is_online).length}/${devs.length}</span>
+          </div>
+          ${Array.from(byMachine.entries()).map(([mName, list]) => {
+            const isOpen = SB_EXPANDED_MACHINES.has(mName);
+            const isMacAct = CURRENT_PAGE === 'fleet' && FLEET_SELECTED_MACHINE === mName && !FLEET_SELECTED_DEVICE_ID;
+            const onlineCnt = list.filter(x => x.is_online).length;
+            const branches = isOpen ? `
+              <div class="sb-tree-branch">
+                ${list.map(d => {
+                  const isDevAct = CURRENT_PAGE === 'fleet' && FLEET_SELECTED_DEVICE_ID === d.device_id;
+                  const isWarn = d.auth_state === 'login_required' || d.auth_state === 'checkpoint';
+                  const dotCls = isWarn ? 'warn' : (d.is_online ? 'online' : 'offline');
+                  const chCount = getDeviceChannels(d).length;
+                  return `
+                    <div class="sb-tree-subitem ${isDevAct ? 'active' : ''}" onclick="selectFleetDeviceFromSidebar('${esc(mName)}', '${esc(d.device_id)}')">
+                      <span class="dev-dot ${dotCls}" style="flex-shrink:0;"></span>
+                      <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(getDeviceProfileTitle(d))}</span>
+                      ${chCount ? `<span class="sb-cnt-badge">${chCount}</span>` : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : '';
+            return `
+              <div>
+                <div class="sb-tree-item ${isMacAct ? 'active' : ''}" onclick="selectFleetDeviceFromSidebar('${esc(mName)}', '')">
+                  <span class="sb-tree-caret" onclick="toggleSidebarMachineTree('${esc(mName)}', event)">${isOpen ? '▾' : '▸'}</span>
+                  <span>💻</span>
+                  <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(mName)}</span>
+                  <span class="sb-cnt-badge">${onlineCnt}/${list.length}</span>
+                </div>
+                ${branches}
+              </div>
+            `;
+          }).join('')}
+        `;
+      }
+
+      // Render Notion Shop Tree (Shop -> Channels & Sub-pages)
       const PLAT_ICO = { fb: '📘', ig: '📸', threads: '🧵', tiktok: '🎬', web: '🌐' };
       const PLAT_SHORT = { fb: 'FB', ig: 'IG', threads: 'TH', tiktok: 'TT', web: 'WEB' };
       $('sidebarShopsList').innerHTML = (STATE.profiles || []).map(p => {
@@ -479,12 +572,20 @@ const $ = id => document.getElementById(id);
     function renderCurrentPage() {
       const all = STATE.all_posts || STATE.posts || [];
       let posts = all;
-      const isShop = !['home', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
+      const isShop = !['home', 'fleet', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
 
       $('shopSubTabsWrap').style.display = isShop ? 'flex' : 'none';
       if ($('profileChannelBar')) $('profileChannelBar').style.display = 'none';
 
-      if (CURRENT_PAGE === 'studio') {
+      if (CURRENT_PAGE === 'fleet') {
+        $('breadcrumbCurrent').textContent = 'Máy & Chrome Profiles';
+        $('pageHeaderIcon').innerHTML = '🖥️';
+        $('pageHeaderTitle').textContent = 'Quản Lý Máy, Chrome Profile & Các Page Trong Profile';
+        $('pageHeaderDesc').textContent = 'Theo dõi từng máy nhân viên → từng Chrome Profile đang mở → các Page Facebook/Threads/TikTok/IG bên trong và gắn vào Tiệm/Content.';
+        $('planControlsMount').style.display = 'none';
+        renderFleetWorkspaceView();
+        return;
+      } else if (CURRENT_PAGE === 'studio') {
         $('breadcrumbCurrent').textContent = 'Kho Tri Thức & Skill';
         $('pageHeaderIcon').innerHTML = '📚';
         $('pageHeaderTitle').textContent = 'Kho Tri Thức, Prompt & Skill Chung';
@@ -1163,6 +1264,212 @@ const $ = id => document.getElementById(id);
     };
 
     // -----------------------------------------------------------------
+    // MACHINE -> CHROME PROFILE -> CHANNELS FLEET WORKSPACE VIEW
+    // -----------------------------------------------------------------
+    function renderFleetWorkspaceView() {
+      const mount = $('dbViewMount');
+      const devs = STATE.devices || [];
+      const profiles = STATE.profiles || [];
+      const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
+      const allPosts = STATE.all_posts || STATE.posts || [];
+      const isMgr = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
+
+      const byMachineAll = new Map();
+      for (const d of devs) {
+        const mName = getDeviceMachineName(d);
+        if (!byMachineAll.has(mName)) byMachineAll.set(mName, []);
+        byMachineAll.get(mName).push(d);
+      }
+
+      const q = (FLEET_SEARCH || '').trim().toLowerCase();
+      const filteredMachines = Array.from(byMachineAll.entries())
+        .filter(([mName]) => !FLEET_SELECTED_MACHINE || mName === FLEET_SELECTED_MACHINE)
+        .map(([mName, list]) => {
+          const matched = list.filter(d => {
+            if (!q) return true;
+            const chTxt = getDeviceChannels(d).map(c => `${c.platform} ${c.name}`).join(' ');
+            const hay = `${mName} ${getDeviceProfileTitle(d)} ${d.device_id} ${d.staff_name || ''} ${pMap[d.profile_id]?.name || ''} ${chTxt}`.toLowerCase();
+            return hay.includes(q);
+          });
+          return [mName, matched];
+        })
+        .filter(([, list]) => list.length > 0);
+
+      const fmtNum = n => {
+        const v = Number(n || 0);
+        if (v >= 1000000) return (v / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
+        if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
+        return String(v);
+      };
+
+      const machineTabsHtml = `
+        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <button class="btn-notion ${!FLEET_SELECTED_MACHINE ? 'primary' : ''}" onclick="selectFleetDeviceFromSidebar('', '')">
+            🖥️ Tất cả máy (${devs.length})
+          </button>
+          ${Array.from(byMachineAll.entries()).map(([mName, list]) => `
+            <button class="btn-notion ${FLEET_SELECTED_MACHINE === mName ? 'primary' : ''}" onclick="selectFleetDeviceFromSidebar('${esc(mName)}', '')">
+              💻 ${esc(mName)} (${list.filter(x => x.is_online).length}/${list.length})
+            </button>
+          `).join('')}
+        </div>
+      `;
+
+      const machinesHtml = filteredMachines.length
+        ? filteredMachines.map(([mName, list]) => `
+          <div class="brand-voice-card" style="gap:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:10px;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span style="font-size:18px;">💻</span>
+                <div>
+                  <strong style="font-size:15px;">${esc(mName)}</strong>
+                  <div style="font-size:11.5px;color:var(--text-muted);">${list.filter(x => x.is_online).length}/${list.length} Chrome Profile đang Online</div>
+                </div>
+              </div>
+              <span class="pill" style="background:rgba(59,130,246,0.14);color:#93c5fd;">${list.reduce((s, d) => s + getDeviceChannels(d).length, 0)} Page / Kênh đã quét</span>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px;">
+              ${list.map(d => {
+                const isSel = FLEET_SELECTED_DEVICE_ID === d.device_id;
+                const isWarn = d.auth_state === 'login_required' || d.auth_state === 'checkpoint';
+                const dotCls = isWarn ? 'warn' : (d.is_online ? 'online' : 'offline');
+                const stateTxt = isWarn ? '🔴 Out nick / Checkpoint' : (d.is_online ? '🟢 Online' : '⚪ Offline');
+                const chList = getDeviceChannels(d);
+                const boundShop = pMap[d.profile_id] || null;
+                const shopPostsCount = boundShop ? allPosts.filter(x => x.profile_id === boundShop.id).length : 0;
+                const ts = d.telemetry_summary || {};
+
+                return `
+                  <div id="fleetCard_${esc(d.device_id)}" style="background:#13151e;border:1.5px solid ${isSel ? '#3b82f6' : (isWarn ? 'rgba(239,68,68,0.45)' : 'var(--border)')};border-radius:var(--radius-md);padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
+                    <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                      <div style="min-width:0;flex:1;">
+                        <div style="display:flex;align-items:center;gap:7px;font-weight:700;font-size:13.5px;">
+                          <span class="dev-dot ${dotCls}"></span>
+                          <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(getDeviceProfileTitle(d))}</span>
+                        </div>
+                        <div style="font-size:11px;color:var(--text-muted);margin-top:3px;">
+                          Phụ trách: <strong style="color:var(--text);">${esc(d.staff_name || '—')}</strong> · ID: <code>${esc(d.device_id)}</code>
+                        </div>
+                      </div>
+                      <span style="font-size:11px;white-space:nowrap;color:${isWarn ? '#f87171' : (d.is_online ? '#34d399' : 'var(--text-dim)')};font-weight:600;">${stateTxt}</span>
+                    </div>
+
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:#171a24;padding:8px 10px;border-radius:var(--radius-sm);border:1px solid var(--border-subtle);">
+                      <span style="font-size:11px;color:var(--text-dim);white-space:nowrap;">Gắn Tiệm Content:</span>
+                      <select class="filter-select" style="flex:1;min-width:150px;padding:4px 8px;font-size:11.5px;" ${isMgr ? '' : 'disabled'} onchange="bindDeviceToShop('${esc(d.device_id)}', this.value)">
+                        <option value="">-- Chưa gắn Tiệm --</option>
+                        ${profiles.map(pr => `<option value="${esc(pr.id)}" ${d.profile_id === pr.id ? 'selected' : ''}>${esc(pr.name)}</option>`).join('')}
+                      </select>
+                      ${boundShop ? `
+                        <button class="btn-notion primary" style="padding:4px 9px;font-size:11px;" onclick="selectShopPage('${esc(boundShop.id)}')">📅 Content (${shopPostsCount})</button>
+                        <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(boundShop.id)}', 'brand_voice')">📺 Kênh Tiệm</button>
+                      ` : ''}
+                    </div>
+
+                    <div>
+                      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                        <span style="font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;">Các Page / Kênh trong Chrome Profile (${chList.length})</span>
+                      </div>
+                      <div style="display:flex;flex-direction:column;gap:5px;max-height:210px;overflow-y:auto;">
+                        ${chList.length ? chList.map((ch, idx) => `
+                          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:5px 8px;background:#171922;border:1px solid var(--border-subtle);border-radius:var(--radius-xs);">
+                            <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1;">
+                              <span class="pill ${esc(ch.platform || '')}" style="font-size:10px;padding:1px 6px;flex-shrink:0;">${esc((ch.platform || '').toUpperCase())}</span>
+                              <span style="font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(ch.name)}">${esc(ch.name)}</span>
+                            </div>
+                            <div style="display:flex;gap:4px;flex-shrink:0;">
+                              ${ch.url ? `<a class="btn-notion" style="padding:2px 6px;font-size:10.5px;text-decoration:none;" href="${esc(ch.url)}" target="_blank">Mở ↗</a>` : ''}
+                              ${(isMgr && Array.isArray(d.channels) && d.channels.length) ? `<button class="btn-notion danger" style="padding:2px 6px;font-size:10px;" title="Xóa kênh này khỏi Chrome Profile" onclick="removeDeviceChannel('${esc(d.device_id)}', ${idx})">✕</button>` : ''}
+                            </div>
+                          </div>
+                        `).join('') : '<div style="font-size:11.5px;color:var(--text-dim);padding:6px;">Chưa có danh sách Page — bấm 🔍 Quét kênh trên Extension SidePanel trong Chrome Profile này để đồng bộ lên đây.</div>'}
+                      </div>
+                    </div>
+
+                    ${(ts.total_unread > 0 || ts.total_followers > 0 || ts.total_views > 0) ? `
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                        ${ts.total_unread > 0 ? `<span style="font-size:10.5px;padding:2px 7px;border-radius:4px;background:rgba(239,68,68,0.16);color:#fca5a5;">🔔 ${ts.total_unread} chưa đọc</span>` : ''}
+                        ${ts.total_followers > 0 ? `<span style="font-size:10.5px;padding:2px 7px;border-radius:4px;background:rgba(59,130,246,0.14);color:#93c5fd;">👥 ${fmtNum(ts.total_followers)} followers</span>` : ''}
+                        ${ts.total_views > 0 ? `<span style="font-size:10.5px;padding:2px 7px;border-radius:4px;background:rgba(16,185,129,0.14);color:#6ee7b7;">👁️ ${fmtNum(ts.total_views)} views</span>` : ''}
+                      </div>
+                    ` : ''}
+
+                    <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--border-subtle);padding-top:8px;gap:6px;flex-wrap:wrap;">
+                      <span style="font-size:10.5px;color:var(--text-dim);">${d.last_action ? esc(d.last_action) : 'Đang đồng bộ'} ${d.last_seen_at ? `(${esc(d.last_seen_at.slice(11, 16))})` : ''}</span>
+                      <div style="display:flex;gap:6px;">
+                        ${isMgr ? `<button class="btn-notion" style="padding:3px 7px;font-size:10.5px;" onclick="renameDeviceMachine('${esc(d.device_id)}', '${esc(mName)}')">Đổi tên máy</button>` : ''}
+                        ${d.chrome_profile_dir ? `<button class="btn-notion" style="padding:3px 7px;font-size:10.5px;" onclick="openChromeProf('${esc(d.chrome_profile_dir)}')">🚀 Mở Chrome</button>` : ''}
+                        ${isMgr ? `<button class="btn-notion danger" style="padding:3px 7px;font-size:10.5px;" onclick="removeDeviceBinding('${esc(d.device_id)}')">Gỡ</button>` : ''}
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+        `).join('')
+        : '<div class="brand-voice-card" style="text-align:center;color:var(--text-dim);padding:32px;">Chưa có Máy / Chrome Profile nào khớp bộ lọc. Hãy mở Chrome Extension SidePanel trên máy nhân viên và đăng nhập để tự đồng bộ về đây.</div>';
+
+      mount.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div class="brand-voice-card" style="padding:12px 14px;gap:10px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+              ${machineTabsHtml}
+              <div style="display:flex;gap:8px;align-items:center;margin-left:auto;">
+                <input class="filter-select" style="width:220px;padding:5px 9px;font-size:12px;" placeholder="🔍 Tìm Profile, Page, nhân viên..." value="${esc(FLEET_SEARCH)}" oninput="FLEET_SEARCH=this.value;renderFleetWorkspaceView()">
+                ${isMgr ? `<button class="btn-notion primary" style="padding:5px 10px;font-size:12px;" onclick="promptAddShop()"><i data-lucide="plus"></i> Thêm Tiệm Brand</button>` : ''}
+              </div>
+            </div>
+          </div>
+          ${machinesHtml}
+        </div>
+      `;
+      refreshIcons();
+      if (FLEET_SELECTED_DEVICE_ID) {
+        $(`fleetCard_${FLEET_SELECTED_DEVICE_ID}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }
+
+    window.bindDeviceToShop = async (deviceId, profileId) => {
+      try {
+        await req(`/api/devices/${encodeURIComponent(deviceId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ profile_id: profileId }),
+        });
+        toast('✅ Đã gắn Chrome Profile vào Tiệm!');
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.renameDeviceMachine = async (deviceId, currentName) => {
+      const nextName = prompt('Đặt tên Máy chứa Chrome Profile này (vd: MacBook Marketing, PC Quầy 1):', currentName || '');
+      if (nextName === null || !nextName.trim()) return;
+      try {
+        await req(`/api/devices/${encodeURIComponent(deviceId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ machine_name: nextName.trim() }),
+        });
+        toast('✅ Đã cập nhật tên Máy!');
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.removeDeviceChannel = async (deviceId, idx) => {
+      const dev = (STATE.devices || []).find(d => d.device_id === deviceId);
+      if (!dev) return;
+      const next = (dev.channels || []).filter((_, i) => i !== idx);
+      try {
+        await req(`/api/devices/${encodeURIComponent(deviceId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ channels: next }),
+        });
+        toast('Đã xóa kênh khỏi Profile Chrome');
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    // -----------------------------------------------------------------
     // MULTI-CHANNEL MANAGER & BRAND VOICE SUB-PAGE
     // -----------------------------------------------------------------
     function renderShopBrandVoiceView() {
@@ -1170,21 +1477,29 @@ const $ = id => document.getElementById(id);
       if (!shop) return;
       const mount = $('dbViewMount');
       const channels = shop.channels || [];
+      const bq = (BRAND_CHANNEL_SEARCH || '').trim().toLowerCase();
+      const indexedChannels = channels
+        .map((ch, idx) => ({ ch, idx }))
+        .filter(({ ch }) => !bq || `${ch.platform} ${ch.name} ${ch.url || ''}`.toLowerCase().includes(bq));
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:18px;">
           <!-- 1. QUẢN LÝ CÁC KÊNH LOG CHUNG TRÊN PROFILE NÀY -->
           <div class="brand-voice-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:12px;gap:10px;flex-wrap:wrap;">
               <div>
-                <h2 style="font-size:17px;font-weight:700;margin:0 0 4px 0;">📺 Các Kênh Social Đăng Nhập Trên Profile Này</h2>
-                <span style="font-size:12.5px;color:var(--text-muted);">1 Chrome Profile có thể log cùng lúc nhiều kênh Facebook, Threads, TikTok, Instagram, Website.</span>
+                <h2 style="font-size:17px;font-weight:700;margin:0 0 4px 0;">📺 Các Kênh Social Gắn Với Tiệm / Brand Này</h2>
+                <span style="font-size:12.5px;color:var(--text-muted);">Lọc nhanh và xóa bớt các Page/nick không thuộc Tiệm này nếu trước đây bị quét nhầm.</span>
               </div>
-              <span class="pill" style="background:rgba(59,130,246,0.14);color:#93c5fd;">${channels.length} kênh</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <input class="filter-select" style="width:180px;padding:4px 8px;font-size:11.5px;" placeholder="🔍 Lọc tên kênh..." value="${esc(BRAND_CHANNEL_SEARCH)}" oninput="BRAND_CHANNEL_SEARCH=this.value;renderShopBrandVoiceView()">
+                ${bq && indexedChannels.length ? `<button class="btn-notion danger" style="padding:4px 9px;font-size:11px;" onclick="removeFilteredProfileChannels()">🧹 Xóa ${indexedChannels.length} kênh đang lọc</button>` : ''}
+                <span class="pill" style="background:rgba(59,130,246,0.14);color:#93c5fd;">${indexedChannels.length}/${channels.length} kênh</span>
+              </div>
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:8px;">
-              ${channels.map((ch, idx) => `
+            <div style="display:flex;flex-direction:column;gap:8px;max-height:420px;overflow-y:auto;">
+              ${indexedChannels.map(({ ch, idx }) => `
                 <div class="channel-mgr-row">
                   <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
                     <span class="pill ${ch.platform}">${ch.platform.toUpperCase()}</span>
@@ -1198,7 +1513,7 @@ const $ = id => document.getElementById(id);
                     <button class="btn-notion danger" style="padding:4px 8px;font-size:11px;" onclick="removeProfileChannel(${idx})">Xóa</button>
                   </div>
                 </div>
-              `).join('') || '<div style="font-size:12px;color:var(--text-dim);padding:12px;text-align:center;">Chưa có kênh nào. Thêm kênh Facebook / Threads / TikTok / IG bên dưới.</div>'}
+              `).join('') || '<div style="font-size:12px;color:var(--text-dim);padding:12px;text-align:center;">Không có kênh nào khớp.</div>'}
             </div>
 
             <div style="border-top:1px solid var(--border-subtle);padding-top:12px;display:grid;grid-template-columns:140px 1fr 1fr auto;gap:8px;align-items:center;">
@@ -1250,6 +1565,24 @@ const $ = id => document.getElementById(id);
       refreshIcons();
     }
 
+    async function saveShopChannelsList(shop, updatedChannels, successMsg) {
+      try {
+        await req('/api/profiles', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: shop.id,
+            name: shop.name,
+            brand_voice: shop.brand_voice,
+            eagle_tag: shop.eagle_tag,
+            chrome_profile_dir: shop.chrome_profile_dir,
+            channels: updatedChannels,
+          }),
+        });
+        toast(successMsg);
+        await loadData();
+      } catch (e) { toast(e.message); }
+    }
+
     window.addProfileChannel = async () => {
       const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
       if (!shop) return;
@@ -1258,42 +1591,25 @@ const $ = id => document.getElementById(id);
       const url = ($('newChUrl').value || '').trim();
       if (!name) return toast('Nhập tên Page hoặc @handle của kênh!');
       const updatedChannels = [...(shop.channels || []), { platform, name, url, active: true }];
-      try {
-        await req('/api/profiles', {
-          method: 'POST',
-          body: JSON.stringify({
-            id: shop.id,
-            name: shop.name,
-            brand_voice: shop.brand_voice,
-            eagle_tag: shop.eagle_tag,
-            chrome_profile_dir: shop.chrome_profile_dir,
-            channels: updatedChannels,
-          }),
-        });
-        toast(`✅ Đã thêm kênh ${platform.toUpperCase()}: ${name}`);
-        await loadData();
-      } catch (e) { toast(e.message); }
+      await saveShopChannelsList(shop, updatedChannels, `✅ Đã thêm kênh ${platform.toUpperCase()}: ${name}`);
     };
 
     window.removeProfileChannel = async idx => {
       const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
       if (!shop || !confirm('Xóa kênh này khỏi Profile?')) return;
       const updatedChannels = (shop.channels || []).filter((_, i) => i !== idx);
-      try {
-        await req('/api/profiles', {
-          method: 'POST',
-          body: JSON.stringify({
-            id: shop.id,
-            name: shop.name,
-            brand_voice: shop.brand_voice,
-            eagle_tag: shop.eagle_tag,
-            chrome_profile_dir: shop.chrome_profile_dir,
-            channels: updatedChannels,
-          }),
-        });
-        toast('Đã xóa kênh');
-        await loadData();
-      } catch (e) { toast(e.message); }
+      await saveShopChannelsList(shop, updatedChannels, 'Đã xóa kênh');
+    };
+
+    window.removeFilteredProfileChannels = async () => {
+      const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
+      const bq = (BRAND_CHANNEL_SEARCH || '').trim().toLowerCase();
+      if (!shop || !bq) return;
+      const remaining = (shop.channels || []).filter(ch => !`${ch.platform} ${ch.name} ${ch.url || ''}`.toLowerCase().includes(bq));
+      const removedCount = (shop.channels || []).length - remaining.length;
+      if (!removedCount || !confirm(`Xóa sạch ${removedCount} kênh khớp "${BRAND_CHANNEL_SEARCH}"?`)) return;
+      BRAND_CHANNEL_SEARCH = '';
+      await saveShopChannelsList(shop, remaining, `🧹 Đã xóa ${removedCount} kênh khỏi ${shop.name}`);
     };
 
     window.saveCurrentShopSettings = async () => {
