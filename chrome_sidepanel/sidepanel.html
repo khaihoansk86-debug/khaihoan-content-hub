@@ -2,84 +2,77 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>Content Hub SidePanel v2</title>
+  <title>Content Hub v3.1</title>
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
   <header>
-    <h1><span>📋</span> Content Hub v2</h1>
+    <h1><span>⚡</span> Content Hub</h1>
     <div class="row">
-      <span id="hubStatus" class="badge">Chưa kết nối</span>
+      <span id="hubStatus" class="badge">Offline</span>
       <span id="platBadge" class="badge">—</span>
     </div>
   </header>
 
-  <!-- 0. LOGIN & SERVER CONFIG PANEL -->
+  <!-- 0. LOGIN -->
   <div id="authSection" class="section">
-    <div class="sec-title"><span>🔐 Kết Nối Server & Đăng Nhập</span></div>
-    <input id="serverUrlInput" placeholder="http://127.0.0.1:8896 hoặc http://192.168.1.x:8896">
-    <input id="loginUserInput" placeholder="Tên đăng nhập (vd: tay_content)">
+    <div class="sec-title"><span>🔐 Đăng nhập Content Hub</span></div>
+    <input id="serverUrlInput" placeholder="http://127.0.0.1:8896">
+    <input id="loginUserInput" placeholder="Tên đăng nhập (vd: admin)">
     <input id="loginPassInput" type="password" placeholder="Mật khẩu">
-    <button id="btnLogin" class="primary">Đăng nhập & Kết nối Hub</button>
+    <button id="btnLogin" class="primary">Đăng nhập & Kết nối</button>
     <div id="authError" style="color:var(--red);font-size:11px;display:none;"></div>
   </div>
 
-  <!-- MAIN APP (SHOWN AFTER LOGIN) -->
-  <div id="mainApp" style="display:none;flex-direction:column;gap:10px;">
-    <!-- USER BAR -->
-    <div class="section" style="padding:6px 8px;">
-      <div class="row" style="justify-content:space-between;">
-        <span id="staffLabel" style="font-weight:700;font-size:11.5px;"></span>
-        <div class="row">
-          <button id="btnOpenHub" style="padding:2px 6px;">Mở Hub ↗</button>
-          <button id="btnLogout" style="padding:2px 6px;color:var(--red);">Thoát</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 1. GẮN PROFILE CHROME NÀY VỚI TIỆM + HEARTBEAT -->
+  <!-- MAIN COMPACT UI -->
+  <div id="mainApp" style="display:none;flex-direction:column;gap:8px;">
+    <!-- 1. CURRENT CHROME PROFILE (AUTO-DETECTED) -->
     <div class="section">
       <div class="sec-title">
-        <span>🖥️ Chrome Profile Này ↔ Tiệm</span>
+        <span>🖥️ Profile Chrome Này</span>
         <span id="syncStateBadge" class="badge ok">🟢 Online</span>
       </div>
-      <select id="profileSelect"></select>
-      <input id="machineLabelInput" placeholder="Nhãn máy/Profile (vd: PC-Tây · Profile 2)">
-      <div id="profileAccs" style="font-size:10.5px;color:var(--muted);display:flex;gap:4px;flex-wrap:wrap;"></div>
+      <div class="profile-hero">
+        <div class="profile-hero-main">
+          <div id="profileTitle" class="profile-name">Đang nhận diện Profile...</div>
+          <div id="profileMeta" class="profile-sub">—</div>
+        </div>
+        <button id="btnLogout" class="icon-btn" title="Đăng xuất">⏻</button>
+      </div>
+      <select id="profileSelect" title="Gắn Chrome Profile này với Tiệm trên Content Hub"></select>
     </div>
 
-    <!-- 2. BÀI SẴN SÀNG ĐĂNG / HÔM NAY CỦA TIỆM -->
+    <!-- 2. CHANNELS IN THIS PROFILE (GROUPED + TRUNCATED 1-LINE) -->
     <div class="section">
       <div class="sec-title">
-        <span>📅 Bài Của Tiệm (Đã duyệt / Hôm nay)</span>
-        <span id="postCount" class="badge">0 bài</span>
+        <span>📌 Kênh Trong Profile Này</span>
+        <button id="btnDeepScan" class="mini-btn" title="Quét lại Fanpage FB, Threads, TikTok, IG & đồng bộ Server">🔍 Quét kênh</button>
       </div>
-      <div id="todayPostList" style="display:flex;flex-direction:column;gap:5px;max-height:150px;overflow-y:auto;"></div>
+      <div id="channelGroups" class="channel-groups"></div>
     </div>
 
-    <!-- 3. MEDIA ĐÍNH KÈM TỪ SERVER -->
-    <div class="section">
-      <div class="sec-title">
-        <span>🖼️ Media Của Bài (Server)</span>
-        <span id="mediaCountBadge" class="badge">0 file</span>
-      </div>
-      <div id="mediaStrip" class="eagle-strip">
-        <div style="color:var(--muted);font-size:11px;padding:6px;">Chọn 1 bài bên trên để xem ảnh/video đính kèm.</div>
-      </div>
+    <!-- 3. QUICK SWITCH TO OTHER MAC CHROME PROFILES -->
+    <div class="section" id="otherProfilesSec" style="display:none;">
+      <div class="sec-title"><span>⇄ Chuyển Nhanh Profile Mac</span></div>
+      <div id="otherProfilesList" class="chip-wrap"></div>
     </div>
 
-    <!-- 4. SOẠN & ĐỔ BÀI 1 CHẠM -->
-    <div class="section">
+    <!-- 4. AI ASSISTANT SENSOR & TELEMETRY BAR -->
+    <div class="section" style="gap:6px;">
       <div class="sec-title">
-        <span>⚡ Đổ Bài Vào Trang Đang Mở</span>
-        <span id="selectedPostStatus" class="badge">—</span>
+        <span>🤖 Trợ Lý AI · Thông Báo</span>
+        <span id="scrapeBadge" class="badge">Chưa cào</span>
       </div>
-      <textarea id="captionBox" rows="4" placeholder="Chọn bài bên trên hoặc nhập caption..."></textarea>
-      <button id="btnInjectPost" class="big-inject">⚡ ĐỔ MEDIA & CAPTION (1 CHẠM)</button>
-      <div class="row" style="margin-top:2px;">
-        <button id="btnMarkDone" class="green" style="flex:1;">✓ Đánh dấu Đã đăng</button>
-        <button id="btnSyncNow" style="padding:5px 8px;" title="Đồng bộ ngay với Server">🔄 Sync</button>
+      <div id="telemetryBox" class="telemetry-box">Sẵn sàng nhận lệnh từ Anti (cào TB, đọc/trả comment, hẹn giờ đăng bài, check lịch).</div>
+      <div class="row">
+        <button id="btnScrapeNow" class="green" style="flex:1;">🔔 Cào TB</button>
+        <button id="btnSyncNow" title="Đồng bộ ngay với Server">🔄 Sync</button>
+        <button id="btnOpenHub" title="Mở giao diện Web Content Hub">Hub ↗</button>
       </div>
+      <label class="toggle-wrap">
+        <input type="checkbox" id="autoScrapeChk">
+        <span>Tự cào thông báo nhẹ mỗi 15 phút (chỉ tab đang mở)</span>
+      </label>
     </div>
   </div>
 

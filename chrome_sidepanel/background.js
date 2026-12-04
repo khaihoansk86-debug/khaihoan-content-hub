@@ -1,7 +1,7 @@
-// Content Hub v3 — Background Service Worker (AI Eyes, Ears & Hands Bridge)
-// 1. Continuously scans open social tabs & reports online/auth state to Hub Server.
-// 2. Polls /api/ext/commands/poll so Antigravity / GPT (via MCP) can inspect tabs,
-//    read page DOM, open URLs, inject posts, and click buttons inside this real logged-in Chrome Profile!
+// Content Hub v3 — Background Service Worker
+// 1. Profile & Channel Switcher + Live Heartbeat
+// 2. Platform Script Runner (FB / Threads / IG / TikTok) via MCP & SidePanel
+// 3. Notification & Channel Data Scraper -> Backend Telemetry Sync
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(err => console.warn(err));
 
@@ -13,24 +13,19 @@ const SOCIAL_PATTERNS = [
   "*://*.tiktok.com/*",
 ];
 
-const PLATFORM_HOME_URLS = {
-  fb: "https://www.facebook.com/",
+const COMPOSER_URLS = {
+  fb: "https://business.facebook.com/latest/composer",
+  threads: "https://www.threads.com/",
   ig: "https://www.instagram.com/",
-  threads: "https://www.threads.net/",
-  tiktok: "https://www.tiktok.com/tiktokstudio/upload?from=webapp",
+  tiktok: "https://www.tiktok.com/tiktokstudio/upload",
 };
-
-function urlMatchesPlatform(url, plat) {
-  const u = (url || "").toLowerCase();
-  if (plat === "fb") return u.includes("facebook.com");
-  if (plat === "ig") return u.includes("instagram.com");
-  if (plat === "threads") return u.includes("threads.net") || u.includes("threads.com");
-  if (plat === "tiktok") return u.includes("tiktok.com");
-  return false;
-}
 
 let _syncDebounce = null;
 let _pollBusy = false;
+
+function waitMs(ms) {
+  return new Promise(r => setTimeout(r, ms));
+}
 
 function scheduleSync(delayMs = 1500) {
   clearTimeout(_syncDebounce);
@@ -40,6 +35,29 @@ function scheduleSync(delayMs = 1500) {
 async function getCfg() {
   const store = await chrome.storage.local.get("ch_v2_config");
   return store.ch_v2_config || null;
+}
+
+async function resolveLocalChromeProfile(cfg) {
+  if (!cfg?.device_id || !cfg?.hub_url) return cfg;
+  try {
+    const base = cfg.hub_url.replace(/\/+$/, "");
+    const r = await fetch(`${base}/_local/chrome-profile?device_id=${encodeURIComponent(cfg.device_id)}`);
+    if (!r.ok) return cfg;
+    const data = await r.json();
+    if (data?.found && data.chrome_profile_name) {
+      const updated = {
+        ...cfg,
+        device_id: data.stable_device_id || cfg.device_id,
+        chrome_profile_dir: data.chrome_profile_dir,
+        chrome_profile_name: data.chrome_profile_name,
+        chrome_profile_email: data.email || "",
+        machine_label: data.machine_label,
+      };
+      await chrome.storage.local.set({ ch_v2_config: updated });
+      return updated;
+    }
+  } catch (_) {}
+  return cfg;
 }
 
 async function pingTab(tabId) {
@@ -68,117 +86,48 @@ async function sendTabMessage(tabId, msg) {
   });
 }
 
-async function waitTabLoaded(tabId, timeoutMs = 8000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
+async function waitForTabComplete(tabId, timeoutMs = 12000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
     try {
       const tab = await chrome.tabs.get(tabId);
-      if (tab?.status === "complete") return tab;
+      if (tab.status === "complete") return true;
     } catch (_) {
-      break;
+      return false;
     }
-    await new Promise(r => setTimeout(r, 350));
+    await waitMs(400);
   }
-  return null;
+  return false;
 }
 
-async function syncDevicePayload(cfg, fields = {}) {
-  const base = cfg.hub_url.replace(/\/+$/, "");
-  const body = {
-    device_id: cfg.device_id,
-    profile_id: cfg.bound_profile_id || "",
-    machine_label: cfg.machine_label || "Chrome Profile",
-    ...fields,
-  };
-  if (body.notifications && !Object.keys(body.notifications).length) delete body.notifications;
-  if (body.metrics && !Object.keys(body.metrics).length) delete body.metrics;
-  return fetch(base + "/api/devices/sync", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${cfg.auth_token}`,
-    },
-    body: JSON.stringify(body),
-  });
+async function switchOrOpenUrl(url, matchPrefix) {
+  const tabs = await chrome.tabs.query({});
+  const needle = matchPrefix || url.split("?")[0];
+  const existing = tabs.find(t => t.url && t.url.startsWith(needle));
+  if (existing) {
+    await chrome.tabs.update(existing.id, { active: true });
+    return { tab_id: existing.id, url: existing.url, reused: true };
+  }
+  const created = await chrome.tabs.create({ url, active: true });
+  return { tab_id: created.id, url, reused: false };
 }
 
-async function resolvePostPayload(payload, base, cfg) {
-  let caption = payload.caption || "";
-  let media_files = payload.media_files || [];
-  if (payload.post_id && !caption && !media_files.length) {
-    const r = await fetch(`${base}/api/state`, {
-      headers: { "Authorization": `Bearer ${cfg.auth_token}` },
-    });
-    const st = await r.json();
-    const post = (st.all_posts || []).find(p => p.id === payload.post_id);
-    if (!post) throw new Error(`Không tìm thấy bài viết ${payload.post_id}`);
-    caption = post.caption || "";
-    media_files = (post.media || []).map(m => ({
-      url: m.url?.startsWith("http") ? m.url : (base + (m.url || "")),
-      filename: m.filename || "media.jpg",
-    }));
-    if (!media_files.length && post.image_path) {
-      media_files = [{ url: `${base}/api/image?path=${encodeURIComponent(post.image_path)}`, filename: "photo.jpg" }];
-    }
-  }
-  return { caption, media_files };
-}
-
-async function selectSocialTabs(payload = {}) {
-  if (payload.tab_id) {
-    const tab = await chrome.tabs.get(payload.tab_id).catch(() => null);
-    return tab ? [tab] : [];
-  }
-  const allSocial = await chrome.tabs.query({ url: SOCIAL_PATTERNS });
-  const filterPlats = Array.isArray(payload.platforms)
-    ? payload.platforms.map(p => String(p).toLowerCase())
-    : (payload.platform ? [String(payload.platform).toLowerCase()] : []);
-  if (!filterPlats.length) return allSocial;
-  return allSocial.filter(t => filterPlats.some(p => urlMatchesPlatform(t.url, p)));
-}
-
-async function focusOrOpenPlatformTab(payload = {}) {
-  const plat = String(payload.platform || "").toLowerCase();
-  const assetId = String(payload.asset_id || "").trim();
-  const explicitUrl = String(payload.url || "").trim();
-  let targetUrl = explicitUrl;
-  if (!targetUrl && assetId && (!plat || plat === "fb")) {
-    targetUrl = `https://business.facebook.com/latest/home?asset_id=${encodeURIComponent(assetId)}`;
-  } else if (!targetUrl && PLATFORM_HOME_URLS[plat]) {
-    targetUrl = PLATFORM_HOME_URLS[plat];
-  }
-
-  const tabs = await chrome.tabs.query({ url: SOCIAL_PATTERNS });
-  let match = tabs.find(t => {
-    if (assetId && (t.url || "").includes(assetId)) return true;
-    if (explicitUrl && (t.url || "").startsWith(explicitUrl)) return true;
-    return plat ? urlMatchesPlatform(t.url, plat) : false;
-  });
-
-  if (match) {
-    await chrome.tabs.update(match.id, { active: true });
-    if (match.windowId) await chrome.windows.update(match.windowId, { focused: true }).catch(() => {});
-    return { tab: match, opened: false };
-  }
-  if (!targetUrl) {
-    throw new Error("Không tìm thấy tab MXH phù hợp và thiếu url/platform để mở mới.");
-  }
-  const created = await chrome.tabs.create({ url: targetUrl, active: true });
-  await waitTabLoaded(created.id, 8000);
-  return { tab: created, opened: true };
-}
-
-async function scanAllTabsAndSync(lastAction = "") {
+async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
   try {
-    const cfg = await getCfg();
+    let cfg = await getCfg();
     if (!cfg || !cfg.auth_token || !cfg.hub_url || !cfg.device_id) return { skipped: true };
+    if (!cfg.chrome_profile_dir || !cfg.machine_label || cfg.machine_label === "Chrome Profile") {
+      cfg = await resolveLocalChromeProfile(cfg);
+    }
 
     const tabs = await chrome.tabs.query({ url: SOCIAL_PATTERNS });
     const accounts = {};
     const account_urls = {};
     let activePlatform = "";
     let activeUrl = "";
-    let worstAuthState = "ok";
+    let okCount = 0;
+    let loginReqCount = 0;
+    let hasCheckpoint = false;
 
     for (const tab of tabs) {
       const resp = await pingTab(tab.id);
@@ -190,21 +139,45 @@ async function scanAllTabsAndSync(lastAction = "") {
         activePlatform = resp.platform;
         activeUrl = resp.url || tab.url || "";
       }
-      if (resp.account_name) {
-        accounts[resp.platform] = resp.account_name;
-        account_urls[resp.platform] = resp.url || tab.url || "";
+      if (resp.auth_state === "ok") {
+        okCount++;
+        if (resp.account_name) {
+          accounts[resp.platform] = resp.account_name;
+          account_urls[resp.platform] = resp.url || tab.url || "";
+        }
+      } else if (resp.auth_state === "checkpoint") {
+        hasCheckpoint = true;
+      } else if (resp.auth_state === "login_required") {
+        loginReqCount++;
       }
-      if (resp.auth_state === "checkpoint") worstAuthState = "checkpoint";
-      else if (resp.auth_state === "login_required" && worstAuthState === "ok") worstAuthState = "login_required";
     }
 
-    const r = await syncDevicePayload(cfg, {
+    let worstAuthState = "ok";
+    if (hasCheckpoint) worstAuthState = "checkpoint";
+    else if (okCount === 0 && loginReqCount > 0) worstAuthState = "login_required";
+
+    const base = cfg.hub_url.replace(/\/+$/, "");
+    const body = {
+      device_id: cfg.device_id,
+      profile_id: cfg.bound_profile_id || "",
+      machine_label: cfg.machine_label || "Chrome Profile",
+      chrome_profile_dir: cfg.chrome_profile_dir || "",
+      chrome_profile_name: cfg.chrome_profile_name || "",
       accounts,
       account_urls,
       active_platform: activePlatform,
       active_url: activeUrl,
       auth_state: worstAuthState,
       last_action: lastAction,
+      ...(extraTelemetry || {}),
+    };
+    const r = await fetch(base + "/api/devices/sync", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${cfg.auth_token}`,
+      },
+      body: JSON.stringify(body),
     });
     return { ok: r.ok, accounts, auth_state: worstAuthState };
   } catch (err) {
@@ -213,7 +186,197 @@ async function scanAllTabsAndSync(lastAction = "") {
 }
 
 // ---------------------------------------------------------------------------
-// AI REMOTE COMMAND EXECUTOR (Tai - Mat - Tay - Chan for Anti & GPT)
+// DEEP SCAN: Discovers FB Pages (with asset_id) + Threads + TikTok + IG
+// ---------------------------------------------------------------------------
+async function deepScanAllChannels(cfg, syncToProfile = true) {
+  const targets = [
+    { key: "fb", url: "https://www.facebook.com/pages/?category=your_pages" },
+    { key: "threads", url: "https://www.threads.com/", clickProfile: 'a[href^="/@"], a[aria-label="Profile"], a[aria-label="Trang cá nhân"]' },
+    { key: "tiktok", url: "https://www.tiktok.com/", clickProfile: 'a[data-e2e="nav-profile"]' },
+    { key: "ig", url: "https://www.instagram.com/" },
+  ];
+
+  const tempTabs = [];
+  const discovered = [];
+  const summary = { fb_pages: [], threads: null, tiktok: null, ig: null };
+
+  try {
+    for (const t of targets) {
+      const tab = await chrome.tabs.create({ url: t.url, active: false });
+      tempTabs.push({ ...t, tabId: tab.id });
+    }
+    await Promise.all(tempTabs.map(t => waitForTabComplete(t.tabId, 12000)));
+    await waitMs(2500);
+
+    for (const t of tempTabs) {
+      let info = await sendTabMessage(t.tabId, { action: "EXTRACT_CHANNEL_INFO" }).catch(() => null);
+
+      if (info && info.auth_state === "ok" && !info.account_name && t.clickProfile) {
+        await sendTabMessage(t.tabId, { action: "CLICK_OR_TYPE", payload: { selector: t.clickProfile } }).catch(() => {});
+        await waitMs(2800);
+        info = await sendTabMessage(t.tabId, { action: "EXTRACT_CHANNEL_INFO" }).catch(() => info);
+      }
+
+      if (!info) continue;
+
+      if (t.key === "fb") {
+        if (info.auth_state === "ok" && Array.isArray(info.fb_pages) && info.fb_pages.length) {
+          summary.fb_pages = info.fb_pages;
+          for (const pg of info.fb_pages) {
+            discovered.push({
+              id: "ch_fb_" + pg.name.toLowerCase().replace(/[^a-z0-9]+/g, "_").slice(0, 24),
+              platform: "fb",
+              name: pg.name,
+              url: pg.url,
+              asset_id: pg.asset_id || "",
+              active: true,
+            });
+          }
+        }
+      } else {
+        summary[t.key] = {
+          auth_state: info.auth_state,
+          account_name: info.account_name || "",
+          url: info.url || t.url,
+        };
+        if (info.auth_state === "ok" && info.account_name) {
+          discovered.push({
+            id: `ch_${t.key}_${info.account_name.replace(/[^a-zA-Z0-9_]+/g, "_").slice(0, 24)}`,
+            platform: t.key,
+            name: info.account_name,
+            url: info.url || t.url,
+            active: true,
+          });
+        }
+      }
+    }
+  } finally {
+    for (const t of tempTabs) {
+      chrome.tabs.remove(t.tabId).catch(() => {});
+    }
+  }
+
+  let synced = false;
+  if (syncToProfile && cfg?.auth_token && cfg?.hub_url && cfg?.bound_profile_id && discovered.length) {
+    try {
+      const base = cfg.hub_url.replace(/\/+$/, "");
+      const st = await (await fetch(`${base}/api/state`, {
+        headers: { Authorization: `Bearer ${cfg.auth_token}` },
+      })).json();
+      const prof = (st.profiles || []).find(p => p.id === cfg.bound_profile_id);
+      if (prof) {
+        const mergedMap = new Map();
+        for (const ch of prof.channels || []) {
+          if (/^(instagram|home|\(\d+\)\s*home|tiktok - make your day)$/i.test(ch.name || "")) continue;
+          mergedMap.set(`${ch.platform}|${ch.name.toLowerCase()}`, ch);
+        }
+        for (const ch of discovered) {
+          mergedMap.set(`${ch.platform}|${ch.name.toLowerCase()}`, ch);
+        }
+        const mergedChannels = Array.from(mergedMap.values());
+        const accounts = { ...(prof.accounts || {}) };
+        const urls = { ...(prof.urls || {}) };
+        for (const ch of discovered) {
+          accounts[ch.platform] = ch.name;
+          urls[ch.platform] = ch.url;
+        }
+        const up = await fetch(`${base}/api/profiles`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${cfg.auth_token}`,
+          },
+          body: JSON.stringify({ ...prof, accounts, urls, channels: mergedChannels }),
+        });
+        synced = up.ok;
+      }
+    } catch (_) {}
+  }
+
+  await scanAllTabsAndSync(`Quét ${discovered.length} kênh`);
+  return { ok: true, count: discovered.length, discovered, summary, synced };
+}
+
+// ---------------------------------------------------------------------------
+// SCRAPER: Collects Notifications + Unread Messages + Channel Metrics -> Backend
+// ---------------------------------------------------------------------------
+async function scrapeNotificationsAndData(cfg, opts = {}) {
+  const openBackground = opts.open_background !== false;
+  const openTabs = await chrome.tabs.query({ url: SOCIAL_PATTERNS });
+  const tempTabs = [];
+  const notifications = {};
+  const metrics = {};
+  let totalNotifs = 0;
+  let totalMsgs = 0;
+
+  try {
+    // 1. Scrape already open social tabs first (zero disruption)
+    const covered = new Set();
+    for (const tab of openTabs) {
+      const notif = await sendTabMessage(tab.id, { action: "SCRAPE_NOTIFICATIONS" }).catch(() => null);
+      const met = await sendTabMessage(tab.id, { action: "SCRAPE_METRICS" }).catch(() => null);
+      if (notif?.platform) {
+        covered.add(notif.platform);
+        notifications[notif.platform] = notif;
+        totalNotifs += Number(notif.unread_notifications || 0);
+        totalMsgs += Number(notif.unread_messages || 0);
+      }
+      if (met?.platform) {
+        metrics[met.platform] = met;
+      }
+    }
+
+    // 2. Optionally open missing key platforms in background to get fresh notifications/metrics
+    if (openBackground) {
+      const checkUrls = [
+        { key: "fb", url: "https://www.facebook.com/pages/?category=your_pages" },
+        { key: "threads", url: "https://www.threads.com/activity" },
+        { key: "tiktok", url: "https://www.tiktok.com/" },
+      ].filter(t => !covered.has(t.key));
+
+      for (const t of checkUrls) {
+        const tab = await chrome.tabs.create({ url: t.url, active: false });
+        tempTabs.push({ ...t, tabId: tab.id });
+      }
+      if (tempTabs.length) {
+        await Promise.all(tempTabs.map(t => waitForTabComplete(t.tabId, 11000)));
+        await waitMs(2200);
+        for (const t of tempTabs) {
+          const notif = await sendTabMessage(t.tabId, { action: "SCRAPE_NOTIFICATIONS" }).catch(() => null);
+          const met = await sendTabMessage(t.tabId, { action: "SCRAPE_METRICS" }).catch(() => null);
+          if (notif?.platform) {
+            notifications[notif.platform] = notif;
+            totalNotifs += Number(notif.unread_notifications || 0);
+            totalMsgs += Number(notif.unread_messages || 0);
+          }
+          if (met?.platform) {
+            metrics[met.platform] = met;
+          }
+        }
+      }
+    }
+  } finally {
+    for (const t of tempTabs) {
+      chrome.tabs.remove(t.tabId).catch(() => {});
+    }
+  }
+
+  const snapshot = {
+    scraped_at: new Date().toISOString(),
+    total_notifications: totalNotifs,
+    total_messages: totalMsgs,
+    notifications,
+    metrics,
+  };
+  await chrome.storage.local.set({ ch_v3_telemetry: snapshot });
+
+  const summaryText = `Cào TB: ${totalNotifs} thông báo · ${totalMsgs} tin nhắn (${Object.keys(notifications).join(", ") || "0 kênh"})`;
+  await scanAllTabsAndSync(summaryText, { notifications, metrics });
+  return { ok: true, ...snapshot };
+}
+
+// ---------------------------------------------------------------------------
+// AI / BACKEND REMOTE COMMAND EXECUTOR
 // ---------------------------------------------------------------------------
 async function executeRemoteCommand(cmd, cfg) {
   const action = cmd.action;
@@ -247,96 +410,26 @@ async function executeRemoteCommand(cmd, cfg) {
   }
 
   if (action === "switch_channel") {
-    const { tab, opened } = await focusOrOpenPlatformTab(payload);
-    let domRes = {};
-    try {
-      domRes = await sendTabMessage(tab.id, { action: "SWITCH_CHANNEL", payload });
-    } catch (e) {
-      domRes = { switched: false, notes: [`Tab đã mở nhưng chưa tương tác DOM được: ${e.message}`] };
+    const plat = payload.platform || "";
+    let url = payload.url || COMPOSER_URLS[plat] || "";
+    if (payload.open_composer) {
+      if (plat === "fb" && payload.asset_id) {
+        url = `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(payload.asset_id)}`;
+      } else if (COMPOSER_URLS[plat]) {
+        url = COMPOSER_URLS[plat];
+      }
     }
-    await scanAllTabsAndSync(`switch_channel:${payload.channel_name || payload.platform || tab.id}`);
-    return { tab_id: tab.id, opened, url: tab.url || payload.url || "", ...domRes };
+    if (!url) throw new Error("Thiếu url hoặc platform để chuyển kênh");
+    return await switchOrOpenUrl(url);
   }
 
   if (action === "deep_scan_channels") {
-    const tabs = await selectSocialTabs(payload);
-    const channels = [];
-    const accounts = {};
-    const account_urls = {};
-    for (const t of tabs) {
-      try {
-        const res = await sendTabMessage(t.id, { action: "DEEP_SCAN_CHANNELS", payload });
-        if (res.platform && res.account_name && !accounts[res.platform]) {
-          accounts[res.platform] = res.account_name;
-          account_urls[res.platform] = res.url || t.url || "";
-        }
-        if (Array.isArray(res.channels)) channels.push(...res.channels);
-      } catch (_) {}
-    }
-    if (Object.keys(accounts).length) {
-      await syncDevicePayload(cfg, { accounts, account_urls, last_action: "deep_scan_channels" });
-    }
-    return { tabs_scanned: tabs.length, channels, accounts };
+    return await deepScanAllChannels(cfg, payload?.sync_to_profile !== false);
   }
 
-  if (action === "scrape_notifications") {
-    const tabs = await selectSocialTabs(payload);
-    const byPlatform = {};
-    for (const t of tabs) {
-      try {
-        const res = await sendTabMessage(t.id, { action: "SCRAPE_NOTIFICATIONS", payload });
-        if (!res.platform) continue;
-        const cur = byPlatform[res.platform] || { unread_notifications: 0, unread_messages: 0, items: [], url: res.url || t.url || "" };
-        cur.unread_notifications = Math.max(cur.unread_notifications, Number(res.unread_notifications || 0));
-        cur.unread_messages = Math.max(cur.unread_messages, Number(res.unread_messages || 0));
-        if (Array.isArray(res.items)) cur.items = [...cur.items, ...res.items].slice(0, 15);
-        byPlatform[res.platform] = cur;
-      } catch (_) {}
-    }
-    if (Object.keys(byPlatform).length) {
-      await syncDevicePayload(cfg, { notifications: byPlatform, last_action: "scrape_notifications" });
-    }
-    return { tabs_scanned: tabs.length, notifications: byPlatform };
-  }
-
-  if (action === "scrape_channel_data") {
-    const tabs = await selectSocialTabs(payload);
-    const byPlatform = {};
-    for (const t of tabs) {
-      try {
-        const res = await sendTabMessage(t.id, { action: "SCRAPE_CHANNEL_DATA", payload });
-        if (!res.platform) continue;
-        byPlatform[res.platform] = {
-          account_name: res.account_name || "",
-          followers: Number(res.followers || 0),
-          views: Number(res.views || 0),
-          likes: Number(res.likes || 0),
-          pages_count: Number(res.pages_count || 0),
-          pages: Array.isArray(res.pages) ? res.pages : [],
-          url: res.url || t.url || "",
-        };
-      } catch (_) {}
-    }
-    if (Object.keys(byPlatform).length) {
-      await syncDevicePayload(cfg, { metrics: byPlatform, last_action: "scrape_channel_data" });
-    }
-    return { tabs_scanned: tabs.length, metrics: byPlatform };
-  }
-
-  if (action === "run_platform_script") {
-    let tabId = payload.tab_id;
-    if (!tabId && (payload.platform || payload.url || payload.asset_id)) {
-      const { tab } = await focusOrOpenPlatformTab(payload);
-      tabId = tab.id;
-    } else if (!tabId) {
-      const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      tabId = activeTab?.id;
-    }
-    if (!tabId) throw new Error("Không tìm thấy tab Chrome phù hợp để chạy run_platform_script.");
-    const resolved = await resolvePostPayload(payload, base, cfg);
-    return await sendTabMessage(tabId, {
-      action: "RUN_PLATFORM_SCRIPT",
-      payload: { ...payload, ...resolved, auth_token: cfg.auth_token },
+  if (action === "scrape_notifications" || action === "scrape_channel_data") {
+    return await scrapeNotificationsAndData(cfg, {
+      open_background: payload?.open_background !== false,
     });
   }
 
@@ -352,7 +445,6 @@ async function executeRemoteCommand(cmd, cfg) {
     try {
       return await sendTabMessage(targetTabId, { action: "READ_PAGE", payload });
     } catch (_) {
-      // Fallback via chrome.scripting for non-social pages (e.g., Shopee, Web Admin)
       const [res] = await chrome.scripting.executeScript({
         target: { tabId: targetTabId },
         func: () => ({
@@ -369,16 +461,105 @@ async function executeRemoteCommand(cmd, cfg) {
     }
   }
 
-  if (action === "inject_post") {
-    const resolved = await resolvePostPayload(payload, base, cfg);
+  if (action === "run_platform_script" && payload?.task) {
+    const delegated = new Set([
+      "view_page", "scrape_comments", "reply_comment",
+      "check_scheduled_posts", "schedule_post",
+      "deep_scan_channels", "scrape_notifications", "switch_channel"
+    ]);
+    if (delegated.has(payload.task)) {
+      return await executeRemoteCommand({ ...cmd, action: payload.task, payload }, cfg);
+    }
+  }
+
+  if (action === "inject_post" || action === "run_platform_script") {
+    let caption = payload.caption || "";
+    let media_files = payload.media_files || [];
+    if (payload.post_id && !caption && !media_files.length) {
+      const r = await fetch(`${base}/api/state`, {
+        headers: { "Authorization": `Bearer ${cfg.auth_token}` },
+      });
+      const st = await r.json();
+      const post = (st.all_posts || []).find(p => p.id === payload.post_id);
+      if (!post) throw new Error(`Không tìm thấy bài viết ${payload.post_id}`);
+      caption = post.caption || "";
+      media_files = (post.media || []).map(m => ({
+        url: m.url?.startsWith("http") ? m.url : (base + (m.url || "")),
+        filename: m.filename || "media.jpg",
+      }));
+      if (!media_files.length && post.image_path) {
+        media_files = [{ url: `${base}/api/image?path=${encodeURIComponent(post.image_path)}`, filename: "photo.jpg" }];
+      }
+    }
+    const msgAction = action === "run_platform_script" ? "RUN_PLATFORM_SCRIPT" : "INJECT_POST";
     return await sendTabMessage(targetTabId, {
-      action: "INJECT_POST",
-      payload: { ...resolved, auth_token: cfg.auth_token },
+      action: msgAction,
+      payload: { ...payload, caption, media_files, auth_token: cfg.auth_token },
     });
   }
 
   if (action === "click_or_type") {
     return await sendTabMessage(targetTabId, { action: "CLICK_OR_TYPE", payload });
+  }
+
+  if (action === "view_page") {
+    let tid = targetTabId;
+    if (payload.url) {
+      const sw = await switchOrOpenUrl(payload.url);
+      tid = sw.tab_id;
+      await waitForTabComplete(tid, 12000);
+      await waitMs(2200);
+    }
+    const page = await sendTabMessage(tid, { action: "READ_PAGE", payload }).catch(() => ({}));
+    const metrics = await sendTabMessage(tid, { action: "SCRAPE_METRICS" }).catch(() => ({}));
+    return { tab_id: tid, page, metrics };
+  }
+
+  if (action === "scrape_comments") {
+    let tid = targetTabId;
+    if (payload.url) {
+      const sw = await switchOrOpenUrl(payload.url);
+      tid = sw.tab_id;
+      await waitForTabComplete(tid, 12000);
+      await waitMs(2500);
+    }
+    return await sendTabMessage(tid, { action: "SCRAPE_COMMENTS", payload });
+  }
+
+  if (action === "reply_comment") {
+    let tid = targetTabId;
+    if (payload.url) {
+      const sw = await switchOrOpenUrl(payload.url);
+      tid = sw.tab_id;
+      await waitForTabComplete(tid, 12000);
+      await waitMs(2500);
+    }
+    return await sendTabMessage(tid, { action: "REPLY_COMMENT", payload });
+  }
+
+  if (action === "check_scheduled_posts") {
+    const mode = payload.mode === "drafts" ? "draft_posts" : "scheduled_posts";
+    const assetQs = payload.asset_id ? `?asset_id=${encodeURIComponent(payload.asset_id)}` : "";
+    const url = payload.url || `https://business.facebook.com/latest/posts/${mode}${assetQs}`;
+    const sw = await switchOrOpenUrl(url);
+    await waitForTabComplete(sw.tab_id, 14000);
+    await waitMs(3000);
+    return await sendTabMessage(sw.tab_id, { action: "CHECK_SCHEDULED_POSTS", payload });
+  }
+
+  if (action === "schedule_post") {
+    let tid = targetTabId;
+    if (payload.asset_id || payload.url) {
+      const url = payload.url || `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(payload.asset_id)}`;
+      const sw = await switchOrOpenUrl(url);
+      tid = sw.tab_id;
+      await waitForTabComplete(tid, 14000);
+      await waitMs(3000);
+    }
+    return await sendTabMessage(tid, {
+      action: "SCHEDULE_POST",
+      payload: { ...payload, auth_token: cfg.auth_token },
+    });
   }
 
   throw new Error(`Lệnh không hỗ trợ: ${action}`);
@@ -419,31 +600,41 @@ async function pollRemoteCommands() {
       body: JSON.stringify({ status, result, error }),
     });
   } catch (_) {
-    // Silent retry on next tick
   } finally {
     _pollBusy = false;
   }
 }
 
-// Fast polling loop (every 3s while SW is active) + Chrome Alarm keepalive
 setInterval(pollRemoteCommands, 3000);
 
-chrome.runtime.onInstalled.addListener(() => {
+function ensureAlarms() {
   chrome.alarms.create("ch_heartbeat", { periodInMinutes: 1 });
+  chrome.alarms.create("ch_auto_scrape", { periodInMinutes: 15 });
+}
+
+chrome.runtime.onInstalled.addListener(() => {
+  ensureAlarms();
   scheduleSync(2000);
   pollRemoteCommands();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  chrome.alarms.create("ch_heartbeat", { periodInMinutes: 1 });
+  ensureAlarms();
   scheduleSync(2000);
   pollRemoteCommands();
 });
 
-chrome.alarms.onAlarm.addListener(alarm => {
+chrome.alarms.onAlarm.addListener(async alarm => {
   if (alarm.name === "ch_heartbeat") {
     scanAllTabsAndSync("");
     pollRemoteCommands();
+  }
+  if (alarm.name === "ch_auto_scrape") {
+    const cfg = await getCfg();
+    if (cfg?.auto_scrape) {
+      // Lightweight scrape on open tabs only (never opens popup tabs automatically)
+      scrapeNotificationsAndData(cfg, { open_background: false });
+    }
   }
 });
 
@@ -458,6 +649,26 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.action === "SYNC_ALL_TABS_NOW") {
     scanAllTabsAndSync(msg.lastAction || "").then(res => sendResponse(res));
+    return true;
+  }
+  if (msg?.action === "DEEP_SCAN_CHANNELS") {
+    getCfg()
+      .then(cfg => deepScanAllChannels(cfg, msg.syncToProfile !== false))
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg?.action === "SCRAPE_NOW") {
+    getCfg()
+      .then(cfg => scrapeNotificationsAndData(cfg, { open_background: msg.openBackground !== false }))
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg?.action === "SWITCH_CHANNEL") {
+    switchOrOpenUrl(msg.url, msg.matchPrefix)
+      .then(res => sendResponse({ ok: true, ...res }))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
 });
