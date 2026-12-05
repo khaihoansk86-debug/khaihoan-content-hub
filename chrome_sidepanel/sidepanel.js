@@ -405,32 +405,17 @@ $("btnDeepScan").onclick = async () => {
         }),
       });
       const res = await r.json();
-      if (!res.ok) throw new Error(res.error || "Không mở được Profile");
+      if (!res.ok) throw new Error(res.error || "Không quét được Profile");
 
-      const prevCount = (LOCAL_PROFILES.find(p => p.chrome_profile_dir === targetDir)?.channels || []).length;
-      if (!res.has_extension) {
-        toast(`Đã mở "${targetDir}" — nạp Extension 1 lần trong chrome://extensions/, nó sẽ tự đăng nhập & tự quét ngay!`);
+      await refreshLocalProfiles();
+      btn.disabled = false;
+      renderProfileDropdown();
+      if (res.count > 0) {
+        toast(`✓ Quét tức thì ra ${res.count} kênh của "${targetDir}" (không cần cài Extension vào Profile đó)!`);
+        sendHeartbeat(`Quét OS-level ${res.count} kênh cho ${targetDir}`);
       } else {
-        toast(`Đã mở "${targetDir}" — đang tự quét kênh ngầm...`);
+        toast(`Profile "${targetDir}" chưa có kênh MXH nào trong lịch sử Chrome.`);
       }
-
-      // Poll local cache up to 30s until the other profile finishes scanning and updates channels
-      let ticks = 0;
-      const timer = setInterval(async () => {
-        ticks++;
-        await refreshLocalProfiles();
-        const nowCount = (LOCAL_PROFILES.find(p => p.chrome_profile_dir === targetDir)?.channels || []).length;
-        if (nowCount > 0 && (nowCount !== prevCount || ticks >= 5)) {
-          clearInterval(timer);
-          btn.disabled = false;
-          renderProfileDropdown();
-          toast(`✓ Đã nhận ${nowCount} kênh từ "${targetDir}"!`);
-        } else if (ticks >= 15) {
-          clearInterval(timer);
-          btn.disabled = false;
-          renderProfileDropdown();
-        }
-      }, 2000);
     } catch (e) {
       btn.disabled = false;
       renderProfileDropdown();

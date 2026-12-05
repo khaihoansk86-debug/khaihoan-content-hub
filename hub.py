@@ -1999,6 +1999,8 @@ def sync_device_binding(
                 mp_cdir = str(mp.get("chrome_profile_dir") or "").strip()
                 mp_cname = str(mp.get("chrome_profile_name") or mp_cdir).strip()
                 mp_label = str(mp.get("machine_label") or f"{mp_machine} · {mp_cname}").strip()
+                mp_channels = mp.get("channels") if isinstance(mp.get("channels"), list) else []
+                mp_ch_json = json.dumps(mp_channels, ensure_ascii=False)
                 exists = db.execute("SELECT device_id FROM profile_bindings WHERE device_id=?", (mp_did,)).fetchone()
                 if not exists:
                     db.execute(
@@ -2016,12 +2018,12 @@ def sync_device_binding(
                             json.dumps(final_minfo, ensure_ascii=False),
                             mp_cdir,
                             mp_cname,
-                            "[]",
+                            mp_ch_json,
                             "{}",
                             "",
                             "",
                             "ok",
-                            "Phát hiện từ máy (chưa mở Extension)",
+                            f"Quét tự động từ máy ({len(mp_channels)} kênh)",
                             "{}",
                             "{}",
                             "",
@@ -2030,10 +2032,16 @@ def sync_device_binding(
                         ),
                     )
                 else:
-                    db.execute(
-                        "UPDATE profile_bindings SET machine_name=?, machine_info_json=?, chrome_profile_dir=?, chrome_profile_name=?, machine_label=? WHERE device_id=?",
-                        (mp_machine, json.dumps(final_minfo, ensure_ascii=False), mp_cdir, mp_cname, mp_label, mp_did),
-                    )
+                    if mp_channels:
+                        db.execute(
+                            "UPDATE profile_bindings SET machine_name=?, machine_info_json=?, chrome_profile_dir=?, chrome_profile_name=?, machine_label=?, channels_json=?, updated_at=? WHERE device_id=?",
+                            (mp_machine, json.dumps(final_minfo, ensure_ascii=False), mp_cdir, mp_cname, mp_label, mp_ch_json, now, mp_did),
+                        )
+                    else:
+                        db.execute(
+                            "UPDATE profile_bindings SET machine_name=?, machine_info_json=?, chrome_profile_dir=?, chrome_profile_name=?, machine_label=? WHERE device_id=?",
+                            (mp_machine, json.dumps(final_minfo, ensure_ascii=False), mp_cdir, mp_cname, mp_label, mp_did),
+                        )
 
         # Do NOT auto-append device heartbeat accounts into profiles.channels_json
         # (prevents third-party TikTok/Threads accounts viewed while browsing from polluting shop channels).
