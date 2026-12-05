@@ -1482,8 +1482,14 @@ def enqueue_ext_command(
 
 def claim_next_ext_command(device_id: str = "", profile_id: str = "", max_age_seconds: int = 180, db_path: Path = DB_PATH) -> dict[str, Any] | None:
     now = _now()
+    did = device_id.strip()
+    pid = profile_id.strip()
     cutoff = (dt.datetime.now() - dt.timedelta(seconds=max(30, max_age_seconds))).isoformat(timespec="seconds")
     with get_db(db_path) as db:
+        if did and (not pid or pid == did):
+            b_row = db.execute("SELECT profile_id FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
+            if b_row and b_row["profile_id"]:
+                pid = b_row["profile_id"]
         db.execute(
             "UPDATE ext_commands SET status='timeout', error='Command expired before extension polled', updated_at=? WHERE status='pending' AND created_at < ?",
             (now, cutoff),
@@ -1499,7 +1505,7 @@ def claim_next_ext_command(device_id: str = "", profile_id: str = "", max_age_se
               )
             ORDER BY created_at ASC LIMIT 1
             """,
-            (device_id.strip(), profile_id.strip()),
+            (did, pid),
         ).fetchone()
         if not row:
             return None
@@ -1877,10 +1883,13 @@ def sync_device_binding(
     channels_changed = False
     with get_db(db_path) as db:
         existing = db.execute("SELECT * FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
+        known_shops = {r["id"] for r in db.execute("SELECT id FROM profiles").fetchall()}
         prev_accs = json.loads(existing["accounts_json"]) if existing and existing["accounts_json"] else {}
         merged_accs = {**prev_accs, **{k: v for k, v in (accounts or {}).items() if v}}
         final_action = last_action.strip() or (existing["last_action"] if existing else "")
-        final_profile = profile_id if profile_id else (existing["profile_id"] if existing else "")
+        clean_incoming_pid = profile_id if profile_id in known_shops else ""
+        prev_pid = existing["profile_id"] if (existing and existing["profile_id"] in known_shops) else ""
+        final_profile = clean_incoming_pid or prev_pid
         final_label = machine_label.strip() or (existing["machine_label"] if existing else did)
 
         prev_notifs = {}
@@ -1994,16 +2003,17 @@ def sync_device_binding(
                 if not exists:
                     db.execute(
                         """
-                        INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, machine_name, chrome_profile_dir, chrome_profile_name, channels_json, accounts_json, active_platform, active_url, auth_state, last_action, notifications_json, metrics_json, telemetry_updated_at, last_seen_at, updated_at)
-                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                        INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, machine_name, machine_info_json, chrome_profile_dir, chrome_profile_name, channels_json, accounts_json, active_platform, active_url, auth_state, last_action, notifications_json, metrics_json, telemetry_updated_at, last_seen_at, updated_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                         """,
                         (
                             mp_did,
-                            mp_did,
+                            "",
                             user_id,
                             staff_name,
                             mp_label,
                             mp_machine,
+                            json.dumps(final_minfo, ensure_ascii=False),
                             mp_cdir,
                             mp_cname,
                             "[]",
@@ -2021,8 +2031,8 @@ def sync_device_binding(
                     )
                 else:
                     db.execute(
-                        "UPDATE profile_bindings SET machine_name=?, chrome_profile_dir=?, chrome_profile_name=?, machine_label=? WHERE device_id=? AND (machine_name='' OR chrome_profile_dir='')",
-                        (mp_machine, mp_cdir, mp_cname, mp_label, mp_did),
+                        "UPDATE profile_bindings SET machine_name=?, machine_info_json=?, chrome_profile_dir=?, chrome_profile_name=?, machine_label=? WHERE device_id=?",
+                        (mp_machine, json.dumps(final_minfo, ensure_ascii=False), mp_cdir, mp_cname, mp_label, mp_did),
                     )
 
         # Do NOT auto-append device heartbeat accounts into profiles.channels_json

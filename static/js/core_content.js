@@ -272,6 +272,17 @@ const $ = id => document.getElementById(id);
         .map(([k, v]) => ({ platform: k, name: v, url: '' }));
     }
 
+    function formatMachineHwText(list) {
+      const mInfo = (list.find(x => x.machine_info && Object.keys(x.machine_info).length) || {}).machine_info || {};
+      const parts = [];
+      if (mInfo.chip) parts.push(mInfo.chip);
+      if (mInfo.ram_gb) parts.push(`${mInfo.ram_gb}GB RAM`);
+      if (mInfo.os_version) parts.push(mInfo.os_version);
+      if (mInfo.lan_ip) parts.push(`IP ${mInfo.lan_ip}`);
+      if (mInfo.os_user) parts.push(`@${mInfo.os_user}`);
+      return parts.join(' · ');
+    }
+
     window.selectFleetDeviceFromSidebar = (machineName = '', deviceId = '') => {
       FLEET_SELECTED_MACHINE = machineName || '';
       FLEET_SELECTED_DEVICE_ID = deviceId || '';
@@ -1280,14 +1291,16 @@ const $ = id => document.getElementById(id);
       `;
 
       const machinesHtml = filteredMachines.length
-        ? filteredMachines.map(([mName, list]) => `
+        ? filteredMachines.map(([mName, list]) => {
+          const hwTxt = formatMachineHwText(list);
+          return `
           <div class="brand-voice-card" style="gap:12px;">
             <div style="display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:10px;gap:10px;flex-wrap:wrap;">
               <div style="display:flex;align-items:center;gap:8px;">
                 <span style="font-size:18px;">💻</span>
                 <div>
                   <strong style="font-size:15px;">${esc(mName)}</strong>
-                  <div style="font-size:11.5px;color:var(--text-muted);">${list.filter(x => x.is_online).length}/${list.length} Chrome Profile đang Online</div>
+                  <div style="font-size:11.5px;color:var(--text-muted);">${list.filter(x => x.is_online).length}/${list.length} Chrome Profile đang Online${hwTxt ? ` · <span style="color:var(--text-dim);">${esc(hwTxt)}</span>` : ''}</div>
                 </div>
               </div>
               <span class="pill" style="background:rgba(59,130,246,0.14);color:#93c5fd;">${list.reduce((s, d) => s + getDeviceChannels(d).length, 0)} Page / Kênh đã quét</span>
@@ -1372,7 +1385,8 @@ const $ = id => document.getElementById(id);
               }).join('')}
             </div>
           </div>
-        `).join('')
+        `;
+        }).join('')
         : '<div class="brand-voice-card" style="text-align:center;color:var(--text-dim);padding:32px;">Chưa có Máy / Chrome Profile nào khớp bộ lọc. Hãy mở Chrome Extension SidePanel trên máy nhân viên và đăng nhập để tự đồng bộ về đây.</div>';
 
       mount.innerHTML = `
@@ -3214,15 +3228,9 @@ const $ = id => document.getElementById(id);
           }
           $('liveDevicesContainer').innerHTML = Array.from(byMachine.entries()).map(([mName, list]) => {
             const onlineCount = list.filter(x => x.is_online).length;
-            const mInfo = (list.find(x => x.machine_info && Object.keys(x.machine_info).length) || {}).machine_info || {};
-            const hwParts = [];
-            if (mInfo.chip) hwParts.push(mInfo.chip);
-            if (mInfo.ram_gb) hwParts.push(`${mInfo.ram_gb}GB RAM`);
-            if (mInfo.os_version) hwParts.push(mInfo.os_version);
-            if (mInfo.lan_ip) hwParts.push(`IP ${mInfo.lan_ip}`);
-            if (mInfo.os_user) hwParts.push(`@${mInfo.os_user}`);
-            const hwLine = hwParts.length
-              ? `<div style="font-size:10.5px;color:var(--text-dim);margin-top:3px;">${esc(hwParts.join(' · '))}</div>`
+            const hwTxt = formatMachineHwText(list);
+            const hwLine = hwTxt
+              ? `<div style="font-size:10.5px;color:var(--text-dim);margin-top:3px;">${esc(hwTxt)}</div>`
               : '';
             const profilesHtml = list.map(d => {
               const isWarn = d.auth_state === 'login_required' || d.auth_state === 'checkpoint';

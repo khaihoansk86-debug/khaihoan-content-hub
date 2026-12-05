@@ -1976,7 +1976,9 @@ async def api_devices_sync(request):
         return err
     try:
         body = await request.json()
-        profile_id = str(body.get("profile_id", "")).strip()
+        raw_pid = str(body.get("profile_id", "")).strip()
+        known_pids = {p["id"] for p in hub.list_profiles()}
+        profile_id = raw_pid if raw_pid in known_pids else ""
         if profile_id and not auth.can_access_profile(user, profile_id):
             return JSONResponse({"error": "Bạn không có quyền gắn thiết bị vào Tiệm này."}, status_code=403)
         res = hub.sync_device_binding(
@@ -2352,7 +2354,11 @@ async def api_ext_commands_poll(request):
     if err:
         return err
     device_id = request.query_params.get("device_id", "")
-    profile_id = request.query_params.get("profile_id", "").strip()
+    raw_pid = request.query_params.get("profile_id", "").strip()
+    known_pids = {p["id"] for p in hub.list_profiles()}
+    profile_id = raw_pid if raw_pid in known_pids else ""
+    if raw_pid and raw_pid != device_id and not profile_id:
+        return JSONResponse({"error": "Không có quyền poll lệnh của Tiệm này."}, status_code=403)
     if profile_id and not auth.can_access_profile(user, profile_id):
         return JSONResponse({"error": "Không có quyền poll lệnh của Tiệm này."}, status_code=403)
     cmd = hub.claim_next_ext_command(device_id=device_id, profile_id=profile_id)
