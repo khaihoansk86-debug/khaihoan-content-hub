@@ -178,8 +178,8 @@ function renderProfileDropdown() {
     scanBtn.textContent = "🔍 Quét kênh";
     scanBtn.title = "Quét Fanpage FB, Threads, TikTok, IG của Profile đang mở";
   } else {
-    scanBtn.textContent = "↗ Mở Profile";
-    scanBtn.title = `Mở cửa sổ Chrome của ${activeObj?.chrome_profile_name || SELECTED_PROFILE_DIR}`;
+    scanBtn.textContent = "🔍 Quét Profile này";
+    scanBtn.title = `Tự mở Profile "${activeObj?.chrome_profile_name || SELECTED_PROFILE_DIR}", tự quét toàn bộ kênh và đồng bộ về đây`;
   }
 }
 
@@ -389,17 +389,56 @@ $("autoScrapeChk").onchange = async () => {
 $("btnDeepScan").onclick = async () => {
   const targetDir = SELECTED_PROFILE_DIR || CONFIG.chrome_profile_dir;
   const isCurrent = !targetDir || targetDir === CONFIG.chrome_profile_dir;
+  const btn = $("btnDeepScan");
+
   if (!isCurrent) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Đang mở & quét...";
     try {
-      await fetch(`${LOCAL_API_BASE}/_local/open-profile?dir=${encodeURIComponent(targetDir)}`, { cache: "no-store" });
-      toast(`Đang mở Profile "${targetDir}"...`);
+      const r = await fetch(`${LOCAL_API_BASE}/_local/auto-scan`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dir: targetDir,
+          hub_url: CONFIG.hub_url || "http://127.0.0.1:8896",
+          auth_token: CONFIG.auth_token || "",
+        }),
+      });
+      const res = await r.json();
+      if (!res.ok) throw new Error(res.error || "Không mở được Profile");
+
+      const prevCount = (LOCAL_PROFILES.find(p => p.chrome_profile_dir === targetDir)?.channels || []).length;
+      if (!res.has_extension) {
+        toast(`Đã mở "${targetDir}" — nạp Extension 1 lần trong chrome://extensions/, nó sẽ tự đăng nhập & tự quét ngay!`);
+      } else {
+        toast(`Đã mở "${targetDir}" — đang tự quét kênh ngầm...`);
+      }
+
+      // Poll local cache up to 30s until the other profile finishes scanning and updates channels
+      let ticks = 0;
+      const timer = setInterval(async () => {
+        ticks++;
+        await refreshLocalProfiles();
+        const nowCount = (LOCAL_PROFILES.find(p => p.chrome_profile_dir === targetDir)?.channels || []).length;
+        if (nowCount > 0 && (nowCount !== prevCount || ticks >= 5)) {
+          clearInterval(timer);
+          btn.disabled = false;
+          renderProfileDropdown();
+          toast(`✓ Đã nhận ${nowCount} kênh từ "${targetDir}"!`);
+        } else if (ticks >= 15) {
+          clearInterval(timer);
+          btn.disabled = false;
+          renderProfileDropdown();
+        }
+      }, 2000);
     } catch (e) {
-      toast("Lỗi mở Profile: " + e.message, true);
+      btn.disabled = false;
+      renderProfileDropdown();
+      toast("Lỗi tự quét Profile: " + e.message, true);
     }
     return;
   }
 
-  const btn = $("btnDeepScan");
   btn.disabled = true;
   btn.textContent = "⏳ Quét...";
   chrome.runtime.sendMessage({ action: "DEEP_SCAN_CHANNELS", syncToProfile: false }, async resp => {

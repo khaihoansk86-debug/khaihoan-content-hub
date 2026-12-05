@@ -22,6 +22,7 @@ const COMPOSER_URLS = {
 
 let _syncDebounce = null;
 let _pollBusy = false;
+let _autoScanBusy = false;
 
 function waitMs(ms) {
   return new Promise(r => setTimeout(r, ms));
@@ -643,7 +644,49 @@ async function pollRemoteCommands() {
   }
 }
 
-setInterval(pollRemoteCommands, 3000);
+async function checkPendingAutoScan() {
+  if (_autoScanBusy) return;
+  _autoScanBusy = true;
+  try {
+    let cfg = await getCfg();
+    if (!cfg) {
+      cfg = {
+        hub_url: "http://127.0.0.1:8896",
+        auth_token: "",
+        device_id: "dev_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36),
+      };
+      await chrome.storage.local.set({ ch_v2_config: cfg });
+      await waitMs(800);
+    }
+    if (!cfg.chrome_profile_dir) {
+      cfg = await resolveLocalChromeProfile(cfg);
+    }
+    if (!cfg?.chrome_profile_dir) return;
+
+    const r = await fetch(
+      `http://127.0.0.1:8897/_local/pending-scan?dir=${encodeURIComponent(cfg.chrome_profile_dir)}`,
+      { cache: "no-store" }
+    );
+    if (!r.ok) return;
+    const data = await r.json();
+    if (!data?.pending || !data.job) return;
+
+    // Auto-inherit auth_token & hub_url from the triggering profile so user never has to re-login!
+    if (data.job.hub_url && !cfg.hub_url) cfg.hub_url = data.job.hub_url;
+    if (data.job.auth_token && !cfg.auth_token) cfg.auth_token = data.job.auth_token;
+    await chrome.storage.local.set({ ch_v2_config: cfg });
+
+    await deepScanAllChannels(cfg, false);
+  } catch (_) {
+  } finally {
+    _autoScanBusy = false;
+  }
+}
+
+setInterval(() => {
+  pollRemoteCommands();
+  checkPendingAutoScan();
+}, 3000);
 
 function ensureAlarms() {
   chrome.alarms.create("ch_heartbeat", { periodInMinutes: 1 });
@@ -654,12 +697,14 @@ chrome.runtime.onInstalled.addListener(() => {
   ensureAlarms();
   scheduleSync(2000);
   pollRemoteCommands();
+  setTimeout(checkPendingAutoScan, 1500);
 });
 
 chrome.runtime.onStartup.addListener(() => {
   ensureAlarms();
   scheduleSync(2000);
   pollRemoteCommands();
+  setTimeout(checkPendingAutoScan, 1500);
 });
 
 chrome.alarms.onAlarm.addListener(async alarm => {
