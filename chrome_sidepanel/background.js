@@ -38,28 +38,29 @@ async function getCfg() {
 }
 
 async function resolveLocalChromeProfile(cfg) {
-  if (!cfg?.device_id || !cfg?.hub_url) return cfg;
-  try {
-    const base = cfg.hub_url.replace(/\/+$/, "");
-    const r = await fetch(`${base}/_local/chrome-profile?device_id=${encodeURIComponent(cfg.device_id)}`);
-    if (!r.ok) return cfg;
-    const data = await r.json();
-    if (data?.found && data.chrome_profile_name) {
-      const updated = {
-        ...cfg,
-        device_id: data.stable_device_id || cfg.device_id,
-        bound_profile_id: data.stable_device_id || cfg.device_id,
-        machine_name: data.machine_name || cfg.machine_name || "Mac",
-        machine_info: data.machine_info || cfg.machine_info || {},
-        chrome_profile_dir: data.chrome_profile_dir,
-        chrome_profile_name: data.chrome_profile_name,
-        chrome_profile_email: data.email || "",
-        machine_label: data.machine_label,
-      };
-      await chrome.storage.local.set({ ch_v2_config: updated });
-      return updated;
-    }
-  } catch (_) {}
+  if (!cfg?.device_id) return cfg;
+  for (const base of ["http://127.0.0.1:8897", (cfg.hub_url || "").replace(/\/+$/, "")].filter(Boolean)) {
+    try {
+      const r = await fetch(`${base}/_local/chrome-profile?device_id=${encodeURIComponent(cfg.device_id)}`, { cache: "no-store" });
+      if (!r.ok) continue;
+      const data = await r.json();
+      if (data?.found && data.chrome_profile_name) {
+        const updated = {
+          ...cfg,
+          device_id: data.stable_device_id || cfg.device_id,
+          bound_profile_id: data.stable_device_id || cfg.device_id,
+          machine_name: data.machine_name || cfg.machine_name || "Mac",
+          machine_info: data.machine_info || cfg.machine_info || {},
+          chrome_profile_dir: data.chrome_profile_dir,
+          chrome_profile_name: data.chrome_profile_name,
+          chrome_profile_email: data.email || "",
+          machine_label: data.machine_label,
+        };
+        await chrome.storage.local.set({ ch_v2_config: updated });
+        return updated;
+      }
+    } catch (_) {}
+  }
   return cfg;
 }
 
@@ -165,13 +166,18 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
       : [];
 
     let machineProfiles = [];
-    try {
-      const mpRes = await fetch(`${cfg.hub_url.replace(/\/+$/, "")}/_local/chrome-profiles`);
-      if (mpRes.ok) {
-        const mpData = await mpRes.json();
-        machineProfiles = Array.isArray(mpData.profiles) ? mpData.profiles : [];
-      }
-    } catch (_) {}
+    for (const base of ["http://127.0.0.1:8897", cfg.hub_url.replace(/\/+$/, "")]) {
+      try {
+        const mpRes = await fetch(`${base}/_local/chrome-profiles`, { cache: "no-store" });
+        if (mpRes.ok) {
+          const mpData = await mpRes.json();
+          if (Array.isArray(mpData.profiles) && mpData.profiles.length) {
+            machineProfiles = mpData.profiles;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
 
     const liveMinfo = machineProfiles[0]?.machine_info || cfg.machine_info || {};
     const liveMname = liveMinfo.computer_name || machineProfiles[0]?.machine_name || cfg.machine_name || "Mac";

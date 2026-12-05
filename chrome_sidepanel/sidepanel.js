@@ -49,14 +49,12 @@ async function loadLocalChannels() {
   renderLocalChannels();
 }
 
+const LOCAL_API_BASE = "http://127.0.0.1:8897";
+
 async function refreshLocalProfiles() {
-  const candidates = Array.from(new Set([
-    "http://127.0.0.1:8896",
-    (CONFIG.hub_url || "").replace(/\/+$/, ""),
-  ].filter(Boolean)));
-  for (const base of candidates) {
+  for (const base of [LOCAL_API_BASE, "http://127.0.0.1:8896"]) {
     try {
-      const allRes = await fetch(`${base}/_local/chrome-profiles`);
+      const allRes = await fetch(`${base}/_local/chrome-profiles`, { cache: "no-store" });
       if (allRes.ok) {
         const all = await allRes.json();
         if (Array.isArray(all.profiles) && all.profiles.length) {
@@ -85,29 +83,30 @@ async function loadConfig() {
     ? res.ch_v3_local_channels.channels
     : [];
 
-  // Auto-resolve exact LOCAL Chrome Profile on THIS machine (never pulls server profiles)
-  const base = "http://127.0.0.1:8896";
+  // Auto-resolve exact LOCAL Chrome Profile on THIS machine (dedicated port 8897 avoids HTTP keep-alive collision)
   const tryResolveProfile = async () => {
-    try {
-      const pRes = await fetch(`${base}/_local/chrome-profile?device_id=${encodeURIComponent(CONFIG.device_id)}`);
-      if (pRes.ok) {
-        const p = await pRes.json();
-        if (p?.found && p.chrome_profile_name) {
-          CONFIG.device_id = p.stable_device_id || CONFIG.device_id;
-          CONFIG.bound_profile_id = p.stable_device_id || CONFIG.device_id;
-          CONFIG.machine_name = p.machine_name || CONFIG.machine_name;
-          CONFIG.machine_info = p.machine_info || CONFIG.machine_info;
-          CONFIG.chrome_profile_dir = p.chrome_profile_dir;
-          CONFIG.chrome_profile_name = p.chrome_profile_name;
-          CONFIG.chrome_profile_email = p.email || "";
-          CONFIG.machine_label = p.machine_label;
-          await saveConfig();
-          renderProfileHeader();
-          renderOtherProfiles();
-          return true;
+    for (const base of [LOCAL_API_BASE, "http://127.0.0.1:8896"]) {
+      try {
+        const pRes = await fetch(`${base}/_local/chrome-profile?device_id=${encodeURIComponent(CONFIG.device_id)}`, { cache: "no-store" });
+        if (pRes.ok) {
+          const p = await pRes.json();
+          if (p?.found && p.chrome_profile_name) {
+            CONFIG.device_id = p.stable_device_id || CONFIG.device_id;
+            CONFIG.bound_profile_id = p.stable_device_id || CONFIG.device_id;
+            CONFIG.machine_name = p.machine_name || CONFIG.machine_name;
+            CONFIG.machine_info = p.machine_info || CONFIG.machine_info;
+            CONFIG.chrome_profile_dir = p.chrome_profile_dir;
+            CONFIG.chrome_profile_name = p.chrome_profile_name;
+            CONFIG.chrome_profile_email = p.email || "";
+            CONFIG.machine_label = p.machine_label;
+            await saveConfig();
+            renderProfileHeader();
+            renderOtherProfiles();
+            return true;
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
     return false;
   };
 
@@ -137,11 +136,11 @@ function renderProfileHeader() {
 
 function renderOtherProfiles() {
   const sec = $("otherProfilesSec");
+  sec.style.display = "flex";
   if (!LOCAL_PROFILES.length) {
-    sec.style.display = "none";
+    $("otherProfilesList").innerHTML = '<span style="font-size:10.5px;color:var(--muted);">Chưa đọc được Profile máy — bấm 🔄 Sync để thử lại.</span>';
     return;
   }
-  sec.style.display = "flex";
   $("otherProfilesList").innerHTML = LOCAL_PROFILES.map(p => {
     const isCurrent = p.chrome_profile_dir === CONFIG.chrome_profile_dir;
     const style = isCurrent
@@ -153,7 +152,7 @@ function renderOtherProfiles() {
   $("otherProfilesList").querySelectorAll("button[data-dir]").forEach(btn => {
     btn.onclick = async () => {
       try {
-        await fetch(`http://127.0.0.1:8896/_local/open-profile?dir=${encodeURIComponent(btn.dataset.dir)}`);
+        await fetch(`${LOCAL_API_BASE}/_local/open-profile?dir=${encodeURIComponent(btn.dataset.dir)}`, { cache: "no-store" });
         toast(`Đang mở Profile "${btn.textContent.replace(/^●\s*/, "")}"...`);
       } catch (e) {
         toast("Không mở được Profile: " + e.message, true);
