@@ -297,7 +297,7 @@ async function deepScanAllChannels(cfg, syncToProfile = true) {
     }
   }
 
-  // Save discovered channels locally to THIS Chrome Profile only (never pull other machines' profiles from server)
+  // Save discovered channels locally to THIS Chrome Profile + shared machine cache (port 8897)
   await chrome.storage.local.set({
     ch_v3_local_channels: {
       scanned_at: new Date().toISOString(),
@@ -307,6 +307,16 @@ async function deepScanAllChannels(cfg, syncToProfile = true) {
       summary,
     },
   });
+  if (cfg?.chrome_profile_dir) {
+    fetch("http://127.0.0.1:8897/_local/profile-channels", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chrome_profile_dir: cfg.chrome_profile_dir,
+        channels: discovered,
+      }),
+    }).catch(() => {});
+  }
 
   // Push ONLY this machine/profile's telemetry & channels upward to Backend (1-way report)
   const accounts = {};

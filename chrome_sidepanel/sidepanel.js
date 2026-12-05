@@ -1,6 +1,7 @@
-// Content Hub v3.2 — Local-First Chrome Profile & Channel Switcher (Zero Server Profile Leakage)
+// Content Hub v3.2 — Local Machine Profile Dropdown + Preview Channels + Jump to Profile & Tab
 const $ = id => document.getElementById(id);
 
+const LOCAL_API_BASE = "http://127.0.0.1:8897";
 const COMPOSER_URLS = {
   fb: "https://business.facebook.com/latest/composer",
   threads: "https://www.threads.com/",
@@ -13,6 +14,8 @@ let CONFIG = {
   auth_token: "",
   device_id: "",
   bound_profile_id: "",
+  machine_name: "",
+  machine_info: {},
   machine_label: "",
   chrome_profile_dir: "",
   chrome_profile_name: "",
@@ -21,7 +24,8 @@ let CONFIG = {
 };
 
 let LOCAL_PROFILES = [];
-let LOCAL_CHANNELS = [];
+let CURRENT_LOCAL_CHANNELS = [];
+let SELECTED_PROFILE_DIR = ""; // Profile currently previewed in the dropdown
 
 function toast(msg, err = false) {
   const el = $("toast");
@@ -41,15 +45,23 @@ async function saveConfig() {
   await chrome.storage.local.set({ ch_v2_config: CONFIG });
 }
 
-async function loadLocalChannels() {
+async function loadCurrentProfileChannels() {
   const res = await chrome.storage.local.get("ch_v3_local_channels");
-  LOCAL_CHANNELS = Array.isArray(res.ch_v3_local_channels?.channels)
+  CURRENT_LOCAL_CHANNELS = Array.isArray(res.ch_v3_local_channels?.channels)
     ? res.ch_v3_local_channels.channels
     : [];
-  renderLocalChannels();
+  // Mirror current profile's channels into local machine cache so other profiles can preview them too
+  if (CONFIG.chrome_profile_dir && CURRENT_LOCAL_CHANNELS.length) {
+    fetch(`${LOCAL_API_BASE}/_local/profile-channels`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chrome_profile_dir: CONFIG.chrome_profile_dir,
+        channels: CURRENT_LOCAL_CHANNELS,
+      }),
+    }).catch(() => {});
+  }
 }
-
-const LOCAL_API_BASE = "http://127.0.0.1:8897";
 
 async function refreshLocalProfiles() {
   for (const base of [LOCAL_API_BASE, "http://127.0.0.1:8896"]) {
@@ -59,13 +71,15 @@ async function refreshLocalProfiles() {
         const all = await allRes.json();
         if (Array.isArray(all.profiles) && all.profiles.length) {
           LOCAL_PROFILES = all.profiles;
-          renderOtherProfiles();
+          renderProfileDropdown();
+          renderSelectedProfileChannels();
           return true;
         }
       }
     } catch (_) {}
   }
-  renderOtherProfiles();
+  renderProfileDropdown();
+  renderSelectedProfileChannels();
   return false;
 }
 
@@ -78,12 +92,10 @@ async function loadConfig() {
   }
   $("serverUrlInput").value = CONFIG.hub_url || "http://127.0.0.1:8896";
   $("autoScrapeChk").checked = !!CONFIG.auto_scrape;
-
-  LOCAL_CHANNELS = Array.isArray(res.ch_v3_local_channels?.channels)
+  CURRENT_LOCAL_CHANNELS = Array.isArray(res.ch_v3_local_channels?.channels)
     ? res.ch_v3_local_channels.channels
     : [];
 
-  // Auto-resolve exact LOCAL Chrome Profile on THIS machine (dedicated port 8897 avoids HTTP keep-alive collision)
   const tryResolveProfile = async () => {
     for (const base of [LOCAL_API_BASE, "http://127.0.0.1:8896"]) {
       try {
@@ -99,9 +111,9 @@ async function loadConfig() {
             CONFIG.chrome_profile_name = p.chrome_profile_name;
             CONFIG.chrome_profile_email = p.email || "";
             CONFIG.machine_label = p.machine_label;
+            if (!SELECTED_PROFILE_DIR) SELECTED_PROFILE_DIR = p.chrome_profile_dir;
             await saveConfig();
-            renderProfileHeader();
-            renderOtherProfiles();
+            await loadCurrentProfileChannels();
             return true;
           }
         }
@@ -110,52 +122,132 @@ async function loadConfig() {
     return false;
   };
 
-  await refreshLocalProfiles();
   const resolved = await tryResolveProfile();
+  if (!SELECTED_PROFILE_DIR && CONFIG.chrome_profile_dir) {
+    SELECTED_PROFILE_DIR = CONFIG.chrome_profile_dir;
+  }
+  await refreshLocalProfiles();
+
   if (!resolved || !LOCAL_PROFILES.length) {
     setTimeout(async () => {
+      await tryResolveProfile();
       await refreshLocalProfiles();
-      if (await tryResolveProfile()) sendHeartbeat("Tự nhận diện Profile máy");
+      sendHeartbeat("Tự nhận diện Profile máy");
     }, 1500);
   }
 
-  renderProfileHeader();
-  renderLocalChannels();
-  renderOtherProfiles();
   if (res.ch_v3_telemetry) renderTelemetry(res.ch_v3_telemetry);
 }
 
-function renderProfileHeader() {
-  const name = CONFIG.chrome_profile_name || CONFIG.machine_label || "Chrome Profile";
-  const dir = CONFIG.chrome_profile_dir ? ` · ${CONFIG.chrome_profile_dir}` : "";
-  $("profileTitle").textContent = `${name}${dir}`;
-  $("profileTitle").title = `${name}${dir} (${CONFIG.device_id})`;
-  $("profileMeta").textContent = CONFIG.chrome_profile_email || `ID: ${CONFIG.device_id}`;
-  $("profileMeta").title = CONFIG.chrome_profile_email || CONFIG.device_id;
+function renderProfileDropdown() {
+  const sel = $("localProfileSelect");
+  const list = LOCAL_PROFILES.length
+    ? LOCAL_PROFILES
+    : (CONFIG.chrome_profile_dir
+        ? [{
+            chrome_profile_dir: CONFIG.chrome_profile_dir,
+            chrome_profile_name: CONFIG.chrome_profile_name || CONFIG.chrome_profile_dir,
+            email: CONFIG.chrome_profile_email || "",
+            channels: CURRENT_LOCAL_CHANNELS,
+          }]
+        : []);
+
+  if (!SELECTED_PROFILE_DIR && list.length) {
+    SELECTED_PROFILE_DIR = CONFIG.chrome_profile_dir || list[0].chrome_profile_dir;
+  }
+
+  sel.innerHTML = list.map(p => {
+    const isCur = p.chrome_profile_dir === CONFIG.chrome_profile_dir;
+    const prefix = isCur ? "● " : "";
+    const suffix = isCur ? " (Đang mở)" : "";
+    return `<option value="${esc(p.chrome_profile_dir)}">${prefix}${esc(p.chrome_profile_name)} · ${esc(p.chrome_profile_dir)}${suffix}</option>`;
+  }).join("");
+
+  if (SELECTED_PROFILE_DIR && list.some(p => p.chrome_profile_dir === SELECTED_PROFILE_DIR)) {
+    sel.value = SELECTED_PROFILE_DIR;
+  }
+
+  const activeObj = list.find(p => p.chrome_profile_dir === sel.value);
+  const isViewingCurrent = !activeObj || activeObj.chrome_profile_dir === CONFIG.chrome_profile_dir;
+  $("profileMeta").textContent = activeObj
+    ? (activeObj.email || `${activeObj.chrome_profile_dir} · ${isViewingCurrent ? "Profile hiện tại" : "Chọn trang bên dưới để nhảy sang"}`)
+    : `ID: ${CONFIG.device_id}`;
+
+  const scanBtn = $("btnDeepScan");
+  if (isViewingCurrent) {
+    scanBtn.textContent = "🔍 Quét kênh";
+    scanBtn.title = "Quét Fanpage FB, Threads, TikTok, IG của Profile đang mở";
+  } else {
+    scanBtn.textContent = "↗ Mở Profile";
+    scanBtn.title = `Mở cửa sổ Chrome của ${activeObj?.chrome_profile_name || SELECTED_PROFILE_DIR}`;
+  }
 }
 
-function renderOtherProfiles() {
-  const sec = $("otherProfilesSec");
-  sec.style.display = "flex";
-  if (!LOCAL_PROFILES.length) {
-    $("otherProfilesList").innerHTML = '<span style="font-size:10.5px;color:var(--muted);">Chưa đọc được Profile máy — bấm 🔄 Sync để thử lại.</span>';
-    return;
+function renderSelectedProfileChannels() {
+  const targetDir = SELECTED_PROFILE_DIR || CONFIG.chrome_profile_dir;
+  const isCurrent = !targetDir || targetDir === CONFIG.chrome_profile_dir;
+  const profObj = LOCAL_PROFILES.find(p => p.chrome_profile_dir === targetDir);
+
+  const channels = isCurrent
+    ? (CURRENT_LOCAL_CHANNELS.length ? CURRENT_LOCAL_CHANNELS : (profObj?.channels || []))
+    : (profObj?.channels || []);
+
+  $("channelsTitle").textContent = isCurrent
+    ? "📌 Kênh Trong Profile Này"
+    : `📌 Kênh Của: ${profObj?.chrome_profile_name || targetDir}`;
+
+  const byPlat = { fb: [], threads: [], tiktok: [], ig: [] };
+  for (const ch of channels) {
+    if (byPlat[ch.platform]) byPlat[ch.platform].push(ch);
   }
-  $("otherProfilesList").innerHTML = LOCAL_PROFILES.map(p => {
-    const isCurrent = p.chrome_profile_dir === CONFIG.chrome_profile_dir;
-    const style = isCurrent
-      ? 'border-color:rgba(16,185,129,0.55);color:#34d399;background:rgba(16,185,129,0.12);'
-      : '';
-    const dot = isCurrent ? '● ' : '';
-    return `<button class="prof-chip" style="${style}" data-dir="${esc(p.chrome_profile_dir)}" title="${esc(p.chrome_profile_name)} (${esc(p.chrome_profile_dir)})${p.email ? ' · ' + esc(p.email) : ''}">${dot}${esc(p.chrome_profile_name)}</button>`;
+
+  const metaGroups = [
+    { key: "fb", title: `FACEBOOK (${byPlat.fb.length} Page)`, empty: isCurrent ? "Bấm 🔍 Quét kênh để lấy Fanpage" : "Chưa quét — bấm vào đây mở FB ở Profile này" },
+    { key: "threads", title: "THREADS", empty: isCurrent ? "Chưa quét / chưa đăng nhập" : "Mở Threads ở Profile này" },
+    { key: "tiktok", title: "TIKTOK", empty: isCurrent ? "Chưa quét / chưa đăng nhập" : "Mở TikTok ở Profile này" },
+    { key: "ig", title: "INSTAGRAM", empty: isCurrent ? "Chưa đăng nhập" : "Mở Instagram ở Profile này" },
+  ];
+
+  $("channelGroups").innerHTML = metaGroups.map(g => {
+    const list = g.key === "fb" ? byPlat.fb : byPlat[g.key].slice(0, 1);
+    const rows = list.length
+      ? list.map(ch => {
+          const composeUrl = g.key === "fb" && ch.asset_id
+            ? `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(ch.asset_id)}`
+            : COMPOSER_URLS[g.key];
+          return `
+            <div class="ch-row">
+              <button class="ch-btn" data-open="${esc(ch.url || COMPOSER_URLS[g.key])}" title="${esc(ch.name)}">
+                <span class="ch-dot ${g.key}"></span>
+                <span class="ch-name">${esc(ch.name)}</span>
+              </button>
+              <button class="ch-compose" data-open="${esc(composeUrl)}" title="Mở nhanh Composer ${g.key.toUpperCase()}">✍</button>
+            </div>`;
+        }).join("")
+      : `<div class="ch-row">
+          <button class="ch-btn" data-open="${esc(COMPOSER_URLS[g.key])}" title="Mở ${g.title}">
+            <span class="ch-dot off"></span>
+            <span class="ch-name" style="color:var(--muted);font-weight:500;">${esc(g.empty)}</span>
+          </button>
+        </div>`;
+    return `<div class="ch-group"><div class="ch-group-head"><span>${g.title}</span></div>${rows}</div>`;
   }).join("");
-  $("otherProfilesList").querySelectorAll("button[data-dir]").forEach(btn => {
+
+  $("channelGroups").querySelectorAll("button[data-open]").forEach(btn => {
     btn.onclick = async () => {
-      try {
-        await fetch(`${LOCAL_API_BASE}/_local/open-profile?dir=${encodeURIComponent(btn.dataset.dir)}`, { cache: "no-store" });
-        toast(`Đang mở Profile "${btn.textContent.replace(/^●\s*/, "")}"...`);
-      } catch (e) {
-        toast("Không mở được Profile: " + e.message, true);
+      const url = btn.dataset.open;
+      if (!url) return;
+      if (isCurrent) {
+        // Same profile -> focus or open tab right here
+        chrome.runtime.sendMessage({ action: "SWITCH_CHANNEL", url });
+      } else {
+        // Different profile -> jump straight into THAT Chrome Profile WITH that exact tab!
+        try {
+          await fetch(`${LOCAL_API_BASE}/_local/open-profile?dir=${encodeURIComponent(targetDir)}&url=${encodeURIComponent(url)}`, { cache: "no-store" });
+          toast(`Đang nhảy sang "${profObj?.chrome_profile_name || targetDir}" + mở trang...`);
+        } catch (e) {
+          toast("Không mở được Profile: " + e.message, true);
+        }
       }
     };
   });
@@ -197,52 +289,6 @@ function renderTelemetry(snap) {
     lines.push(`<div><strong style="color:var(--text);">${plat.toUpperCase()}:</strong> ${esc(parts.join(" · "))}</div>`);
   }
   if (lines.length) $("telemetryBox").innerHTML = lines.join("");
-}
-
-function renderLocalChannels() {
-  const byPlat = { fb: [], threads: [], tiktok: [], ig: [] };
-  for (const ch of LOCAL_CHANNELS) {
-    if (byPlat[ch.platform]) byPlat[ch.platform].push(ch);
-  }
-
-  const metaGroups = [
-    { key: "fb", title: `FACEBOOK (${byPlat.fb.length} Page)`, empty: "Bấm 🔍 Quét kênh để lấy Fanpage" },
-    { key: "threads", title: "THREADS", empty: "Chưa quét / chưa đăng nhập" },
-    { key: "tiktok", title: "TIKTOK", empty: "Chưa quét / chưa đăng nhập" },
-    { key: "ig", title: "INSTAGRAM", empty: "Chưa đăng nhập" },
-  ];
-
-  $("channelGroups").innerHTML = metaGroups.map(g => {
-    const list = g.key === "fb" ? byPlat.fb : byPlat[g.key].slice(0, 1);
-    const rows = list.length
-      ? list.map(ch => {
-          const composeUrl = g.key === "fb" && ch.asset_id
-            ? `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(ch.asset_id)}`
-            : COMPOSER_URLS[g.key];
-          return `
-            <div class="ch-row">
-              <button class="ch-btn" data-open="${esc(ch.url || COMPOSER_URLS[g.key])}" title="${esc(ch.name)}">
-                <span class="ch-dot ${g.key}"></span>
-                <span class="ch-name">${esc(ch.name)}</span>
-              </button>
-              <button class="ch-compose" data-open="${esc(composeUrl)}" title="Mở nhanh Composer ${g.key.toUpperCase()}">✍</button>
-            </div>`;
-        }).join("")
-      : `<div class="ch-row">
-          <button class="ch-btn" data-open="${esc(COMPOSER_URLS[g.key])}" title="Mở ${g.title}">
-            <span class="ch-dot off"></span>
-            <span class="ch-name" style="color:var(--muted);font-weight:500;">${esc(g.empty)}</span>
-          </button>
-        </div>`;
-    return `<div class="ch-group"><div class="ch-group-head"><span>${g.title}</span></div>${rows}</div>`;
-  }).join("");
-
-  $("channelGroups").querySelectorAll("button[data-open]").forEach(btn => {
-    btn.onclick = () => {
-      const url = btn.dataset.open;
-      if (url) chrome.runtime.sendMessage({ action: "SWITCH_CHANNEL", url });
-    };
-  });
 }
 
 async function pingActiveTab() {
@@ -293,6 +339,12 @@ async function checkServerAndSync() {
 }
 
 // EVENTS
+$("localProfileSelect").onchange = () => {
+  SELECTED_PROFILE_DIR = $("localProfileSelect").value;
+  renderProfileDropdown();
+  renderSelectedProfileChannels();
+};
+
 $("btnLogin").onclick = async () => {
   CONFIG.hub_url = ($("serverUrlInput").value || "http://127.0.0.1:8896").trim().replace(/\/+$/, "");
   try {
@@ -334,7 +386,19 @@ $("autoScrapeChk").onchange = async () => {
   toast(CONFIG.auto_scrape ? "Bật tự cào nhẹ 15p" : "Tắt tự cào");
 };
 
-$("btnDeepScan").onclick = () => {
+$("btnDeepScan").onclick = async () => {
+  const targetDir = SELECTED_PROFILE_DIR || CONFIG.chrome_profile_dir;
+  const isCurrent = !targetDir || targetDir === CONFIG.chrome_profile_dir;
+  if (!isCurrent) {
+    try {
+      await fetch(`${LOCAL_API_BASE}/_local/open-profile?dir=${encodeURIComponent(targetDir)}`, { cache: "no-store" });
+      toast(`Đang mở Profile "${targetDir}"...`);
+    } catch (e) {
+      toast("Lỗi mở Profile: " + e.message, true);
+    }
+    return;
+  }
+
   const btn = $("btnDeepScan");
   btn.disabled = true;
   btn.textContent = "⏳ Quét...";
@@ -344,8 +408,9 @@ $("btnDeepScan").onclick = () => {
     if (chrome.runtime.lastError || !resp?.ok) {
       return toast("Lỗi quét: " + (chrome.runtime.lastError?.message || resp?.error || ""), true);
     }
-    await loadLocalChannels();
-    toast(`✓ Đã quét ${resp.count} kênh thật trên Profile này!`);
+    await loadCurrentProfileChannels();
+    await refreshLocalProfiles();
+    toast(`✓ Đã quét ${resp.count} kênh thật!`);
   });
 };
 
@@ -365,9 +430,9 @@ $("btnScrapeNow").onclick = () => {
 };
 
 $("btnSyncNow").onclick = async () => {
+  await loadCurrentProfileChannels();
   await refreshLocalProfiles();
   await pingActiveTab();
-  await loadLocalChannels();
   await checkServerAndSync();
   toast("Đã đồng bộ máy này lên Server!");
 };
