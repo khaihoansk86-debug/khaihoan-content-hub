@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Content Workspace · Notion & Linear Style</title>
+  <title>Khải Hoàn Ops Hub · Trung Tâm Vận Hành</title>
   
   <!-- Modern Typography: Inter & Plus Jakarta Sans -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="stylesheet" href="/static/styles.css?v=4.0">
 </head>
 <body>
 
@@ -23,8 +23,8 @@
       <div style="display:flex;align-items:center;gap:10px;">
         <div class="workspace-avatar" style="width:34px;height:34px;font-size:15px;">K</div>
         <div>
-          <h2>Khải Hoàn Content OS</h2>
-          <div style="font-size:12px;color:var(--text-muted);">Đăng nhập tài khoản nội bộ để làm việc</div>
+          <h2>Khải Hoàn Ops Hub</h2>
+          <div style="font-size:12px;color:var(--text-muted);">Trung tâm vận hành chung · Content · IT · Kênh bán</div>
         </div>
       </div>
       <div id="loginError" style="display:none;background:rgba(239,68,68,0.14);border:1px solid rgba(239,68,68,0.35);color:#fca5a5;padding:8px 12px;border-radius:var(--radius-md);font-size:12px;"></div>
@@ -49,7 +49,10 @@
   <aside class="notion-sidebar">
     <div class="sidebar-header">
       <div class="workspace-avatar">K</div>
-      <span>Khải Hoàn Content OS</span>
+      <div style="min-width:0;flex:1;">
+        <div style="line-height:1.2;">Khải Hoàn Ops Hub</div>
+        <div id="sidebarPillarSub" style="font-size:10.5px;font-weight:500;color:var(--text-dim);">Trung tâm vận hành</div>
+      </div>
     </div>
 
     <!-- GLOBAL QUICK SEARCH TRIGGER (NOTION CTRL+K) -->
@@ -61,15 +64,15 @@
     </div>
 
     <div class="sidebar-scroll">
-      <!-- MODULE 1: CONTENT HUB -->
+      <!-- PILLAR 1 SIDEBAR: CONTENT -->
       <div id="sidebarContentSection">
         <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('content')">
-          <span><span id="sbSecCaret_content" class="sb-sec-caret">▾</span> CONTENT HUB</span>
+          <span><span id="sbSecCaret_content" class="sb-sec-caret">▾</span> ĐIỀU PHỐI CONTENT</span>
         </div>
         <div id="sbSecBody_content" style="display:flex;flex-direction:column;gap:2px;">
           <div class="nav-item active" data-nav="home" onclick="selectWorkspaceView('home')">
             <i data-lucide="layout-dashboard"></i>
-            <span>Trang chủ</span>
+            <span>Tổng quan Content</span>
           </div>
           <div class="nav-item" data-nav="all" onclick="selectWorkspaceView('all')">
             <i data-lucide="layers"></i>
@@ -94,10 +97,9 @@
         </div>
       </div>
 
-      <!-- NESTED TREE: KHO TRI THỨC & SKILL -->
       <div id="sidebarKnowledgeSection">
         <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('knowledge')">
-          <span><span id="sbSecCaret_knowledge" class="sb-sec-caret">▾</span> KHO TRI THỨC & SKILL</span>
+          <span><span id="sbSecCaret_knowledge" class="sb-sec-caret">▾</span> KHO TRI THỨC &amp; SKILL</span>
           <button onclick="event.stopPropagation(); if(typeof kbOpenCategoryModal==='function') kbOpenCategoryModal('','');" class="cal-add-btn" style="opacity:1;" title="Tạo Category Tri thức mới">
             <i data-lucide="plus" style="width:14px;height:14px;"></i>
           </button>
@@ -107,23 +109,9 @@
         </div>
       </div>
 
-      <!-- NESTED FLEET TREE: MÁY -> CHROME PROFILE -> PAGES -->
-      <div id="sidebarFleetSection">
-        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('fleet')">
-          <span><span id="sbSecCaret_fleet" class="sb-sec-caret">▾</span> MÁY &amp; CHROME PROFILES</span>
-          <button onclick="event.stopPropagation(); selectWorkspaceView('fleet')" class="cal-add-btn" style="opacity:1;" title="Mở quản lý toàn bộ Máy & Chrome Profile">
-            <i data-lucide="monitor" style="width:13px;height:13px;"></i>
-          </button>
-        </div>
-        <div id="sbSecBody_fleet">
-          <div id="sidebarFleetTree" style="display:flex;flex-direction:column;gap:2px;"></div>
-        </div>
-      </div>
-
-      <!-- NESTED PAGES: DANH SÁCH TIỆM / BRANDS -->
       <div id="sidebarShopsSection">
         <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('shops')">
-          <span><span id="sbSecCaret_shops" class="sb-sec-caret">▾</span> TIỆM / BRAND (CONTENT)</span>
+          <span><span id="sbSecCaret_shops" class="sb-sec-caret">▾</span> TIỆM / BRAND</span>
           <button id="btnAddShopSidebar" onclick="event.stopPropagation(); promptAddShop()" class="cal-add-btn" style="opacity:1;" title="Thêm Tiệm mới">
             <i data-lucide="plus" style="width:14px;height:14px;"></i>
           </button>
@@ -133,32 +121,87 @@
         </div>
       </div>
 
-      <!-- MODULE 2, 3, 4: OPERATION, DEV, PRIVATE NOTES, ADMIN -->
-      <div>
-        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('ops')">
-          <span><span id="sbSecCaret_ops" class="sb-sec-caret">▾</span> VẬN HÀNH & NGHIỆP VỤ</span>
-        </div>
-        <div id="sbSecBody_ops" style="display:flex;flex-direction:column;gap:2px;">
-          <div id="navTabOperation" class="nav-item" data-nav="operation" style="display:none;" onclick="selectWorkspaceView('operation')">
-            <i data-lucide="workflow" style="color:#fbbf24;"></i>
-            <span>Vận hành (Operation)</span>
-            <span class="count" id="countOpsPending" style="color:var(--tag-yellow);">0</span>
-          </div>
-          <div id="navTabDev" class="nav-item" data-nav="dev" style="display:none;" onclick="selectWorkspaceView('dev')">
-            <i data-lucide="code-2"></i>
-            <span>Dev & IT Hub</span>
-            <span class="count" id="countDevTasks">0</span>
-          </div>
-          <div id="navTabPrivateNotes" class="nav-item" data-nav="private_notes" style="display:none;" onclick="selectWorkspaceView('private_notes')">
-            <i data-lucide="lock"></i>
-            <span>Góc riêng của tôi</span>
-            <span class="count" id="countPersonalNotes">0</span>
-          </div>
-          <div id="navTabAdminUsers" class="nav-item" data-nav="admin_users" style="display:none;" onclick="selectWorkspaceView('admin_users')">
-            <i data-lucide="users"></i>
-            <span>Quản trị nhân sự</span>
+      <!-- PILLAR 2 SIDEBAR: IT & KỸ THUẬT -->
+      <div id="sidebarItSection" style="display:none;flex-direction:column;gap:18px;">
+        <div>
+          <div class="sidebar-section-label"><span>ĐIỀU HÀNH IT &amp; PHẦN MỀM</span></div>
+          <div style="display:flex;flex-direction:column;gap:2px;">
+            <div class="nav-item" id="itNavOverview" onclick="selectItNav('it_home')">
+              <i data-lucide="activity"></i>
+              <span>Tổng quan IT &amp; Hệ thống</span>
+            </div>
+            <div class="nav-item" id="itNavTasks" onclick="selectItNav('tasks', '')">
+              <i data-lucide="kanban"></i>
+              <span>Công việc IT hằng ngày</span>
+              <span class="count" id="countDevTasks">0</span>
+            </div>
+            <div class="nav-item" id="itNavRepos" onclick="selectItNav('repos', '')">
+              <i data-lucide="git-branch"></i>
+              <span>Kho Git &amp; Dự án</span>
+              <span class="count" id="countDevRepos">0</span>
+            </div>
           </div>
         </div>
+        <div>
+          <div class="sidebar-section-label"><span>PHÂN HỆ KỸ THUẬT</span></div>
+          <div id="sidebarItModulesList" style="display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+        <div>
+          <div class="sidebar-section-label"><span>HẠ TẦNG &amp; CÔNG CỤ</span></div>
+          <div style="display:flex;flex-direction:column;gap:2px;">
+            <div class="nav-item" onclick="switchHubPillar('fleet')">
+              <i data-lucide="monitor"></i>
+              <span>Đội máy &amp; Chrome Profiles</span>
+            </div>
+            <div class="nav-item" onclick="openInstallKitModal()">
+              <i data-lucide="download-cloud"></i>
+              <span>Bộ cài Extension &amp; MCP</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- SUPPORT TAB SIDEBAR: PHỐI HỢP & LÊN SÀN (OPERATION) -->
+      <div id="sidebarOpsSection" style="display:none;flex-direction:column;gap:18px;">
+        <div>
+          <div class="sidebar-section-label"><span>LUỒNG PHỐI HỢP</span></div>
+          <div style="display:flex;flex-direction:column;gap:2px;">
+            <div class="nav-item" id="opsNavHandoffAll" onclick="selectOpsNav('handoff', '', '')">
+              <i data-lucide="megaphone"></i>
+              <span>Bài chạy Ads &amp; Seeding</span>
+              <span class="count" id="countOpsPending" style="color:var(--tag-yellow);">0</span>
+            </div>
+            <div class="nav-item" id="opsNavProductsAll" onclick="selectOpsNav('products', '', '')">
+              <i data-lucide="package-check"></i>
+              <span>Sản phẩm lên Web &amp; Shopee</span>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="sidebar-section-label"><span>KÊNH BÁN HÀNG</span></div>
+          <div id="sidebarOpsChannelsList" style="display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>
+
+      <!-- SUPPORT TAB SIDEBAR: ĐỘI MÁY & CHROME PROFILES -->
+      <div id="sidebarFleetSection" style="display:none;">
+        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('fleet')">
+          <span><span id="sbSecCaret_fleet" class="sb-sec-caret">▾</span> DANH SÁCH MÁY TRẠM</span>
+        </div>
+        <div id="sbSecBody_fleet">
+          <div id="sidebarFleetTree" style="display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>
+
+      <!-- SUPPORT TAB SIDEBAR: SỔ TAY CÁ NHÂN / QUẢN TRỊ -->
+      <div id="sidebarSupportSection" style="display:none;">
+        <div class="sidebar-section-label"><span id="sidebarSupportLabel">TIỆN ÍCH HỆ THỐNG</span></div>
+        <div id="sidebarSupportList" style="display:flex;flex-direction:column;gap:2px;"></div>
+      </div>
+      <!-- Hidden legacy nav markers preserved for compatibility -->
+      <div style="display:none;">
+        <span id="navTabOperation"></span><span id="navTabDev"></span><span id="navTabPrivateNotes"></span><span id="navTabAdminUsers"></span>
+        <span id="countPersonalNotes">0</span>
       </div>
     </div>
 
@@ -178,32 +221,57 @@
       </div>
       <div id="navAdminLogs" class="nav-item" style="display:none;" onclick="openAdminLogsDrawer()">
         <i data-lucide="shield-check"></i>
-        <span>Nhật ký & MCP Server</span>
+        <span>Nhật ký &amp; MCP Server</span>
       </div>
-      <div id="navChromeProfiles" class="nav-item" data-nav="fleet" onclick="selectWorkspaceView('fleet')">
-        <i data-lucide="chrome"></i>
-        <span>Máy &amp; Chrome Profiles</span>
-      </div>
+      <div id="navChromeProfiles" style="display:none;"></div>
       <div id="navMcpInbox" class="nav-item" onclick="drawerAiChat.classList.add('open')">
         <i data-lucide="plug-zap"></i>
         <span>Hộp thư MCP Agent</span>
       </div>
       <div id="navInstallKit" class="nav-item" onclick="openInstallKitModal()" style="color:#93c5fd;">
         <i data-lucide="download-cloud" style="color:#60a5fa;"></i>
-        <span>Tải Extension & File MCP</span>
+        <span>Tải Extension &amp; File MCP</span>
       </div>
     </div>
   </aside>
 
-  <!-- 2. MAIN NOTION WORKSPACE -->
+  <!-- 2. MAIN OPERATIONS WORKSPACE -->
   <div class="notion-main">
-    <!-- TOP TOOLBAR -->
-    <header class="main-topbar">
-      <div class="breadcrumbs">
-        <span>Khải Hoàn Content OS</span>
-        <span class="divider">/</span>
-        <strong id="breadcrumbCurrent" style="color:var(--text);font-weight:600;">Tất cả bài viết</strong>
-      </div>
+    <!-- TOP PILLAR SWITCHER BAR: 2 BIG TABS (CONTENT + IT) + SUPPORT TABS -->
+    <header class="main-topbar" style="padding:9px 22px;gap:14px;">
+      <nav class="ops-pillar-rail" aria-label="Không gian vận hành chính">
+        <button type="button" id="pillarBtn_content" class="ops-pillar-btn primary-pillar pillar-content active" onclick="switchHubPillar('content')">
+          <i data-lucide="pen-tool"></i>
+          <span>Content</span>
+          <span class="ops-pillar-count" id="pillarCount_content">0</span>
+        </button>
+        <button type="button" id="pillarBtn_it" class="ops-pillar-btn primary-pillar pillar-it" onclick="switchHubPillar('it')">
+          <i data-lucide="cpu"></i>
+          <span>IT &amp; Kỹ thuật</span>
+          <span class="ops-pillar-count" id="pillarCount_it">0</span>
+        </button>
+
+        <span class="ops-pillar-sep" id="pillarSupportSep"></span>
+
+        <button type="button" id="pillarBtn_operation" class="ops-pillar-btn support-pillar pillar-ops" onclick="switchHubPillar('operation')">
+          <i data-lucide="workflow"></i>
+          <span>Phối hợp &amp; Sàn</span>
+          <span class="ops-pillar-count" id="pillarCount_ops">0</span>
+        </button>
+        <button type="button" id="pillarBtn_fleet" class="ops-pillar-btn support-pillar" onclick="switchHubPillar('fleet')">
+          <i data-lucide="monitor"></i>
+          <span>Đội máy</span>
+          <span class="ops-pillar-count" id="pillarCount_fleet">0/0</span>
+        </button>
+        <button type="button" id="pillarBtn_private_notes" class="ops-pillar-btn support-pillar" onclick="switchHubPillar('private_notes')">
+          <i data-lucide="notebook"></i>
+          <span>Sổ tay</span>
+        </button>
+        <button type="button" id="pillarBtn_admin" class="ops-pillar-btn support-pillar" onclick="switchHubPillar('admin')">
+          <i data-lucide="sliders-horizontal"></i>
+          <span>Quản trị</span>
+        </button>
+      </nav>
 
       <div class="topbar-right">
         <span class="pulse-badge">
@@ -211,16 +279,33 @@
           MCP :8896
         </span>
         <button id="btnBatchApproveTop" class="btn-notion" style="display:none;color:var(--tag-yellow);" onclick="batchApproveCurrentView()">
-          <i data-lucide="check-check"></i> Duyệt cả tuần (1 chạm)
+          <i data-lucide="check-check"></i> Duyệt cả tuần
         </button>
         <button id="btnNewDocTop" class="btn-notion primary" onclick="createNewPostDoc()">
           <i data-lucide="plus"></i> Thêm bài mới
+        </button>
+        <button id="btnConnectGitTop" class="btn-notion" style="display:none;" onclick="if(typeof openConnectGitModal==='function') openConnectGitModal()">
+          <i data-lucide="git-branch"></i> Nối GitHub
+        </button>
+        <button id="btnNewItTaskTop" class="btn-notion primary" style="display:none;" onclick="if(typeof openDevTaskSidePeek==='function') openDevTaskSidePeek('')">
+          <i data-lucide="plus"></i> Giao việc IT
+        </button>
+        <button id="btnNewOpsProdTop" class="btn-notion primary" style="display:none;" onclick="if(typeof openOpsProductModal==='function') openOpsProductModal('')">
+          <i data-lucide="plus"></i> Thêm sản phẩm
+        </button>
+        <button id="btnNewShopTop" class="btn-notion primary" style="display:none;" onclick="promptAddShop()">
+          <i data-lucide="plus"></i> Thêm Tiệm
         </button>
       </div>
     </header>
 
     <!-- DOCUMENT / DATABASE CANVAS -->
     <div class="doc-container">
+      <div class="doc-breadcrumb-line">
+        <span id="breadcrumbPillarLabel">Content Hub</span>
+        <span>/</span>
+        <strong id="breadcrumbCurrent" style="color:var(--text-muted);font-weight:500;">Tổng quan Content</strong>
+      </div>
       <div class="page-header-row">
         <div class="page-icon-badge" id="pageHeaderIcon">📋</div>
         <div>
@@ -1157,12 +1242,12 @@
 
   <div id="toast"></div>
 
-  <script src="/static/js/core_content.js?v=3.4"></script>
-  <script src="/static/js/studio.js?v=3.4"></script>
-  <script src="/static/js/review.js?v=3.4"></script>
-  <script src="/static/js/operation.js?v=3.4"></script>
-  <script src="/static/js/dev.js?v=3.4"></script>
-  <script src="/static/js/admin.js?v=3.4"></script>
-  <script src="/static/js/notes.js?v=3.4"></script>
+  <script src="/static/js/core_content.js?v=4.0"></script>
+  <script src="/static/js/studio.js?v=4.0"></script>
+  <script src="/static/js/review.js?v=4.0"></script>
+  <script src="/static/js/operation.js?v=4.0"></script>
+  <script src="/static/js/dev.js?v=4.0"></script>
+  <script src="/static/js/admin.js?v=4.0"></script>
+  <script src="/static/js/notes.js?v=4.0"></script>
 </body>
 </html>

@@ -2,11 +2,11 @@
     // =================================================================
     let ADMIN_USERS_CACHE = [];
     const TAB_META = {
-      content: { label: '📋 Content Hub', cls: 'fb' },
-      operation: { label: '⚡ Vận hành (Operation)', cls: 'pillar-trend' },
-      dev: { label: '🛠️ Dev & IT', cls: 'pillar-knowledge' },
-      admin: { label: '👥 Quản trị nhân sự', cls: 'pillar-promo' },
-      private_notes: { label: '🔒 Góc riêng tư', cls: 'pillar-lifestyle' },
+      content: { label: '📝 Content Hub', cls: 'fb' },
+      dev: { label: '🛠️ IT & Kỹ thuật', cls: 'pillar-knowledge' },
+      operation: { label: '⚡ Phối hợp & Lên sàn', cls: 'pillar-trend' },
+      admin: { label: '👥 Nhân sự & Quản trị', cls: 'pillar-promo' },
+      private_notes: { label: '🔒 Sổ tay cá nhân', cls: 'pillar-lifestyle' },
     };
 
     async function renderAdminUsersPage() {

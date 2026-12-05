@@ -14,6 +14,25 @@ const $ = id => document.getElementById(id);
     let FLEET_SELECTED_DEVICE_ID = '';
     let FLEET_SEARCH = '';
     let BRAND_CHANNEL_SEARCH = '';
+    let LAST_CONTENT_PAGE = 'home';
+
+    const PILLAR_LABELS = {
+      content: 'Content Hub',
+      it: 'IT & Kỹ thuật',
+      operation: 'Phối hợp & Sàn',
+      fleet: 'Đội máy & Chrome',
+      private_notes: 'Sổ tay cá nhân',
+      admin: 'Nhân sự & Quản trị',
+    };
+
+    function getActivePillar(page = CURRENT_PAGE) {
+      if (page === 'it_home' || page === 'dev') return 'it';
+      if (page === 'operation') return 'operation';
+      if (page === 'fleet') return 'fleet';
+      if (page === 'private_notes') return 'private_notes';
+      if (page === 'admin_users') return 'admin';
+      return 'content';
+    }
 
     let FILTERS = {
       search: '',
@@ -185,6 +204,7 @@ const $ = id => document.getElementById(id);
       const canDev = hasTab('dev');
       const canAdmin = hasTab('admin');
       const canPrivate = hasTab('private_notes');
+      const canFleet = canContent || canDev;
 
       if (CURRENT_USER) {
         $('sidebarUserCard').style.display = 'flex';
@@ -193,36 +213,41 @@ const $ = id => document.getElementById(id);
         $('userRoleBadge').textContent = role;
         $('userRoleBadge').className = `role-badge role-${role}`;
       }
-      $('sidebarContentSection').style.display = canContent ? 'block' : 'none';
-      if ($('sidebarKnowledgeSection')) $('sidebarKnowledgeSection').style.display = canContent ? 'block' : 'none';
-      if ($('sidebarFleetSection')) $('sidebarFleetSection').style.display = canContent ? 'block' : 'none';
-      $('sidebarShopsSection').style.display = canContent ? 'block' : 'none';
-      if ($('navTabOperation')) $('navTabOperation').style.display = canOperation ? 'flex' : 'none';
-      $('navTabDev').style.display = canDev ? 'flex' : 'none';
-      $('navTabPrivateNotes').style.display = canPrivate ? 'flex' : 'none';
-      $('navTabAdminUsers').style.display = canAdmin ? 'flex' : 'none';
+
+      if ($('pillarBtn_content')) $('pillarBtn_content').style.display = canContent ? 'inline-flex' : 'none';
+      if ($('pillarBtn_it')) $('pillarBtn_it').style.display = canDev ? 'inline-flex' : 'none';
+      if ($('pillarBtn_operation')) $('pillarBtn_operation').style.display = canOperation ? 'inline-flex' : 'none';
+      if ($('pillarBtn_fleet')) $('pillarBtn_fleet').style.display = canFleet ? 'inline-flex' : 'none';
+      if ($('pillarBtn_private_notes')) $('pillarBtn_private_notes').style.display = canPrivate ? 'inline-flex' : 'none';
+      if ($('pillarBtn_admin')) $('pillarBtn_admin').style.display = canAdmin ? 'inline-flex' : 'none';
+      if ($('pillarSupportSep')) {
+        const hasAnyPrimary = canContent || canDev;
+        const hasAnySupport = canOperation || canFleet || canPrivate || canAdmin;
+        $('pillarSupportSep').style.display = (hasAnyPrimary && hasAnySupport) ? 'inline-block' : 'none';
+      }
+
       $('navAdminLogs').style.display = isMgr ? 'flex' : 'none';
-      $('navChromeProfiles').style.display = (isMgr && canContent) ? 'flex' : 'none';
       $('navMcpInbox').style.display = isMgr ? 'flex' : 'none';
       $('btnAddShopSidebar').style.display = (isMgr && canContent) ? 'flex' : 'none';
       $('btnQueueMcpAgent').style.display = isMgr ? 'inline-flex' : 'none';
-      $('btnNewDocTop').style.display = canContent ? 'inline-flex' : 'none';
       if ($('btnFillDocChrome')) $('btnFillDocChrome').style.display = (role === 'admin') ? 'inline-flex' : 'none';
 
-      // Auto-redirect to first permitted tab if current page is disallowed
-      const isContentPage = !['operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
-      if (isContentPage && !canContent) {
-        if (canOperation) CURRENT_PAGE = 'operation';
-        else if (canDev) CURRENT_PAGE = 'dev';
-        else if (canPrivate) CURRENT_PAGE = 'private_notes';
-        else if (canAdmin) CURRENT_PAGE = 'admin_users';
-      } else if (CURRENT_PAGE === 'operation' && !canOperation) {
-        CURRENT_PAGE = canContent ? 'home' : (canDev ? 'dev' : 'private_notes');
-      } else if (CURRENT_PAGE === 'dev' && !canDev) {
-        CURRENT_PAGE = canContent ? 'home' : 'private_notes';
-      } else if (CURRENT_PAGE === 'admin_users' && !canAdmin) {
-        CURRENT_PAGE = canContent ? 'home' : 'private_notes';
-      }
+      // Auto-redirect to first permitted pillar if current page is disallowed
+      const curPillar = getActivePillar(CURRENT_PAGE);
+      const firstPermittedPage = () => {
+        if (canContent) return 'home';
+        if (canDev) return 'it_home';
+        if (canOperation) return 'operation';
+        if (canPrivate) return 'private_notes';
+        if (canAdmin) return 'admin_users';
+        return 'home';
+      };
+      if (curPillar === 'content' && !canContent) CURRENT_PAGE = firstPermittedPage();
+      else if (curPillar === 'it' && !canDev) CURRENT_PAGE = firstPermittedPage();
+      else if (curPillar === 'operation' && !canOperation) CURRENT_PAGE = firstPermittedPage();
+      else if (curPillar === 'fleet' && !canFleet) CURRENT_PAGE = firstPermittedPage();
+      else if (curPillar === 'private_notes' && !canPrivate) CURRENT_PAGE = firstPermittedPage();
+      else if (curPillar === 'admin' && !canAdmin) CURRENT_PAGE = firstPermittedPage();
     }
 
     function setupSSE() {
@@ -287,6 +312,41 @@ const $ = id => document.getElementById(id);
       FLEET_SELECTED_MACHINE = machineName || '';
       FLEET_SELECTED_DEVICE_ID = deviceId || '';
       selectWorkspaceView('fleet');
+    };
+
+    window.switchHubPillar = pillar => {
+      if (pillar === 'content') {
+        selectWorkspaceView(LAST_CONTENT_PAGE || 'home');
+      } else if (pillar === 'it') {
+        selectWorkspaceView('it_home');
+      } else if (pillar === 'operation') {
+        selectWorkspaceView('operation');
+      } else if (pillar === 'fleet') {
+        selectFleetDeviceFromSidebar('', '');
+      } else if (pillar === 'private_notes') {
+        selectWorkspaceView('private_notes');
+      } else if (pillar === 'admin') {
+        selectWorkspaceView('admin_users');
+      }
+    };
+
+    window.selectItNav = (mode, modFilter = '') => {
+      if (mode === 'it_home') {
+        selectWorkspaceView('it_home');
+        return;
+      }
+      if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = mode === 'repos' ? 'repos' : 'tasks';
+      if (typeof DEV_FILTER_MODULE !== 'undefined') DEV_FILTER_MODULE = modFilter || '';
+      selectWorkspaceView('dev', true);
+    };
+
+    window.selectOpsNav = (subtab, statusFilter = '', channelFilter = '') => {
+      if (typeof OPS_SUBTAB !== 'undefined') OPS_SUBTAB = subtab || 'handoff';
+      if (typeof OPS_FILTERS !== 'undefined') {
+        OPS_FILTERS.status = statusFilter || '';
+        OPS_FILTERS.channel = channelFilter || '';
+      }
+      selectWorkspaceView('operation', true);
     };
 
     window.toggleSidebarSection = secKey => {
@@ -368,24 +428,135 @@ const $ = id => document.getElementById(id);
 
     function renderSidebar() {
       const all = STATE.all_posts || STATE.posts || [];
+      const devTasks = STATE.dev_tasks || [];
+      const openDevCnt = devTasks.filter(t => t.status !== 'done').length;
+      const devs = STATE.devices || [];
+      const onlineDevsCnt = devs.filter(d => d.is_online).length;
+      const opsPending = STATE.ops_stats
+        ? (STATE.ops_stats.handoff_pending || 0) + (STATE.ops_stats.products_waiting_it || 0)
+        : 0;
+
       $('countAllPosts').textContent = all.length;
-      
       const reviewCount = all.filter(p => p.status === 'review').length;
       $('countReviewPosts').textContent = reviewCount;
-      const canApprove = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role) && hasTab('content');
-      $('btnBatchApproveTop').style.display = (canApprove && reviewCount > 0) ? 'inline-flex' : 'none';
-
       $('countApprovedPosts').textContent = all.filter(p => p.status === 'approved').length;
       $('countTrashPosts').textContent = STATE.trash_count || 0;
-      $('countDevTasks').textContent = (STATE.dev_tasks || []).length;
-      if ($('countOpsPending') && STATE.ops_stats) {
-        $('countOpsPending').textContent = (STATE.ops_stats.handoff_pending || 0) + (STATE.ops_stats.products_waiting_it || 0);
+      $('countDevTasks').textContent = openDevCnt;
+      if ($('countDevRepos') && typeof DEV_GIT_CACHE !== 'undefined') {
+        $('countDevRepos').textContent = (DEV_GIT_CACHE.repos || []).length;
       }
-      $('countPersonalNotes').textContent = STATE.personal_notes_count || 0;
+      if ($('countOpsPending')) $('countOpsPending').textContent = opsPending;
+      if ($('countPersonalNotes')) $('countPersonalNotes').textContent = STATE.personal_notes_count || 0;
+
+      // Update Top Pillar Switcher Badges & Active State
+      const pillar = getActivePillar(CURRENT_PAGE);
+      if (pillar === 'content') LAST_CONTENT_PAGE = CURRENT_PAGE;
+
+      if ($('pillarCount_content')) $('pillarCount_content').textContent = reviewCount > 0 ? `${reviewCount} duyệt` : all.length;
+      if ($('pillarCount_it')) $('pillarCount_it').textContent = openDevCnt;
+      if ($('pillarCount_ops')) $('pillarCount_ops').textContent = opsPending;
+      if ($('pillarCount_fleet')) $('pillarCount_fleet').textContent = `${onlineDevsCnt}/${devs.length}`;
+
+      ['content', 'it', 'operation', 'fleet', 'private_notes', 'admin'].forEach(pKey => {
+        const btn = $(`pillarBtn_${pKey}`);
+        if (btn) btn.classList.toggle('active', pKey === pillar);
+      });
+      if ($('sidebarPillarSub')) $('sidebarPillarSub').textContent = PILLAR_LABELS[pillar] || 'Trung tâm vận hành';
+      if ($('breadcrumbPillarLabel')) $('breadcrumbPillarLabel').textContent = PILLAR_LABELS[pillar] || 'Ops Hub';
+
+      // Contextual Sidebar Visibility: show ONLY sections belonging to the active top tab
+      const isMgr = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
+      const canContent = hasTab('content');
+      const canDev = hasTab('dev');
+      if ($('sidebarContentSection')) $('sidebarContentSection').style.display = (pillar === 'content' && canContent) ? 'block' : 'none';
+      if ($('sidebarKnowledgeSection')) $('sidebarKnowledgeSection').style.display = (pillar === 'content' && canContent) ? 'block' : 'none';
+      if ($('sidebarShopsSection')) $('sidebarShopsSection').style.display = (pillar === 'content' && canContent) ? 'block' : 'none';
+      if ($('sidebarItSection')) $('sidebarItSection').style.display = (pillar === 'it' && canDev) ? 'flex' : 'none';
+      if ($('sidebarOpsSection')) $('sidebarOpsSection').style.display = pillar === 'operation' ? 'flex' : 'none';
+      if ($('sidebarFleetSection')) $('sidebarFleetSection').style.display = pillar === 'fleet' ? 'block' : 'none';
+      if ($('sidebarSupportSection')) $('sidebarSupportSection').style.display = (pillar === 'private_notes' || pillar === 'admin') ? 'block' : 'none';
+
+      // Contextual Topbar Right Action Buttons
+      const canApprove = isMgr && canContent;
+      if ($('btnBatchApproveTop')) $('btnBatchApproveTop').style.display = (pillar === 'content' && canApprove && reviewCount > 0) ? 'inline-flex' : 'none';
+      if ($('btnNewDocTop')) $('btnNewDocTop').style.display = (pillar === 'content' && canContent) ? 'inline-flex' : 'none';
+      if ($('btnNewItTaskTop')) $('btnNewItTaskTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
+      if ($('btnConnectGitTop')) $('btnConnectGitTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
+      if ($('btnNewOpsProdTop')) $('btnNewOpsProdTop').style.display = pillar === 'operation' ? 'inline-flex' : 'none';
+      if ($('btnNewShopTop')) $('btnNewShopTop').style.display = (pillar === 'fleet' && isMgr) ? 'inline-flex' : 'none';
 
       document.querySelectorAll('.nav-item[data-nav]').forEach(el => {
         el.classList.toggle('active', el.dataset.nav === CURRENT_PAGE);
       });
+
+      // Render IT Sidebar Module Tree
+      if ($('sidebarItModulesList')) {
+        const curMod = typeof DEV_FILTER_MODULE !== 'undefined' ? DEV_FILTER_MODULE : '';
+        const curTab = typeof DEV_MAIN_TAB !== 'undefined' ? DEV_MAIN_TAB : 'tasks';
+        if ($('itNavOverview')) $('itNavOverview').classList.toggle('active', CURRENT_PAGE === 'it_home');
+        if ($('itNavTasks')) $('itNavTasks').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'tasks' && !curMod);
+        if ($('itNavRepos')) $('itNavRepos').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'repos');
+        const mods = ['POS', 'Web', 'Shopee Tool', 'Automation', 'Content Hub'];
+        $('sidebarItModulesList').innerHTML = mods.map(m => {
+          const cnt = devTasks.filter(t => t.module === m && t.status !== 'done').length;
+          const act = CURRENT_PAGE === 'dev' && curTab === 'tasks' && curMod === m;
+          return `
+            <div class="sb-tree-item ${act ? 'active' : ''}" onclick="selectItNav('tasks', '${esc(m)}')">
+              <span class="sb-tree-caret">·</span>
+              <span>📦</span>
+              <span style="flex:1;">${esc(m)}</span>
+              ${cnt ? `<span class="sb-cnt-badge">${cnt}</span>` : ''}
+            </div>
+          `;
+        }).join('');
+      }
+
+      // Render Operation Sidebar Channels
+      if ($('sidebarOpsChannelsList') && typeof OPS_CHANNEL_META !== 'undefined') {
+        const curSub = typeof OPS_SUBTAB !== 'undefined' ? OPS_SUBTAB : 'handoff';
+        const curCh = typeof OPS_FILTERS !== 'undefined' ? OPS_FILTERS.channel : '';
+        if ($('opsNavHandoffAll')) $('opsNavHandoffAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'handoff');
+        if ($('opsNavProductsAll')) $('opsNavProductsAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'products' && !curCh);
+        $('sidebarOpsChannelsList').innerHTML = Object.entries(OPS_CHANNEL_META).map(([chKey, meta]) => {
+          const act = CURRENT_PAGE === 'operation' && curSub === 'products' && curCh === chKey;
+          return `
+            <div class="sb-tree-item ${act ? 'active' : ''}" onclick="selectOpsNav('products', '', '${esc(chKey)}')">
+              <span class="sb-tree-caret">·</span>
+              <span>🛍️</span>
+              <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(meta.label)}</span>
+            </div>
+          `;
+        }).join('');
+      }
+
+      // Render Support Sidebar (Notes / Admin)
+      if ($('sidebarSupportList')) {
+        if (pillar === 'private_notes') {
+          if ($('sidebarSupportLabel')) $('sidebarSupportLabel').textContent = 'SỔ TAY RIÊNG TƯ';
+          $('sidebarSupportList').innerHTML = `
+            <div class="nav-item active" onclick="selectWorkspaceView('private_notes')">
+              <i data-lucide="lock"></i>
+              <span>Ghi chú cá nhân của tôi</span>
+            </div>
+          `;
+        } else if (pillar === 'admin') {
+          if ($('sidebarSupportLabel')) $('sidebarSupportLabel').textContent = 'QUẢN TRỊ HỆ THỐNG';
+          $('sidebarSupportList').innerHTML = `
+            <div class="nav-item active" onclick="selectWorkspaceView('admin_users')">
+              <i data-lucide="users"></i>
+              <span>Nhân sự &amp; Phân quyền</span>
+            </div>
+            <div class="nav-item" onclick="openAdminLogsDrawer()">
+              <i data-lucide="shield-check"></i>
+              <span>Nhật ký, Token &amp; Zalo</span>
+            </div>
+            <div class="nav-item" onclick="openInstallKitModal()">
+              <i data-lucide="download-cloud"></i>
+              <span>Bộ cài Extension &amp; MCP</span>
+            </div>
+          `;
+        }
+      }
 
       // Render Notion Knowledge Tree in Sidebar
       const kbMount = $('sidebarKnowledgeTree');
@@ -413,7 +584,6 @@ const $ = id => document.getElementById(id);
       }
 
       // Render Compact Machine List in Sidebar (click Machine -> view Profiles & Pages inside Workspace)
-      const devs = STATE.devices || [];
       const fleetMount = $('sidebarFleetTree');
       if (fleetMount) {
         const byMachine = new Map();
@@ -547,12 +717,20 @@ const $ = id => document.getElementById(id);
     function renderCurrentPage() {
       const all = STATE.all_posts || STATE.posts || [];
       let posts = all;
-      const isShop = !['home', 'fleet', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
+      const isShop = !['home', 'it_home', 'fleet', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
 
       $('shopSubTabsWrap').style.display = isShop ? 'flex' : 'none';
       if ($('profileChannelBar')) $('profileChannelBar').style.display = 'none';
 
-      if (CURRENT_PAGE === 'fleet') {
+      if (CURRENT_PAGE === 'it_home') {
+        $('breadcrumbCurrent').textContent = 'Tổng quan IT & Hệ thống';
+        $('pageHeaderIcon').innerHTML = '🛠️';
+        $('pageHeaderTitle').textContent = 'Trung Tâm Kỹ Thuật, Phần Mềm & Hạ Tầng IT';
+        $('pageHeaderDesc').textContent = 'Điều phối công việc kỹ thuật hằng ngày, quản lý Kho Git đa dự án, theo dõi đội máy trạm và dịch vụ MCP.';
+        $('planControlsMount').style.display = 'none';
+        renderItOverviewView();
+        return;
+      } else if (CURRENT_PAGE === 'fleet') {
         $('breadcrumbCurrent').textContent = 'Máy & Chrome Profiles';
         $('pageHeaderIcon').innerHTML = '🖥️';
         $('pageHeaderTitle').textContent = 'Quản Lý Máy, Chrome Profile & Các Page Trong Profile';
@@ -1237,6 +1415,136 @@ const $ = id => document.getElementById(id);
         openSidePeek(newDoc.id);
       } catch (e) { toast(e.message); }
     };
+
+    // -----------------------------------------------------------------
+    // IT & INFRASTRUCTURE COMMAND CENTER OVERVIEW
+    // -----------------------------------------------------------------
+    async function renderItOverviewView() {
+      const mount = $('dbViewMount');
+      if (typeof loadDevGitData === 'function') await loadDevGitData();
+
+      const allTasks = STATE.dev_tasks || [];
+      const openTasks = allTasks.filter(t => t.status !== 'done');
+      const highOrBugs = openTasks.filter(t => t.priority === 'high' || t.task_type === 'bug');
+      const inTesting = allTasks.filter(t => t.status === 'testing');
+      const repos = (typeof DEV_GIT_CACHE !== 'undefined' && DEV_GIT_CACHE.repos) ? DEV_GIT_CACHE.repos : [];
+      const devs = STATE.devices || [];
+      const onlineDevs = devs.filter(d => d.is_online);
+      const uMap = Object.fromEntries((STATE.users || []).map(u => [u.id, u.display_name]));
+
+      if ($('countDevRepos')) $('countDevRepos').textContent = repos.length;
+
+      const byMachine = new Map();
+      for (const d of devs) {
+        const mName = getDeviceMachineName(d);
+        if (!byMachine.has(mName)) byMachine.set(mName, []);
+        byMachine.get(mName).push(d);
+      }
+
+      const taskRowsHtml = openTasks.slice(0, 10).map(t => {
+        const prioColor = t.priority === 'high' ? '#f87171' : (t.priority === 'medium' ? '#fbbf24' : 'var(--text-dim)');
+        return `
+          <div onclick="if(typeof openDevTaskSidePeek==='function') openDevTaskSidePeek('${esc(t.id)}')" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;background:#13151e;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);cursor:pointer;" onmouseover="this.style.borderColor='var(--border-hover)'" onmouseout="this.style.borderColor='var(--border-subtle)'">
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:7px;">
+                <span style="width:7px;height:7px;border-radius:50%;background:${prioColor};flex-shrink:0;"></span>
+                <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.title)}</strong>
+              </div>
+              <div style="font-size:11px;color:var(--text-dim);margin-top:2px;">
+                ${esc(t.module || 'Content Hub')} · ${esc(t.task_type || 'feature')} · Phụ trách: ${esc(uMap[t.assignee_id] || 'Chưa gán')}
+              </div>
+            </div>
+            <span class="pill" style="font-size:10.5px;flex-shrink:0;">${esc(t.status)}</span>
+          </div>
+        `;
+      }).join('') || '<div style="font-size:12.5px;color:var(--text-dim);padding:16px;text-align:center;">Hiện không có task IT nào tồn đọng. Bấm "+ Giao việc IT" ở góc trên để tạo việc mới.</div>';
+
+      const machineRowsHtml = Array.from(byMachine.entries()).map(([mName, list]) => {
+        const onCnt = list.filter(x => x.is_online).length;
+        const hwTxt = formatMachineHwText(list);
+        return `
+          <div onclick="selectFleetDeviceFromSidebar('${esc(mName)}', '')" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;background:#13151e;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);cursor:pointer;">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:600;font-size:12.5px;">💻 ${esc(mName)}</div>
+              <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(hwTxt || 'Máy trạm nhân viên')}</div>
+            </div>
+            <span class="pill ${onCnt ? 'status-approved' : ''}" style="font-size:10.5px;flex-shrink:0;">${onCnt}/${list.length} Online</span>
+          </div>
+        `;
+      }).join('') || '<div style="font-size:12px;color:var(--text-dim);padding:10px;">Chưa có máy trạm nào kết nối Extension.</div>';
+
+      const repoRowsHtml = repos.slice(0, 6).map(r => `
+        <div onclick="selectItNav('repos')" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 11px;background:#13151e;border:1px solid var(--border-subtle);border-radius:var(--radius-sm);cursor:pointer;">
+          <div style="min-width:0;flex:1;">
+            <div style="font-weight:600;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">🔀 ${esc(r.project_group || 'Chung')} / ${esc(r.name)}</div>
+            <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(r.description || r.html_url || r.default_branch || 'main')}</div>
+          </div>
+          ${r.language ? `<span class="pill" style="font-size:10px;">${esc(r.language)}</span>` : ''}
+        </div>
+      `).join('') || '<div style="font-size:12px;color:var(--text-dim);padding:10px;">Chưa đồng bộ Kho Git nào. Bấm "Nối GitHub" góc phải trên để kéo danh sách Repo về.</div>';
+
+      mount.innerHTML = `
+        <div class="home-wrap" style="gap:14px;">
+          <div class="home-kpi-grid">
+            <div class="home-kpi-card clickable" onclick="selectItNav('tasks', '')">
+              <div class="kpi-top"><span>VIỆC IT ĐANG MỞ</span><i data-lucide="kanban" style="color:#34d399;"></i></div>
+              <div class="kpi-val" style="color:#34d399;">${openTasks.length}</div>
+              <div class="kpi-sub">Trên tổng ${allTasks.length} công việc kỹ thuật</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="selectItNav('tasks', '')">
+              <div class="kpi-top"><span>ƯU TIÊN CAO &amp; BUG</span><i data-lucide="bug" style="color:#f87171;"></i></div>
+              <div class="kpi-val" style="color:${highOrBugs.length ? '#f87171' : 'var(--text)'};">${highOrBugs.length}</div>
+              <div class="kpi-sub">${inTesting.length} việc đang chờ Testing / QA</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="selectItNav('repos')">
+              <div class="kpi-top"><span>KHO GIT &amp; DỰ ÁN</span><i data-lucide="git-branch" style="color:#60a5fa;"></i></div>
+              <div class="kpi-val" style="color:#60a5fa;">${repos.length}</div>
+              <div class="kpi-sub">Quản lý mã nguồn &amp; kiến trúc hệ thống</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="switchHubPillar('fleet')">
+              <div class="kpi-top"><span>ĐỘI MÁY &amp; CHROME</span><i data-lucide="monitor" style="color:#c084fc;"></i></div>
+              <div class="kpi-val" style="color:#c084fc;">${onlineDevs.length}/${devs.length}</div>
+              <div class="kpi-sub">${byMachine.size} máy vật lý đã ghi nhận</div>
+            </div>
+          </div>
+
+          <div class="ov-action-grid">
+            <div class="home-panel" style="padding:16px;">
+              <div class="home-panel-head" style="margin-bottom:10px;">
+                <h3 class="home-panel-title" style="font-size:14px;">🛠️ Hàng Đợi Công Việc IT Cần Xử Lý</h3>
+                <button class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="selectItNav('tasks', '')">Mở Kanban ↗</button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:7px;">
+                ${taskRowsHtml}
+              </div>
+            </div>
+
+            <div style="display:flex;flex-direction:column;gap:14px;">
+              <div class="home-panel" style="padding:16px;">
+                <div class="home-panel-head" style="margin-bottom:10px;">
+                  <h3 class="home-panel-title" style="font-size:14px;">💻 Sức Khỏe Đội Máy Trạm (${byMachine.size} máy)</h3>
+                  <button class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="switchHubPillar('fleet')">Chi tiết ↗</button>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:6px;">
+                  ${machineRowsHtml}
+                </div>
+              </div>
+
+              <div class="home-panel" style="padding:16px;">
+                <div class="home-panel-head" style="margin-bottom:10px;">
+                  <h3 class="home-panel-title" style="font-size:14px;">🔀 Dự Án &amp; Kho Git Gần Đây</h3>
+                  <button class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="selectItNav('repos')">Kho Git ↗</button>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:6px;">
+                  ${repoRowsHtml}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+      refreshIcons();
+    }
 
     // -----------------------------------------------------------------
     // MACHINE -> CHROME PROFILE -> CHANNELS FLEET WORKSPACE VIEW

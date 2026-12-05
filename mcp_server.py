@@ -1034,7 +1034,11 @@ async def api_state(request):
     trashed = [p for p in hub.list_trashed_posts() if p["profile_id"] in visible_pids] if has_content else []
     dev_tasks = hub.list_dev_tasks() if has_dev else []
     personal_notes = hub.list_notes(scope="personal", owner_user_id=user["id"]) if has_private else []
-    devices = [d for d in hub.list_device_bindings() if (not d["profile_id"] or d["profile_id"] in visible_pids)] if has_content else []
+    devices = (
+        [d for d in hub.list_device_bindings() if (not d["profile_id"] or auth.can_access_profile(user, d["profile_id"]))]
+        if (has_content or has_dev)
+        else []
+    )
 
     with hub.get_db() as db:
         staff_list = [

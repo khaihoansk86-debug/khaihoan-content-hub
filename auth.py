@@ -30,11 +30,11 @@ ROLE_LABELS = {
 VALID_TABS = ("content", "operation", "dev", "admin", "private_notes")
 
 TAB_LABELS = {
-    "content": "Kế hoạch Content",
-    "operation": "Vận hành (Operation)",
-    "dev": "Dev & IT Hub",
-    "admin": "Quản trị nhân sự",
-    "private_notes": "Góc riêng tư (Private)",
+    "content": "Content Hub",
+    "dev": "IT & Kỹ thuật",
+    "operation": "Phối hợp & Lên sàn",
+    "admin": "Nhân sự & Quản trị",
+    "private_notes": "Sổ tay cá nhân",
 }
 
 DEFAULT_TABS_BY_ROLE = {
