@@ -255,21 +255,34 @@ function renderSelectedProfileChannels() {
 
 function updateServerAuthUI(serverOnline = false) {
   const loggedIn = !!CONFIG.auth_token;
+  const userLabel = CONFIG.staff_name || "Đã đăng nhập";
+  $("btnToggleAuth").style.display = "inline-block";
+
   if (!loggedIn) {
-    $("hubStatus").textContent = "Local Mode";
-    $("hubStatus").className = "badge";
-    $("btnToggleAuth").style.display = "inline-block";
-    $("btnScrapeNow").style.display = "none";
+    $("hubStatus").textContent = serverOnline ? "Local · Server Online" : "Local Mode";
+    $("hubStatus").className = serverOnline ? "badge ok" : "badge";
+    $("serverAuthText").textContent = serverOnline ? "⚪ Chưa đăng nhập (Server Online)" : "⚪ Chưa đăng nhập · Server Offline";
+    $("serverAuthText").style.color = "var(--muted)";
+    $("btnToggleAuth").textContent = "🔐 Đăng nhập";
     $("btnLogout").style.display = "none";
+    $("btnScrapeNow").style.display = "none";
     $("autoScrapeWrap").style.display = "none";
   } else {
-    $("authBox").style.display = "none";
-    $("btnToggleAuth").style.display = "none";
-    $("btnScrapeNow").style.display = "inline-block";
+    $("btnToggleAuth").textContent = "⚙ Đổi Server";
     $("btnLogout").style.display = "inline-block";
+    $("btnScrapeNow").style.display = "inline-block";
     $("autoScrapeWrap").style.display = "flex";
-    $("hubStatus").textContent = serverOnline ? "Server Online" : "Server Offline";
-    $("hubStatus").className = serverOnline ? "badge ok" : "badge";
+    if (serverOnline) {
+      $("hubStatus").textContent = "Server Online";
+      $("hubStatus").className = "badge ok";
+      $("serverAuthText").textContent = `🟢 Online · ${userLabel}`;
+      $("serverAuthText").style.color = "#34d399";
+    } else {
+      $("hubStatus").textContent = "Server Offline";
+      $("hubStatus").className = "badge warn";
+      $("serverAuthText").textContent = `🟡 Mất kết nối Server · ${userLabel}`;
+      $("serverAuthText").style.color = "var(--amber)";
+    }
   }
 }
 
@@ -337,18 +350,16 @@ async function sendHeartbeat(lastAction = "") {
 }
 
 async function checkServerAndSync() {
-  if (!CONFIG.auth_token) {
-    updateServerAuthUI(false);
-    return;
-  }
   const base = (CONFIG.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
+  let online = false;
   try {
-    const r = await fetch(`${base}/health`);
-    updateServerAuthUI(r.ok);
-    if (r.ok) sendHeartbeat();
+    const r = await fetch(`${base}/health`, { cache: "no-store" });
+    online = r.ok;
   } catch (_) {
-    updateServerAuthUI(false);
+    online = false;
   }
+  updateServerAuthUI(online);
+  if (online && CONFIG.auth_token) sendHeartbeat();
 }
 
 // EVENTS
@@ -382,6 +393,7 @@ $("btnLogin").onclick = async () => {
     const data = await r.json();
     if (!r.ok) throw new Error(data.error || "Đăng nhập thất bại");
     CONFIG.auth_token = data.token;
+    CONFIG.staff_name = data.user?.display_name || data.user?.username || "admin";
     await saveConfig();
     $("authBox").style.display = "none";
     toast(`Đã kết nối Server (${data.user.display_name})`);

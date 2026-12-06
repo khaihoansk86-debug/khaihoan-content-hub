@@ -37,33 +37,40 @@
       <div id="channelGroups" class="channel-groups"></div>
     </div>
 
-    <!-- 3. SERVER SYNC & AI OPERATOR (OPTIONAL — COLLAPSIBLE LOGIN) -->
+    <!-- 3. SERVER SYNC & AI OPERATOR (CLEAR ONLINE/LOGIN STATUS + ALWAYS ACCESSIBLE) -->
     <div class="section" style="gap:6px;">
       <div class="sec-title">
-        <span>🔗 Đồng Bộ Server & Trợ Lý AI</span>
+        <span>🔗 Server & Trợ Lý AI</span>
         <span id="scrapeBadge" class="badge">Local</span>
       </div>
 
-      <!-- Collapsible Server Login Form (only shown when user clicks "Đăng nhập Server") -->
+      <!-- Always-visible Server Auth & Health Bar -->
+      <div class="row" style="justify-content:space-between;background:var(--card);border:1px solid var(--border);border-radius:7px;padding:5px 8px;">
+        <span id="serverAuthText" style="font-size:10.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">⚪ Chưa đăng nhập Server</span>
+        <div class="row" style="flex-shrink:0;">
+          <button id="btnToggleAuth" class="mini-btn" title="Mở cấu hình URL Server & Đăng nhập">🔐 Kết nối</button>
+          <button id="btnLogout" class="mini-btn" style="color:var(--red);display:none;" title="Đăng xuất khỏi Server">Thoát</button>
+        </div>
+      </div>
+
+      <!-- Collapsible Server Login Form (accessible anytime via 🔐 Kết nối) -->
       <div id="authBox" style="display:none;flex-direction:column;gap:5px;background:var(--card);padding:7px;border-radius:7px;border:1px solid var(--border);">
         <input id="serverUrlInput" placeholder="http://127.0.0.1:8896">
         <input id="loginUserInput" placeholder="Tên đăng nhập (vd: admin)">
         <input id="loginPassInput" type="password" placeholder="Mật khẩu">
         <div class="row">
-          <button id="btnLogin" class="primary" style="flex:1;">Kết nối Server</button>
+          <button id="btnLogin" class="primary" style="flex:1;">Đăng nhập Server</button>
           <button id="btnCancelAuth" class="mini-btn">Đóng</button>
         </div>
         <div id="authError" style="color:var(--red);font-size:10.5px;display:none;"></div>
       </div>
 
-      <div id="telemetryBox" class="telemetry-box">Chuyển Profile & mở trang hoạt động độc lập. Đăng nhập Server để đồng bộ quản lý tập trung & nhận lệnh Anti.</div>
+      <div id="telemetryBox" class="telemetry-box">Chuyển Profile & mở trang hoạt động độc lập kể cả khi tắt Server.</div>
 
       <div class="row">
-        <button id="btnToggleAuth" class="primary" style="flex:1;display:none;">🔐 Đăng nhập Server</button>
         <button id="btnScrapeNow" class="green" style="flex:1;">🔔 Cào TB</button>
         <button id="btnSyncNow" title="Đồng bộ ngay với Server">🔄 Sync</button>
         <button id="btnOpenHub" title="Mở giao diện Web Content Hub">Hub ↗</button>
-        <button id="btnLogout" class="icon-btn" title="Ngắt kết nối Server" style="display:none;">⏻</button>
       </div>
       <label class="toggle-wrap" id="autoScrapeWrap">
         <input type="checkbox" id="autoScrapeChk">
