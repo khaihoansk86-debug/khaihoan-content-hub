@@ -1,0 +1,609 @@
+#!/usr/bin/env python3
+"""Lightweight TCP bridge: 127.0.0.1:8896 -> 192.168.1.92:8896 (HTTP/WS/SSE)
++ Local Mac Chrome Profile resolver at /_local/chrome-profile?device_id=...
+"""
+import asyncio
+import getpass
+import json
+import os
+import re
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+
+import local_replica as replica
+
+LISTEN_HOST = "127.0.0.1"
+LISTEN_PORT = 8896
+LOCAL_API_PORT = 8897
+DEFAULT_TARGET_HOST = "192.168.1.102"
+DEFAULT_TARGET_PORT = 8896
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bridge_config.json")
+CHANNELS_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile_channels.json")
+PENDING_SCANS: dict = {}
+
+CHROME_DIR = os.path.expanduser("~/Library/Application Support/Google/Chrome")
+
+
+def profile_has_extension(profile_dir: str) -> bool:
+    pref_path = os.path.join(CHROME_DIR, profile_dir, "Preferences")
+    if not os.path.exists(pref_path):
+        return False
+    try:
+        with open(pref_path, "r", encoding="utf-8") as f:
+            pref = json.load(f)
+        for ed in (pref.get("extensions", {}).get("settings", {}) or {}).values():
+            p = str(ed.get("path") or "")
+            n = str((ed.get("manifest") or {}).get("name") or "")
+            if "ContentHub_Chrome_Extension" in p or "Content Hub" in n:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def load_channels_cache():
+    try:
+        with open(CHANNELS_CACHE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_profile_channels(profile_dir: str, channels: list):
+    if not profile_dir:
+        return False
+    cache = load_channels_cache()
+    cache[profile_dir] = channels if isinstance(channels, list) else []
+    with open(CHANNELS_CACHE_PATH, "w", encoding="utf-8") as f:
+        json.dump(cache, f, indent=2, ensure_ascii=False)
+    return True
+
+
+def get_target():
+    try:
+        with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+            cfg = json.load(f)
+        return str(cfg.get("target_host") or DEFAULT_TARGET_HOST), int(cfg.get("target_port") or DEFAULT_TARGET_PORT)
+    except Exception:
+        return DEFAULT_TARGET_HOST, DEFAULT_TARGET_PORT
+
+
+def _sh(cmd):
+    try:
+        return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL).strip()
+    except Exception:
+        return ""
+
+
+_STATIC_HW = None
+
+
+def get_machine_info():
+    global _STATIC_HW
+    if _STATIC_HW is None:
+        ram_bytes = int(_sh(["sysctl", "-n", "hw.memsize"]) or 0)
+        hostname = socket.gethostname().replace(".local", "").strip() or "Mac"
+        _STATIC_HW = {
+            "computer_name": _sh(["scutil", "--get", "ComputerName"]) or hostname,
+            "hostname": hostname,
+            "model": _sh(["sysctl", "-n", "hw.model"]),
+            "chip": _sh(["sysctl", "-n", "machdep.cpu.brand_string"]),
+            "ram_gb": round(ram_bytes / (1024**3)) if ram_bytes else 0,
+            "os_version": f"macOS {_sh(['sw_vers', '-productVersion'])}".strip(),
+            "os_user": getpass.getuser(),
+        }
+    lan_ip = _sh(["ipconfig", "getifaddr", "en0"]) or _sh(["ipconfig", "getifaddr", "en1"])
+    return {**_STATIC_HW, "lan_ip": lan_ip}
+
+
+def scan_profile_from_history(profile_dir: str) -> list:
+    """OS-level zero-install scanner: reads Chrome Profile's History SQLite (read-only copy)
+    to discover owned TikTok/Threads/IG handles & Facebook Pages without needing Extension installed."""
+    hist_path = os.path.join(CHROME_DIR, profile_dir, "History")
+    if not os.path.exists(hist_path):
+        return []
+    tmp_path = os.path.join(tempfile.gettempdir(), f"ch_hist_{re.sub(r'[^a-zA-Z0-9]', '_', profile_dir)}.db")
+    try:
+        shutil.copy2(hist_path, tmp_path)
+        conn = sqlite3.connect(tmp_path)
+        rows = conn.execute(
+            """
+            SELECT url, title, visit_count FROM urls
+            WHERE visit_count >= 3 AND (
+                url LIKE '%tiktok.com/@%' OR
+                url LIKE '%threads.com/@%' OR
+                url LIKE '%threads.net/@%' OR
+                url LIKE '%instagram.com/%' OR
+                url LIKE '%facebook.com/%'
+            )
+            ORDER BY visit_count DESC LIMIT 300
+            """
+        ).fetchall()
+        conn.close()
+    except Exception:
+        return []
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+
+    best_single = {}  # platform -> (visit_count, channel_dict)
+    fb_pages = []
+    seen_fb = set()
+    fb_blocked = {
+        "pages", "reel", "reels", "notifications", "messages", "inbox", "ads",
+        "ad_center", "adsmanager", "bookmarks", "groups", "events", "marketplace",
+        "watch", "gaming", "settings", "help", "privacy", "latest", "stories",
+        "content", "friends", "saved", "memories", "feeds", "photo", "video",
+        "videos", "post", "posts", "profile.php", "business", "meta", "login",
+        "checkpoint", "recover", "professional_dashboard", "home.php", "sharer.php",
+    }
+    ig_blocked = {"explore", "reels", "direct", "accounts", "stories", "p", "reel", "tv"}
+
+    for raw_url, raw_title, vc in rows:
+        clean_url = str(raw_url or "").split("?")[0].split("#")[0].rstrip("/")
+        title = re.sub(r"^\(\d+\)\s*", "", str(raw_title or "")).strip()
+
+        # TikTok own profile root: https://www.tiktok.com/@handle
+        m_tt = re.match(r"^https?://(?:www\.)?tiktok\.com/(@[a-zA-Z0-9._]+)$", clean_url, re.I)
+        if m_tt:
+            handle = m_tt.group(1)
+            prev = best_single.get("tiktok")
+            if not prev or vc > prev[0]:
+                best_single["tiktok"] = (vc, {
+                    "id": f"ch_tiktok_{re.sub(r'[^a-z0-9_]+', '_', handle.lower()).strip('_')}",
+                    "platform": "tiktok",
+                    "name": handle,
+                    "url": f"https://www.tiktok.com/{handle}",
+                    "active": True,
+                    "source": "chrome_history",
+                })
+            continue
+
+        # Threads own profile root: https://www.threads.com/@handle
+        m_th = re.match(r"^https?://(?:www\.)?threads\.(?:com|net)/(@[a-zA-Z0-9._]+)$", clean_url, re.I)
+        if m_th:
+            handle = m_th.group(1)
+            prev = best_single.get("threads")
+            if not prev or vc > prev[0]:
+                best_single["threads"] = (vc, {
+                    "id": f"ch_threads_{re.sub(r'[^a-z0-9_]+', '_', handle.lower()).strip('_')}",
+                    "platform": "threads",
+                    "name": handle,
+                    "url": f"https://www.threads.com/{handle}",
+                    "active": True,
+                    "source": "chrome_history",
+                })
+            continue
+
+        # Instagram own profile root: https://www.instagram.com/handle
+        m_ig = re.match(r"^https?://(?:www\.)?instagram\.com/([a-zA-Z0-9._]+)$", clean_url, re.I)
+        if m_ig and m_ig.group(1).lower() not in ig_blocked and vc >= 5:
+            handle = "@" + m_ig.group(1)
+            prev = best_single.get("ig")
+            if not prev or vc > prev[0]:
+                best_single["ig"] = (vc, {
+                    "id": f"ch_ig_{re.sub(r'[^a-z0-9_]+', '_', handle.lower()).strip('_')}",
+                    "platform": "ig",
+                    "name": handle,
+                    "url": f"https://www.instagram.com/{m_ig.group(1)}/",
+                    "active": True,
+                    "source": "chrome_history",
+                })
+            continue
+
+        # Facebook Page root: https://www.facebook.com/<slug> with high visit_count (>= 10)
+        m_fb = re.match(r"^https?://(?:www\.)?facebook\.com/([a-zA-Z0-9._-]+)$", clean_url, re.I)
+        if m_fb and vc >= 10:
+            slug = m_fb.group(1)
+            if slug.lower() not in fb_blocked and slug.lower() not in seen_fb:
+                seen_fb.add(slug.lower())
+                page_name = re.sub(r"\s*\|\s*Facebook.*$", "", title, flags=re.I).strip()
+                if not page_name or page_name.lower() == "facebook":
+                    page_name = slug
+                fb_pages.append({
+                    "id": f"ch_fb_{re.sub(r'[^a-z0-9_]+', '_', slug.lower()).strip('_')[:40]}",
+                    "platform": "fb",
+                    "name": page_name,
+                    "url": f"https://www.facebook.com/{slug}",
+                    "asset_id": slug if re.match(r"^\d{8,}$", slug) else "",
+                    "active": True,
+                    "source": "chrome_history",
+                })
+
+    out = fb_pages[:15]
+    for plat in ("threads", "tiktok", "ig"):
+        if plat in best_single:
+            out.append(best_single[plat][1])
+    return out
+
+
+def merge_profile_channels(cached: list, from_history: list) -> list:
+    by_key = {}
+    for ch in from_history or []:
+        key = f"{ch.get('platform')}|{str(ch.get('url') or ch.get('name')).lower().rstrip('/')}"
+        by_key[key] = ch
+    for ch in cached or []:
+        key = f"{ch.get('platform')}|{str(ch.get('url') or ch.get('name')).lower().rstrip('/')}"
+        by_key[key] = ch  # DOM-scanned data takes priority over history
+    return list(by_key.values())
+
+
+def read_chrome_profiles():
+    ls_path = os.path.join(CHROME_DIR, "Local State")
+    if not os.path.exists(ls_path):
+        return []
+    try:
+        with open(ls_path, "r", encoding="utf-8") as f:
+            ls = json.load(f)
+    except Exception:
+        return []
+    info = ls.get("profile", {}).get("info_cache", {})
+    out = []
+    minfo = get_machine_info()
+    host_name = minfo["computer_name"]
+    ch_cache = load_channels_cache()
+    for pdir, meta in info.items():
+        name = (meta.get("name") or pdir).strip()
+        slug = re.sub(r"[^a-z0-9]+", "_", pdir.lower()).strip("_") or "default"
+        merged_ch = merge_profile_channels(ch_cache.get(pdir, []), scan_profile_from_history(pdir))
+        out.append({
+            "machine_name": host_name,
+            "machine_info": minfo,
+            "chrome_profile_dir": pdir,
+            "chrome_profile_name": name,
+            "gaia_name": (meta.get("gaia_name") or "").strip(),
+            "email": (meta.get("user_name") or "").strip(),
+            "stable_device_id": f"mac_{slug}",
+            "machine_label": f"{host_name} · {name} ({pdir})",
+            "channels": merged_ch,
+        })
+    return out
+
+
+CHROME_BIN = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+
+
+def open_chrome_profile(profile_dir: str, url: str = ""):
+    valid_dirs = {p["chrome_profile_dir"] for p in read_chrome_profiles()}
+    if profile_dir not in valid_dirs:
+        return {"ok": False, "error": f"Profile không tồn tại: {profile_dir}"}
+    if os.path.exists(CHROME_BIN):
+        args = [CHROME_BIN, f"--profile-directory={profile_dir}"]
+        if url and url.startswith(("http://", "https://")):
+            args.append(url)
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Bring Chrome to front cleanly
+        subprocess.Popen(["osascript", "-e", 'tell application "Google Chrome" to activate'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        args = ["open", "-na", "Google Chrome", "--args", f"--profile-directory={profile_dir}"]
+        if url and url.startswith(("http://", "https://")):
+            args.append(url)
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return {"ok": True, "opened": profile_dir, "url": url}
+
+
+def resolve_chrome_profile(device_id: str):
+    profiles = read_chrome_profiles()
+    if not device_id:
+        return {"found": False, "profiles": profiles}
+    needle = device_id.encode("utf-8", errors="ignore")
+    for prof in profiles:
+        pdir = prof["chrome_profile_dir"]
+        ext_root = os.path.join(CHROME_DIR, pdir, "Local Extension Settings")
+        if not os.path.isdir(ext_root):
+            continue
+        for root, _, files in os.walk(ext_root):
+            for fn in files:
+                fp = os.path.join(root, fn)
+                try:
+                    with open(fp, "rb") as f:
+                        if needle in f.read():
+                            return {"found": True, **prof}
+                except Exception:
+                    pass
+    return {"found": False, "device_id": device_id, "profiles": profiles}
+
+
+def build_http_json(data, status="200 OK"):
+    body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+    headers = (
+        f"HTTP/1.1 {status}\r\n"
+        f"Content-Type: application/json; charset=utf-8\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        f"Access-Control-Allow-Origin: *\r\n"
+        f"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+        f"Access-Control-Allow-Headers: *\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("utf-8")
+    return headers + body
+
+
+async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    try:
+        while True:
+            data = await reader.read(65536)
+            if not data:
+                break
+            writer.write(data)
+            await writer.drain()
+    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError, OSError):
+        pass
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+
+
+async def handle_client(
+    client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter
+) -> None:
+    try:
+        first_chunk = await asyncio.wait_for(client_reader.read(4096), timeout=10.0)
+    except Exception:
+        client_writer.close()
+        return
+
+    if not first_chunk:
+        client_writer.close()
+        return
+
+    # Local Mac Chrome Profile resolver endpoint
+    if first_chunk.startswith((b"GET /_local/", b"OPTIONS /_local/")):
+        try:
+            first_line = first_chunk.split(b"\r\n", 1)[0].decode("utf-8", errors="ignore")
+            parts = first_line.split(" ")
+            method = parts[0] if len(parts) > 0 else "GET"
+            raw_path = parts[1] if len(parts) > 1 else "/"
+            if method == "OPTIONS":
+                client_writer.write(build_http_json({"ok": True}))
+            else:
+                parsed = urllib.parse.urlparse(raw_path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if parsed.path == "/_local/chrome-profile":
+                    dev_id = (qs.get("device_id") or [""])[0]
+                    res = resolve_chrome_profile(dev_id)
+                    client_writer.write(build_http_json(res))
+                elif parsed.path == "/_local/chrome-profiles":
+                    client_writer.write(build_http_json({"profiles": read_chrome_profiles()}))
+                elif parsed.path == "/_local/open-profile":
+                    pdir = (qs.get("dir") or [""])[0]
+                    client_writer.write(build_http_json(open_chrome_profile(pdir)))
+                else:
+                    client_writer.write(build_http_json({"error": "not found"}, "404 Not Found"))
+            await client_writer.drain()
+        finally:
+            client_writer.close()
+        return
+
+    # Standard raw TCP forward to Content Hub Windows Server (hot-reloads bridge_config.json)
+    target_host, target_port = get_target()
+    try:
+        remote_reader, remote_writer = await asyncio.wait_for(
+            asyncio.open_connection(target_host, target_port), timeout=10.0
+        )
+    except Exception:
+        try:
+            client_writer.close()
+        except Exception:
+            pass
+        return
+
+    try:
+        remote_writer.write(first_chunk)
+        await remote_writer.drain()
+    except Exception:
+        client_writer.close()
+        remote_writer.close()
+        return
+
+    t1 = asyncio.create_task(pipe(client_reader, remote_writer))
+    t2 = asyncio.create_task(pipe(remote_reader, client_writer))
+    await asyncio.wait([t1, t2], return_when=asyncio.FIRST_COMPLETED)
+    for t in (t1, t2):
+        if not t.done():
+            t.cancel()
+    for w in (client_writer, remote_writer):
+        try:
+            w.close()
+        except Exception:
+            pass
+
+
+async def handle_local_api(
+    client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter
+) -> None:
+    try:
+        raw = await asyncio.wait_for(client_reader.read(65536), timeout=5.0)
+        if not raw:
+            return
+        head_bytes, _, body_bytes = raw.partition(b"\r\n\r\n")
+        head_text = head_bytes.decode("utf-8", errors="ignore")
+        lines = head_text.split("\r\n")
+        parts = lines[0].split(" ") if lines else []
+        method = parts[0] if len(parts) > 0 else "GET"
+        raw_path = parts[1] if len(parts) > 1 else "/"
+
+        # Read remaining body if Content-Length exceeds first chunk
+        content_len = 0
+        for ln in lines[1:]:
+            if ln.lower().startswith("content-length:"):
+                try:
+                    content_len = int(ln.split(":", 1)[1].strip())
+                except Exception:
+                    content_len = 0
+        while len(body_bytes) < content_len:
+            more = await asyncio.wait_for(client_reader.read(65536), timeout=5.0)
+            if not more:
+                break
+            body_bytes += more
+
+        if method == "OPTIONS":
+            client_writer.write(build_http_json({"ok": True}))
+        else:
+            parsed = urllib.parse.urlparse(raw_path)
+            qs = urllib.parse.parse_qs(parsed.query)
+            if parsed.path == "/_local/chrome-profile":
+                dev_id = (qs.get("device_id") or [""])[0]
+                client_writer.write(build_http_json(resolve_chrome_profile(dev_id)))
+            elif parsed.path == "/_local/chrome-profiles":
+                client_writer.write(build_http_json({"profiles": read_chrome_profiles()}))
+            elif parsed.path == "/_local/open-profile":
+                pdir = (qs.get("dir") or [""])[0]
+                url = (qs.get("url") or [""])[0]
+                client_writer.write(build_http_json(open_chrome_profile(pdir, url)))
+            elif parsed.path == "/_local/profile-channels" and method == "POST":
+                payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}")
+                ok = save_profile_channels(
+                    str(payload.get("chrome_profile_dir") or ""),
+                    payload.get("channels") or [],
+                )
+                client_writer.write(build_http_json({"ok": ok}))
+            elif parsed.path == "/_local/profile-channels":
+                client_writer.write(build_http_json({"channels_by_profile": load_channels_cache()}))
+            elif parsed.path == "/_local/auto-scan" and method == "POST":
+                payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}")
+                pdir = str(payload.get("dir") or "").strip()
+                if not pdir:
+                    client_writer.write(build_http_json({"ok": False, "error": "Thiếu dir"}, "400 Bad Request"))
+                else:
+                    # Instant OS-level scan (zero extension install required!)
+                    hist_channels = scan_profile_from_history(pdir)
+                    merged = merge_profile_channels(load_channels_cache().get(pdir, []), hist_channels)
+                    if merged:
+                        save_profile_channels(pdir, merged)
+                    has_ext = profile_has_extension(pdir)
+                    if has_ext:
+                        PENDING_SCANS[pdir] = {
+                            "dir": pdir,
+                            "hub_url": str(payload.get("hub_url") or "http://127.0.0.1:8896"),
+                            "auth_token": str(payload.get("auth_token") or ""),
+                        }
+                        open_chrome_profile(pdir)
+                    client_writer.write(build_http_json({
+                        "ok": True,
+                        "dir": pdir,
+                        "has_extension": has_ext,
+                        "count": len(merged),
+                        "channels": merged,
+                    }))
+            elif parsed.path == "/_local/pending-scan":
+                pdir = (qs.get("dir") or [""])[0]
+                job = PENDING_SCANS.pop(pdir, None) if pdir else None
+                client_writer.write(build_http_json({"pending": bool(job), "job": job}))
+            elif parsed.path == "/_local/hub/status":
+                client_writer.write(build_http_json(replica.get_local_status()))
+            elif parsed.path == "/_local/hub/state":
+                client_writer.write(build_http_json(replica.get_local_state()))
+            elif parsed.path == "/_local/hub/selectors":
+                client_writer.write(build_http_json(replica.get_selectors()))
+            elif parsed.path == "/_local/hub/dom-drift" and method == "POST":
+                payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}")
+                res = replica.record_dom_drift(
+                    platform=str(payload.get("platform") or ""),
+                    action=str(payload.get("action") or ""),
+                    missing_key=str(payload.get("missing_key") or ""),
+                    url=str(payload.get("url") or ""),
+                    snapshot=payload.get("snapshot") or {},
+                    auth_token=str(payload.get("auth_token") or ""),
+                )
+                client_writer.write(build_http_json(res))
+            elif parsed.path == "/_local/hub/enqueue" and method == "POST":
+                payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}")
+                res = replica.enqueue_outbox(
+                    method=str(payload.get("method") or "POST"),
+                    path=str(payload.get("path") or "/api/devices/sync"),
+                    payload=payload.get("payload") or {},
+                    auth_token=str(payload.get("auth_token") or ""),
+                    note=str(payload.get("note") or ""),
+                )
+                client_writer.write(build_http_json(res))
+            elif parsed.path == "/_local/hub/sync-now" and method == "POST":
+                payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}")
+                tok = str(payload.get("auth_token") or "")
+                if tok:
+                    replica.save_auth_token(tok)
+                th, tp = get_target()
+                base_url = f"http://{th}:{tp}"
+                pushed = await asyncio.to_thread(replica.flush_outbox, base_url)
+                pulled = await asyncio.to_thread(replica.pull_server_snapshot, base_url, tok)
+                client_writer.write(build_http_json({"ok": bool(pulled.get("ok")), "pushed": pushed, "pulled": pulled, "status": replica.get_local_status()}))
+            else:
+                client_writer.write(build_http_json({"error": "not found"}, "404 Not Found"))
+        await client_writer.drain()
+    except Exception:
+        pass
+    finally:
+        try:
+            client_writer.close()
+        except Exception:
+            pass
+
+
+async def background_sync_loop(stop: asyncio.Event) -> None:
+    """Every 30s: check if Windows Content Hub Server is reachable -> flush offline outbox -> pull latest skills/posts/knowledge."""
+    tick = 0
+    while not stop.is_set():
+        try:
+            th, tp = get_target()
+            base_url = f"http://{th}:{tp}"
+            # Quick health check
+            def _check_and_sync(do_pull: bool):
+                try:
+                    urllib.request.urlopen(f"{base_url}/health", timeout=2.5).read()
+                    replica.set_meta("server_online", "1")
+                except Exception:
+                    replica.set_meta("server_online", "0")
+                    return
+                replica.flush_outbox(base_url)
+                if do_pull:
+                    replica.pull_server_snapshot(base_url)
+
+            await asyncio.to_thread(_check_and_sync, tick % 2 == 0)
+            tick += 1
+        except Exception:
+            pass
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=30.0)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def main() -> None:
+    server = await asyncio.start_server(
+        handle_client, LISTEN_HOST, LISTEN_PORT, reuse_address=True
+    )
+    local_server = await asyncio.start_server(
+        handle_local_api, LISTEN_HOST, LOCAL_API_PORT, reuse_address=True
+    )
+    th, tp = get_target()
+    print(
+        f"Bridge listening on {LISTEN_HOST}:{LISTEN_PORT} -> {th}:{tp} | Local API + Shadow DB on {LISTEN_HOST}:{LOCAL_API_PORT}",
+        flush=True,
+    )
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    sync_task = asyncio.create_task(background_sync_loop(stop))
+    async with server, local_server:
+        await stop.wait()
+    sync_task.cancel()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        sys.exit(0)

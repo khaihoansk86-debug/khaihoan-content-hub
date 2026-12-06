@@ -2016,6 +2016,56 @@ async def api_devices_sync(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_selectors_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    return JSONResponse({"selectors": hub.get_remote_selectors()})
+
+
+async def api_selectors_save(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_users(user):
+        return JSONResponse({"error": "Chỉ Admin mới được cập nhật Remote Selectors."}, status_code=403)
+    try:
+        body = await request.json()
+        sel = body.get("selectors") if isinstance(body.get("selectors"), dict) else body
+        res = hub.save_remote_selectors(sel)
+        hub.log_activity(user["display_name"], "selectors_updated", "system", "platform_selectors", f"Cập nhật Remote Selectors v{res.get('version','')}", user_id=user["id"])
+        return JSONResponse({"ok": True, "selectors": res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dom_drift_post(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        res = hub.record_dom_drift_alert(
+            platform=str(body.get("platform") or ""),
+            action=str(body.get("action") or ""),
+            missing_key=str(body.get("missing_key") or ""),
+            url=str(body.get("url") or ""),
+            staff_name=user["display_name"],
+            snapshot=body.get("snapshot") if isinstance(body.get("snapshot"), dict) else {},
+        )
+        hub.log_activity(user["display_name"], "dom_drift", "system", res["platform"], f"⚠ DOM_DRIFT [{res['platform']}] {res['action']} thiếu {res['missing_key']}", user_id=user["id"])
+        return JSONResponse({"ok": True, "alert": res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dom_drift_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    return JSONResponse({"alerts": hub.list_dom_drift_alerts(limit=30)})
+
+
 async def api_devices_list(request):
     user, err = _require_user(request)
     if err:
@@ -2461,6 +2511,10 @@ routes = [
     Route("/api/devices/{device_id}", api_devices_patch, methods=["PATCH"]),
     Route("/api/devices/{device_id}", api_devices_delete, methods=["DELETE"]),
     Route("/api/telemetry", api_telemetry_report, methods=["GET"]),
+    Route("/api/selectors", api_selectors_get, methods=["GET"]),
+    Route("/api/selectors", api_selectors_save, methods=["POST"]),
+    Route("/api/dom-drift", api_dom_drift_post, methods=["POST"]),
+    Route("/api/dom-drift", api_dom_drift_list, methods=["GET"]),
     Route("/api/skills", api_skills_list, methods=["GET"]),
     Route("/api/skills", api_skills_upsert, methods=["POST"]),
     Route("/api/skills/{sid}", api_skills_delete, methods=["DELETE"]),

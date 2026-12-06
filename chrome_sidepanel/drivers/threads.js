@@ -70,19 +70,21 @@
 
   async function injectPost({ caption, media_files, auth_token }) {
     const notes = [];
+    const sel = await C.getSelectors("threads");
+    const boxSels = sel.textbox_selectors || [
+      'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
+      'div[role="textbox"][contenteditable="true"]',
+      'div[contenteditable="true"]',
+    ];
     if (!document.querySelector('div[role="textbox"][contenteditable="true"]')) {
-      const btn = C.clickButtonByText(["what’s new?", "what's new?", "có gì mới?", "new thread", "post"]);
+      const btn = C.clickButtonByText(sel.composer_open_texts || ["what’s new?", "what's new?", "có gì mới?", "new thread", "post"]);
       if (btn) {
         notes.push("✓ Đã mở khung New Thread.");
         await C.waitMs(900);
       }
     }
-    const mNotes = await C.injectMediaFiles(media_files, auth_token);
-    const cNotes = await C.injectCaptionText(caption, [
-      'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
-      'div[role="textbox"][contenteditable="true"]',
-      'div[contenteditable="true"]',
-    ]);
+    const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input);
+    const cNotes = await C.injectCaptionText(caption, boxSels);
     return { success: true, platform: "threads", notes: [...notes, ...mNotes, ...cNotes] };
   }
 

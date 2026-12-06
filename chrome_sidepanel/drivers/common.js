@@ -112,7 +112,8 @@
         fileInput.dispatchEvent(new Event("input", { bubbles: true }));
         notes.push(`✓ Đã nạp ${loadedCount} file media.`);
       } else {
-        notes.push("⚠ Chưa thấy ô tải file — hãy mở form tạo bài trước.");
+        reportDomDrift(detectPlatform(), "inject_media", customSelector || 'input[type="file"]');
+        notes.push("⚠ Chưa thấy ô tải file — đã gửi cảnh báo DOM_DRIFT về Server.");
       }
     } catch (e) {
       notes.push("⚠ Lỗi nạp media: " + e.message);
@@ -145,14 +146,68 @@
       }
       notes.push("✓ Đã điền caption.");
     } else {
+      reportDomDrift(detectPlatform(), "inject_caption", (list || []).join(" | ").slice(0, 120));
       try {
         await navigator.clipboard.writeText(caption);
-        notes.push("⚠ Chưa thấy ô chữ → đã copy caption vào Clipboard (Cmd+V).");
+        notes.push("⚠ Chưa thấy ô chữ (đã báo DOM_DRIFT về Server) → đã copy caption vào Clipboard.");
       } catch (_) {
-        notes.push("⚠ Chưa tìm thấy ô nhập caption.");
+        notes.push("⚠ Chưa tìm thấy ô nhập caption (đã báo DOM_DRIFT).");
       }
     }
     return notes;
+  }
+
+  let _cachedSelectors = null;
+  let _selectorsFetchedAt = 0;
+
+  async function getSelectors(plat) {
+    const now = Date.now();
+    if (!_cachedSelectors || now - _selectorsFetchedAt > 60000) {
+      try {
+        const res = await new Promise(resolve => {
+          chrome.runtime.sendMessage({ action: "GET_REMOTE_SELECTORS" }, r => resolve(r || null));
+        });
+        if (res && typeof res === "object") {
+          _cachedSelectors = res;
+          _selectorsFetchedAt = now;
+        }
+      } catch (_) {}
+    }
+    return (_cachedSelectors && _cachedSelectors[plat]) || {};
+  }
+
+  function captureDomSnapshot() {
+    const buttons = [...document.querySelectorAll('button, div[role="button"], a[role="button"]')]
+      .map(el => (el.innerText || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim())
+      .filter(t => t && t.length <= 60)
+      .slice(0, 25);
+    const inputs = [...document.querySelectorAll('input:not([type="hidden"]), textarea, div[role="textbox"][contenteditable="true"], div[contenteditable="true"]')]
+      .map(el => ({
+        tag: el.tagName.toLowerCase(),
+        role: el.getAttribute("role") || "",
+        aria: el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("aria-placeholder") || "",
+        cls: (el.className || "").toString().slice(0, 60),
+      }))
+      .slice(0, 15);
+    return {
+      title: document.title,
+      url: window.location.href,
+      buttons: Array.from(new Set(buttons)),
+      inputs,
+    };
+  }
+
+  function reportDomDrift(platform, action, missingKey) {
+    try {
+      chrome.runtime.sendMessage({
+        action: "REPORT_DOM_DRIFT",
+        platform: platform || detectPlatform(),
+        failedAction: action,
+        missingKey,
+        url: window.location.href,
+        snapshot: captureDomSnapshot(),
+      });
+    } catch (_) {}
   }
 
   window.CHCommon = {
@@ -165,6 +220,9 @@
     clickButtonByText,
     injectMediaFiles,
     injectCaptionText,
+    getSelectors,
+    captureDomSnapshot,
+    reportDomDrift,
   };
   window.CHDrivers = window.CHDrivers || {};
 })();

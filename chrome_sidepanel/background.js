@@ -771,4 +771,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
+  if (msg?.action === "GET_REMOTE_SELECTORS") {
+    fetch("http://127.0.0.1:8897/_local/hub/selectors", { cache: "no-store" })
+      .then(r => (r.ok ? r.json() : {}))
+      .then(data => sendResponse(data))
+      .catch(() => sendResponse({}));
+    return true;
+  }
+  if (msg?.action === "REPORT_DOM_DRIFT") {
+    getCfg().then(cfg => {
+      fetch("http://127.0.0.1:8897/_local/hub/dom-drift", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: msg.platform || "",
+          action: msg.failedAction || "",
+          missing_key: msg.missingKey || "",
+          url: msg.url || "",
+          snapshot: msg.snapshot || {},
+          auth_token: cfg?.auth_token || "",
+        }),
+      }).catch(() => {});
+    });
+    sendResponse({ ok: true });
+    return true;
+  }
 });

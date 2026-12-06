@@ -132,20 +132,21 @@
 
   async function injectPost({ caption, media_files, auth_token }) {
     const notes = [];
-    // If on a Fanpage / Business Suite home and composer is not open, try clicking Create Post
-    if (!document.querySelector('div[role="textbox"][contenteditable="true"]')) {
-      const btn = C.clickButtonByText(["tạo bài viết", "create post", "bạn đang nghĩ gì"]);
+    const sel = await C.getSelectors("fb");
+    const boxSels = sel.textbox_selectors || [
+      'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
+      'div[role="textbox"][contenteditable="true"]',
+      'div[contenteditable="true"]',
+    ];
+    if (!document.querySelector(boxSels[0]) && !document.querySelector('div[role="textbox"][contenteditable="true"]')) {
+      const btn = C.clickButtonByText(sel.composer_open_texts || ["tạo bài viết", "create post", "bạn đang nghĩ gì"]);
       if (btn) {
         notes.push("✓ Đã mở khung Tạo bài viết.");
         await C.waitMs(1200);
       }
     }
-    const mNotes = await C.injectMediaFiles(media_files, auth_token);
-    const cNotes = await C.injectCaptionText(caption, [
-      'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
-      'div[role="textbox"][contenteditable="true"]',
-      'div[contenteditable="true"]',
-    ]);
+    const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input);
+    const cNotes = await C.injectCaptionText(caption, boxSels);
     return { success: true, platform: "fb", notes: [...notes, ...mNotes, ...cNotes] };
   }
 

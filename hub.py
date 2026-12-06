@@ -280,6 +280,24 @@ def get_db(db_path: Path = DB_PATH):
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS remote_kv_config (
+            key TEXT PRIMARY KEY,
+            value_json TEXT DEFAULT '{}',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS dom_drift_alerts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            platform TEXT NOT NULL,
+            action TEXT NOT NULL,
+            missing_key TEXT DEFAULT '',
+            url TEXT DEFAULT '',
+            staff_name TEXT DEFAULT '',
+            snapshot_json TEXT DEFAULT '{}',
+            status TEXT DEFAULT 'open',
+            created_at TEXT NOT NULL
+        );
         """
     )
     # Lightweight schema migrations for existing databases
@@ -2084,6 +2102,58 @@ def delete_device_binding(device_id: str, db_path: Path = DB_PATH) -> dict[str, 
         if cur.rowcount == 0:
             raise KeyError(f"Không tìm thấy thiết bị '{device_id}'")
     return {"deleted": device_id}
+
+
+def get_remote_selectors(db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        row = db.execute("SELECT value_json, updated_at FROM remote_kv_config WHERE key='platform_selectors'").fetchone()
+    if row:
+        try:
+            data = json.loads(row["value_json"] or "{}")
+            data["updated_at"] = row["updated_at"]
+            return data
+        except Exception:
+            pass
+    return {"version": "default", "updated_at": ""}
+
+
+def save_remote_selectors(selectors: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
+    now = _now()
+    payload = dict(selectors or {})
+    payload.setdefault("version", now)
+    with get_db(db_path) as db:
+        db.execute(
+            "INSERT INTO remote_kv_config(key, value_json, updated_at) VALUES('platform_selectors', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+            (json.dumps(payload, ensure_ascii=False), now),
+        )
+    return {**payload, "updated_at": now}
+
+
+def record_dom_drift_alert(
+    platform: str, action: str, missing_key: str = "", url: str = "", staff_name: str = "", snapshot: dict[str, Any] | None = None, db_path: Path = DB_PATH
+) -> dict[str, Any]:
+    now = _now()
+    with get_db(db_path) as db:
+        cur = db.execute(
+            "INSERT INTO dom_drift_alerts(platform, action, missing_key, url, staff_name, snapshot_json, status, created_at) VALUES(?,?,?,?,?,?,'open',?)",
+            (platform, action, missing_key, url[:400], staff_name, json.dumps(snapshot or {}, ensure_ascii=False), now),
+        )
+        aid = cur.lastrowid
+    return {"id": aid, "platform": platform, "action": action, "missing_key": missing_key, "created_at": now}
+
+
+def list_dom_drift_alerts(limit: int = 30, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    with get_db(db_path) as db:
+        rows = db.execute("SELECT * FROM dom_drift_alerts ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["snapshot"] = json.loads(d.pop("snapshot_json", "{}") or "{}")
+        except Exception:
+            d["snapshot"] = {}
+        out.append(d)
+    return out
 
 
 def get_telemetry_report(profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:

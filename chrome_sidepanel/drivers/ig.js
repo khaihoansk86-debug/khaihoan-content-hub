@@ -52,20 +52,22 @@
 
   async function injectPost({ caption, media_files, auth_token }) {
     const notes = [];
+    const sel = await C.getSelectors("ig");
+    const boxSels = sel.textbox_selectors || [
+      'div[aria-label*="Write a caption"]',
+      'div[aria-label*="Viết chú thích"]',
+      'div[role="textbox"][contenteditable="true"]',
+      "textarea",
+    ];
     if (!document.querySelector('input[type="file"]') && !document.querySelector('div[role="textbox"][contenteditable="true"]')) {
-      const btn = C.clickButtonByText(["create", "tạo", "new post", "bài viết mới"]);
+      const btn = C.clickButtonByText(sel.composer_open_texts || ["create", "tạo", "new post", "bài viết mới"]);
       if (btn) {
         notes.push("✓ Đã mở hộp thoại Tạo bài IG.");
         await C.waitMs(1000);
       }
     }
-    const mNotes = await C.injectMediaFiles(media_files, auth_token);
-    const cNotes = await C.injectCaptionText(caption, [
-      'div[aria-label*="Write a caption"]',
-      'div[aria-label*="Viết chú thích"]',
-      'div[role="textbox"][contenteditable="true"]',
-      "textarea",
-    ]);
+    const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input);
+    const cNotes = await C.injectCaptionText(caption, boxSels);
     return { success: true, platform: "ig", notes: [...notes, ...mNotes, ...cNotes] };
   }
 

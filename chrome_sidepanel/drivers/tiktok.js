@@ -62,8 +62,9 @@
   }
 
   async function injectPost({ caption, media_files, auth_token }) {
-    const mNotes = await C.injectMediaFiles(media_files, auth_token, 'input[type="file"]');
-    const cNotes = await C.injectCaptionText(caption, [
+    const sel = await C.getSelectors("tiktok");
+    const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input || 'input[type="file"]');
+    const cNotes = await C.injectCaptionText(caption, sel.textbox_selectors || [
       'div.public-DraftEditor-content[contenteditable="true"]',
       'div[role="textbox"][contenteditable="true"]',
       'div[contenteditable="true"]',
