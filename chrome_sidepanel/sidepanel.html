@@ -2,65 +2,70 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>Content Hub v3.2</title>
+  <title>Content Hub v3.3</title>
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
   <header>
     <h1><span>⚡</span> Content Hub</h1>
     <div class="row">
-      <span id="hubStatus" class="badge">Offline</span>
+      <span id="hubStatus" class="badge">Local Mode</span>
       <span id="platBadge" class="badge">—</span>
     </div>
   </header>
 
-  <!-- 0. LOGIN -->
-  <div id="authSection" class="section">
-    <div class="sec-title"><span>🔐 Đăng nhập Content Hub</span></div>
-    <input id="serverUrlInput" placeholder="http://127.0.0.1:8896">
-    <input id="loginUserInput" placeholder="Tên đăng nhập (vd: admin)">
-    <input id="loginPassInput" type="password" placeholder="Mật khẩu">
-    <button id="btnLogin" class="primary">Đăng nhập & Kết nối</button>
-    <div id="authError" style="color:var(--red);font-size:11px;display:none;"></div>
-  </div>
-
-  <!-- MAIN COMPACT UI -->
-  <div id="mainApp" style="display:none;flex-direction:column;gap:8px;">
+  <!-- MAIN COMPACT UI — ALWAYS VISIBLE (NO LOGIN WALL FOR LOCAL PROFILE/CHANNEL SWITCHING) -->
+  <div id="mainApp" style="display:flex;flex-direction:column;gap:8px;">
     <!-- 1. LOCAL MACHINE CHROME PROFILE DROPDOWN -->
     <div class="section">
       <div class="sec-title">
         <span>🖥️ Profile Chrome Máy Này</span>
-        <span id="syncStateBadge" class="badge ok">🟢 Online</span>
+        <span id="syncStateBadge" class="badge ok">🟢 Sẵn sàng</span>
       </div>
       <div class="row">
         <select id="localProfileSelect" style="flex:1;font-weight:700;" title="Chọn Profile trên máy này để xem các trang bên trong"></select>
-        <button id="btnLogout" class="icon-btn" title="Đăng xuất">⏻</button>
       </div>
       <div id="profileMeta" class="profile-sub" style="padding:0 2px;">—</div>
     </div>
 
-    <!-- 2. CHANNELS OF SELECTED PROFILE (CLICK TO JUMP INTO THAT PROFILE + TAB) -->
+    <!-- 2. CHANNELS OF SELECTED PROFILE (WORKS 100% OFFLINE / LOCAL) -->
     <div class="section">
       <div class="sec-title">
         <span id="channelsTitle">📌 Kênh Trong Profile Này</span>
-        <button id="btnDeepScan" class="mini-btn" title="Quét Fanpage FB, Threads, TikTok, IG của Profile đang mở">🔍 Quét kênh</button>
+        <button id="btnDeepScan" class="mini-btn" title="Quét Fanpage FB, Threads, TikTok, IG">🔍 Quét kênh</button>
       </div>
       <div id="channelGroups" class="channel-groups"></div>
     </div>
 
-    <!-- 3. AI ASSISTANT SENSOR & TELEMETRY BAR -->
+    <!-- 3. SERVER SYNC & AI OPERATOR (OPTIONAL — COLLAPSIBLE LOGIN) -->
     <div class="section" style="gap:6px;">
       <div class="sec-title">
-        <span>🤖 Trợ Lý AI · Thông Báo</span>
-        <span id="scrapeBadge" class="badge">Chưa cào</span>
+        <span>🔗 Đồng Bộ Server & Trợ Lý AI</span>
+        <span id="scrapeBadge" class="badge">Local</span>
       </div>
-      <div id="telemetryBox" class="telemetry-box">Sẵn sàng nhận lệnh từ Anti (cào TB, đọc/trả comment, hẹn giờ đăng bài, check lịch).</div>
+
+      <!-- Collapsible Server Login Form (only shown when user clicks "Đăng nhập Server") -->
+      <div id="authBox" style="display:none;flex-direction:column;gap:5px;background:var(--card);padding:7px;border-radius:7px;border:1px solid var(--border);">
+        <input id="serverUrlInput" placeholder="http://127.0.0.1:8896">
+        <input id="loginUserInput" placeholder="Tên đăng nhập (vd: admin)">
+        <input id="loginPassInput" type="password" placeholder="Mật khẩu">
+        <div class="row">
+          <button id="btnLogin" class="primary" style="flex:1;">Kết nối Server</button>
+          <button id="btnCancelAuth" class="mini-btn">Đóng</button>
+        </div>
+        <div id="authError" style="color:var(--red);font-size:10.5px;display:none;"></div>
+      </div>
+
+      <div id="telemetryBox" class="telemetry-box">Chuyển Profile & mở trang hoạt động độc lập. Đăng nhập Server để đồng bộ quản lý tập trung & nhận lệnh Anti.</div>
+
       <div class="row">
+        <button id="btnToggleAuth" class="primary" style="flex:1;display:none;">🔐 Đăng nhập Server</button>
         <button id="btnScrapeNow" class="green" style="flex:1;">🔔 Cào TB</button>
         <button id="btnSyncNow" title="Đồng bộ ngay với Server">🔄 Sync</button>
         <button id="btnOpenHub" title="Mở giao diện Web Content Hub">Hub ↗</button>
+        <button id="btnLogout" class="icon-btn" title="Ngắt kết nối Server" style="display:none;">⏻</button>
       </div>
-      <label class="toggle-wrap">
+      <label class="toggle-wrap" id="autoScrapeWrap">
         <input type="checkbox" id="autoScrapeChk">
         <span>Tự cào thông báo nhẹ mỗi 15 phút (chỉ tab đang mở)</span>
       </label>

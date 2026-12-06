@@ -253,20 +253,30 @@ function renderSelectedProfileChannels() {
   });
 }
 
-function showAuthView(errMsg = "") {
-  $("authSection").style.display = "flex";
-  $("mainApp").style.display = "none";
-  $("hubStatus").textContent = "Chưa đăng nhập";
-  $("hubStatus").className = "badge";
-  $("authError").textContent = errMsg;
-  $("authError").style.display = errMsg ? "block" : "none";
+function updateServerAuthUI(serverOnline = false) {
+  const loggedIn = !!CONFIG.auth_token;
+  if (!loggedIn) {
+    $("hubStatus").textContent = "Local Mode";
+    $("hubStatus").className = "badge";
+    $("btnToggleAuth").style.display = "inline-block";
+    $("btnScrapeNow").style.display = "none";
+    $("btnLogout").style.display = "none";
+    $("autoScrapeWrap").style.display = "none";
+  } else {
+    $("authBox").style.display = "none";
+    $("btnToggleAuth").style.display = "none";
+    $("btnScrapeNow").style.display = "inline-block";
+    $("btnLogout").style.display = "inline-block";
+    $("autoScrapeWrap").style.display = "flex";
+    $("hubStatus").textContent = serverOnline ? "Server Online" : "Server Offline";
+    $("hubStatus").className = serverOnline ? "badge ok" : "badge";
+  }
 }
 
-function showMainApp(serverOnline = true) {
-  $("authSection").style.display = "none";
-  $("mainApp").style.display = "flex";
-  $("hubStatus").textContent = serverOnline ? "Server Online" : "Server Offline";
-  $("hubStatus").className = serverOnline ? "badge ok" : "badge";
+function showAuthError(errMsg = "") {
+  $("authBox").style.display = "flex";
+  $("authError").textContent = errMsg;
+  $("authError").style.display = errMsg ? "block" : "none";
 }
 
 function renderTelemetry(snap) {
@@ -327,14 +337,17 @@ async function sendHeartbeat(lastAction = "") {
 }
 
 async function checkServerAndSync() {
-  if (!CONFIG.auth_token) return showAuthView();
+  if (!CONFIG.auth_token) {
+    updateServerAuthUI(false);
+    return;
+  }
   const base = (CONFIG.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
   try {
     const r = await fetch(`${base}/health`);
-    showMainApp(r.ok);
+    updateServerAuthUI(r.ok);
     if (r.ok) sendHeartbeat();
   } catch (_) {
-    showMainApp(false);
+    updateServerAuthUI(false);
   }
 }
 
@@ -343,6 +356,16 @@ $("localProfileSelect").onchange = () => {
   SELECTED_PROFILE_DIR = $("localProfileSelect").value;
   renderProfileDropdown();
   renderSelectedProfileChannels();
+};
+
+$("btnToggleAuth").onclick = () => {
+  const box = $("authBox");
+  box.style.display = box.style.display === "none" ? "flex" : "none";
+  $("authError").style.display = "none";
+};
+
+$("btnCancelAuth").onclick = () => {
+  $("authBox").style.display = "none";
 };
 
 $("btnLogin").onclick = async () => {
@@ -360,10 +383,11 @@ $("btnLogin").onclick = async () => {
     if (!r.ok) throw new Error(data.error || "Đăng nhập thất bại");
     CONFIG.auth_token = data.token;
     await saveConfig();
-    toast(`Đã kết nối (${data.user.display_name})`);
+    $("authBox").style.display = "none";
+    toast(`Đã kết nối Server (${data.user.display_name})`);
     await checkServerAndSync();
   } catch (e) {
-    showAuthView(e.message);
+    showAuthError(e.message);
   }
 };
 
@@ -375,7 +399,8 @@ $("btnLogout").onclick = async () => {
   }).catch(() => {});
   CONFIG.auth_token = "";
   await saveConfig();
-  showAuthView();
+  updateServerAuthUI(false);
+  toast("Đã ngắt đồng bộ Server (vẫn dùng chuyển Profile bình thường).");
 };
 
 $("btnOpenHub").onclick = () => chrome.tabs.create({ url: CONFIG.hub_url + "/" });
