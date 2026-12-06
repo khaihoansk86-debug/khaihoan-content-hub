@@ -3,6 +3,7 @@
 + Local Mac Chrome Profile resolver at /_local/chrome-profile?device_id=...
 """
 import asyncio
+import concurrent.futures
 import getpass
 import json
 import os
@@ -74,6 +75,44 @@ def get_target():
         return str(cfg.get("target_host") or DEFAULT_TARGET_HOST), int(cfg.get("target_port") or DEFAULT_TARGET_PORT)
     except Exception:
         return DEFAULT_TARGET_HOST, DEFAULT_TARGET_PORT
+
+
+def save_target(host: str, port: int = 8896) -> None:
+    try:
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump({"target_host": host, "target_port": int(port)}, f, indent=2)
+    except Exception:
+        pass
+
+
+def discover_lan_server(port: int = 8896) -> str:
+    """Scan local OS ARP table (Mac/Windows) for an active Content Hub Server (/health)."""
+    try:
+        cmd = ["arp", "-a"] if os.name == "nt" else ["arp", "-an"]
+        out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=4)
+    except Exception:
+        return ""
+    ips = sorted(set(re.findall(r"\b(?:192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b", out)))
+    # Exclude broadcast / gateway / loopback
+    candidates = [ip for ip in ips if not ip.endswith((".0", ".1", ".255"))]
+    if not candidates:
+        return ""
+
+    def probe(ip: str):
+        try:
+            with urllib.request.urlopen(f"http://{ip}:{port}/health", timeout=1.2) as r:
+                body = r.read().decode("utf-8", errors="ignore")
+                if "content-hub" in body:
+                    return ip
+        except Exception:
+            return None
+        return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+        for hit in ex.map(probe, candidates):
+            if hit:
+                return hit
+    return ""
 
 
 def _sh(cmd):
@@ -539,6 +578,13 @@ async def handle_local_api(
                 pushed = await asyncio.to_thread(replica.flush_outbox, base_url)
                 pulled = await asyncio.to_thread(replica.pull_server_snapshot, base_url, tok)
                 client_writer.write(build_http_json({"ok": bool(pulled.get("ok")), "pushed": pushed, "pulled": pulled, "status": replica.get_local_status()}))
+            elif parsed.path == "/_local/hub/rediscover":
+                _, tp = get_target()
+                found_ip = await asyncio.to_thread(discover_lan_server, tp)
+                if found_ip:
+                    save_target(found_ip, tp)
+                    replica.set_meta("server_online", "1")
+                client_writer.write(build_http_json({"ok": bool(found_ip), "found_host": found_ip, "port": tp}))
             else:
                 client_writer.write(build_http_json({"error": "not found"}, "404 Not Found"))
         await client_writer.drain()
@@ -552,25 +598,42 @@ async def handle_local_api(
 
 
 async def background_sync_loop(stop: asyncio.Event) -> None:
-    """Every 30s: check if Windows Content Hub Server is reachable -> flush offline outbox -> pull latest skills/posts/knowledge."""
+    """Every 30s: check Server -> if unreachable 2 ticks in a row, auto-discover new LAN IP -> flush outbox -> pull latest snapshot."""
     tick = 0
+    offline_streak = 0
     while not stop.is_set():
         try:
             th, tp = get_target()
             base_url = f"http://{th}:{tp}"
-            # Quick health check
-            def _check_and_sync(do_pull: bool):
+
+            def _check_and_sync(do_pull: bool, allow_discover: bool):
+                nonlocal base_url, th
+                online = False
                 try:
                     urllib.request.urlopen(f"{base_url}/health", timeout=2.5).read()
-                    replica.set_meta("server_online", "1")
+                    online = True
                 except Exception:
+                    if allow_discover:
+                        new_ip = discover_lan_server(tp)
+                        if new_ip:
+                            save_target(new_ip, tp)
+                            th = new_ip
+                            base_url = f"http://{new_ip}:{tp}"
+                            print(f"[Auto-Discovery] Switched Content Hub Server -> {base_url}", flush=True)
+                            online = True
+
+                if not online:
                     replica.set_meta("server_online", "0")
-                    return
+                    return False
+
+                replica.set_meta("server_online", "1")
                 replica.flush_outbox(base_url)
                 if do_pull:
                     replica.pull_server_snapshot(base_url)
+                return True
 
-            await asyncio.to_thread(_check_and_sync, tick % 2 == 0)
+            is_up = await asyncio.to_thread(_check_and_sync, tick % 2 == 0, offline_streak >= 1)
+            offline_streak = 0 if is_up else (offline_streak + 1)
             tick += 1
         except Exception:
             pass
