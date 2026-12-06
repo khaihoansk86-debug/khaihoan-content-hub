@@ -349,6 +349,24 @@ async function sendHeartbeat(lastAction = "") {
   await new Promise(resolve => chrome.runtime.sendMessage({ action: "SYNC_ALL_TABS_NOW", lastAction }, () => resolve()));
 }
 
+async function refreshLocalDbStatus() {
+  try {
+    const r = await fetch(`${LOCAL_API_BASE}/_local/hub/status`, { cache: "no-store" });
+    if (!r.ok) return;
+    const st = await r.json();
+    const c = st.counts || {};
+    const pending = Number(st.pending_outbox || 0);
+    const badge = $("scrapeBadge");
+    if (pending > 0) {
+      badge.textContent = `📦 ${pending} chờ gửi`;
+      badge.className = "badge warn";
+    } else if (c.posts || c.skills) {
+      badge.textContent = `💾 ${c.posts || 0} bài · ${c.skills || 0} skill`;
+      badge.className = "badge ok";
+    }
+  } catch (_) {}
+}
+
 async function checkServerAndSync() {
   const base = (CONFIG.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
   let online = false;
@@ -359,7 +377,16 @@ async function checkServerAndSync() {
     online = false;
   }
   updateServerAuthUI(online);
-  if (online && CONFIG.auth_token) sendHeartbeat();
+  if (online && CONFIG.auth_token) {
+    sendHeartbeat();
+    fetch(`${LOCAL_API_BASE}/_local/hub/sync-now`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auth_token: CONFIG.auth_token }),
+    }).then(() => refreshLocalDbStatus()).catch(() => {});
+  } else {
+    refreshLocalDbStatus();
+  }
 }
 
 // EVENTS

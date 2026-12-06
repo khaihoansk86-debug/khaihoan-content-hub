@@ -202,15 +202,32 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
       last_action: lastAction,
       ...(extraTelemetry || {}),
     };
-    const r = await fetch(base + "/api/devices/sync", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${cfg.auth_token}`,
-      },
-      body: JSON.stringify(body),
-    });
-    return { ok: r.ok, accounts, auth_state: worstAuthState };
+    try {
+      const r = await fetch(base + "/api/devices/sync", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${cfg.auth_token}`,
+        },
+        body: JSON.stringify(body),
+      });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return { ok: true, accounts, auth_state: worstAuthState };
+    } catch (syncErr) {
+      // Server offline -> durably queue into local_hub.db outbox so nothing is lost!
+      fetch("http://127.0.0.1:8897/_local/hub/enqueue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          method: "POST",
+          path: "/api/devices/sync",
+          payload: body,
+          auth_token: cfg.auth_token,
+          note: lastAction || "sync_offline",
+        }),
+      }).catch(() => {});
+      return { ok: false, queued_offline: true, error: String(syncErr) };
+    }
   } catch (err) {
     return { ok: false, error: String(err) };
   }
