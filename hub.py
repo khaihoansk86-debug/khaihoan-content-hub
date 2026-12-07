@@ -316,6 +316,7 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE posts ADD COLUMN angle_note TEXT DEFAULT ''",
         "ALTER TABLE posts ADD COLUMN revisions_json TEXT DEFAULT '[]'",
         "ALTER TABLE profiles ADD COLUMN channels_json TEXT DEFAULT '[]'",
+        "ALTER TABLE profiles ADD COLUMN owner_user_ids_json TEXT DEFAULT '[]'",
         "ALTER TABLE dev_tasks ADD COLUMN repo_id TEXT DEFAULT ''",
         "ALTER TABLE dev_tasks ADD COLUMN branch_name TEXT DEFAULT ''",
         "ALTER TABLE dev_tasks ADD COLUMN checklist_json TEXT DEFAULT '[]'",
@@ -417,6 +418,12 @@ def _hydrate_profile(row: sqlite3.Row) -> dict[str, Any]:
             if p in PLATFORMS and ch.get("name"):
                 synced_accs[p] = ch["name"]
         accounts = synced_accs
+    raw_owners = d.pop("owner_user_ids_json", "[]") or "[]"
+    try:
+        owners = json.loads(raw_owners)
+        d["owner_user_ids"] = [str(x).strip() for x in owners if str(x).strip()] if isinstance(owners, list) else []
+    except Exception:
+        d["owner_user_ids"] = []
     d["channels"] = channels
     d["accounts"] = accounts
     d["urls"] = urls
@@ -439,6 +446,7 @@ def upsert_profile(
     accounts: dict[str, str] | None = None,
     urls: dict[str, str] | None = None,
     channels: list[dict[str, Any]] | None = None,
+    owner_user_ids: list[str] | None = None,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     pid = profile_id.strip()
@@ -451,8 +459,10 @@ def upsert_profile(
         prev_accounts = json.loads(existing["accounts_json"]) if existing else {}
         prev_urls = json.loads(existing["urls_json"]) if existing else default_urls
         prev_channels = json.loads(existing["channels_json"] or "[]") if existing and "channels_json" in existing.keys() else []
+        prev_owners = json.loads(existing["owner_user_ids_json"] or "[]") if existing and "owner_user_ids_json" in existing.keys() else []
         final_accounts = {**prev_accounts, **(accounts or {})}
         final_urls = {**prev_urls, **(urls or {})} if existing else merged_urls
+        final_owners = [str(u).strip() for u in owner_user_ids if str(u).strip()] if isinstance(owner_user_ids, list) else prev_owners
         if channels is not None:
             clean_channels = []
             for idx, ch in enumerate(channels):
@@ -474,8 +484,8 @@ def upsert_profile(
             final_channels = prev_channels
         db.execute(
             """
-            INSERT INTO profiles(id, name, chrome_profile_dir, chrome_profile_name, eagle_tag, brand_voice, accounts_json, urls_json, channels_json, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO profiles(id, name, chrome_profile_dir, chrome_profile_name, eagle_tag, brand_voice, accounts_json, urls_json, channels_json, owner_user_ids_json, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 name=excluded.name,
                 chrome_profile_dir=excluded.chrome_profile_dir,
@@ -485,6 +495,7 @@ def upsert_profile(
                 accounts_json=excluded.accounts_json,
                 urls_json=excluded.urls_json,
                 channels_json=excluded.channels_json,
+                owner_user_ids_json=excluded.owner_user_ids_json,
                 updated_at=excluded.updated_at
             """,
             (
@@ -497,10 +508,60 @@ def upsert_profile(
                 json.dumps(final_accounts, ensure_ascii=False),
                 json.dumps(final_urls, ensure_ascii=False),
                 json.dumps(final_channels, ensure_ascii=False),
+                json.dumps(final_owners, ensure_ascii=False),
                 _now(),
             ),
         )
     return get_profile(pid, db_path)
+
+
+def set_profile_owners(profile_id: str, owner_user_ids: list[str], db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Assign responsible Content staff accounts to a project and 2-way sync their allowed_profiles scope."""
+    pid = profile_id.strip()
+    clean_uids = list(dict.fromkeys(str(u).strip() for u in (owner_user_ids or []) if str(u).strip()))
+    now = _now()
+    with get_db(db_path) as db:
+        prow = db.execute("SELECT * FROM profiles WHERE id=?", (pid,)).fetchone()
+        if not prow:
+            raise KeyError(f"Không tìm thấy dự án '{pid}'")
+        prev_owners = set(json.loads(prow["owner_user_ids_json"] or "[]") if "owner_user_ids_json" in prow.keys() else [])
+        db.execute("UPDATE profiles SET owner_user_ids_json=?, updated_at=? WHERE id=?", (json.dumps(clean_uids, ensure_ascii=False), now, pid))
+
+        # Two-way sync allowed_profiles_json for non-admin/non-manager staff
+        all_p_rows = db.execute("SELECT id, owner_user_ids_json FROM profiles").fetchall()
+        owned_by_user: dict[str, list[str]] = {}
+        for pr in all_p_rows:
+            for uid in json.loads(pr["owner_user_ids_json"] or "[]"):
+                owned_by_user.setdefault(uid, []).append(pr["id"])
+
+        affected_uids = prev_owners | set(clean_uids)
+        try:
+            for uid in affected_uids:
+                u_row = db.execute("SELECT id, role, allowed_profiles_json FROM users WHERE id=?", (uid,)).fetchone()
+                if not u_row or u_row["role"] in ("admin", "manager"):
+                    continue
+                try:
+                    cur_allowed = list(json.loads(u_row["allowed_profiles_json"] or "[]"))
+                except Exception:
+                    cur_allowed = []
+                if uid in clean_uids:
+                    if not cur_allowed:
+                        cur_allowed = list(dict.fromkeys(owned_by_user.get(uid, [pid])))
+                    elif pid not in cur_allowed:
+                        cur_allowed.append(pid)
+                else:
+                    cur_allowed = [x for x in cur_allowed if x != pid]
+                    if not cur_allowed and owned_by_user.get(uid):
+                        cur_allowed = list(dict.fromkeys(owned_by_user[uid]))
+                db.execute(
+                    "UPDATE users SET allowed_profiles_json=?, updated_at=? WHERE id=?",
+                    (json.dumps(cur_allowed, ensure_ascii=False), now, uid),
+                )
+        except sqlite3.OperationalError:
+            pass
+    prof = get_profile(pid, db_path)
+    prof["newly_assigned"] = [u for u in clean_uids if u not in prev_owners]
+    return prof
 
 
 def get_profile(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
@@ -512,11 +573,178 @@ def get_profile(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
 
 
 def delete_profile(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    pid = profile_id.strip()
+    now = _now()
     with get_db(db_path) as db:
-        cur = db.execute("DELETE FROM profiles WHERE id=?", (profile_id,))
+        cur = db.execute("DELETE FROM profiles WHERE id=?", (pid,))
         if cur.rowcount == 0:
-            raise KeyError(f"Không tìm thấy profile '{profile_id}'")
-    return {"deleted": profile_id}
+            raise KeyError(f"Không tìm thấy dự án '{pid}'")
+        db.execute("DELETE FROM post_comments WHERE post_id IN (SELECT id FROM posts WHERE profile_id=?)", (pid,))
+        deleted_posts = db.execute("DELETE FROM posts WHERE profile_id=?", (pid,)).rowcount
+        try:
+            db.execute("DELETE FROM workspace_notes WHERE scope='shop' AND profile_id=?", (pid,))
+        except sqlite3.OperationalError:
+            pass
+        db.execute("UPDATE profile_bindings SET profile_id='', updated_at=? WHERE profile_id=?", (now, pid))
+        try:
+            for u_row in db.execute("SELECT id, allowed_profiles_json FROM users").fetchall():
+                try:
+                    allowed = json.loads(u_row["allowed_profiles_json"] or "[]")
+                except Exception:
+                    allowed = []
+                if pid in allowed:
+                    next_allowed = [x for x in allowed if x != pid]
+                    db.execute("UPDATE users SET allowed_profiles_json=?, updated_at=? WHERE id=?", (json.dumps(next_allowed, ensure_ascii=False), now, u_row["id"]))
+        except sqlite3.OperationalError:
+            pass
+    return {"deleted": pid, "deleted_posts": deleted_posts}
+
+
+def dispatch_anti_task(
+    mode: str,
+    actor_user_id: str,
+    actor_name: str,
+    profile_id: str = "",
+    post_id: str = "",
+    post_ids: list[str] | None = None,
+    instruction: str = "",
+    days: int = 7,
+    target_platforms: list[str] | None = None,
+    device_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Direct UI-to-Anti workflow dispatcher for Content staff (fill missing, plan week, batch write, revise, smart clone, push Chrome)."""
+    today_str = dt.date.today().isoformat()
+    note = (instruction or "").strip()
+
+    if mode in ("fill_missing_today", "plan_week"):
+        prof = get_profile(profile_id, db_path)
+        active_chs = [c for c in (prof.get("channels") or []) if c.get("active", True)]
+        if not active_chs:
+            active_chs = [{"id": "", "platform": "fb", "name": prof["name"]}]
+        existing_today = list_posts(date_str=today_str, profile_id=profile_id, db_path=db_path)
+        created = []
+        if mode == "fill_missing_today":
+            for ch in active_chs:
+                has_post = any(
+                    (p.get("channel_id") and p.get("channel_id") == ch.get("id"))
+                    or (not p.get("channel_id") and p.get("platform") == ch["platform"])
+                    for p in existing_today
+                )
+                if not has_post:
+                    created.append(
+                        upsert_post(
+                            profile_id=profile_id,
+                            platform_name=ch["platform"],
+                            channel_id=ch.get("id", ""),
+                            title=f"[Giao Anti] {ch['name']} ({today_str})",
+                            caption="",
+                            scheduled_date=today_str,
+                            status="idea",
+                            owner_agent="anti",
+                            assignee_id=actor_user_id,
+                            next_actor="anti",
+                            handoff_note=note or f"Viết bài hôm nay cho kênh {ch['name']} chuẩn Brand Voice & E-E-A-T của dự án {prof['name']}.",
+                            angle_note=note,
+                            db_path=db_path,
+                        )
+                    )
+        else:
+            span = min(max(int(days or 7), 1), 14)
+            plats_filter = set(target_platforms or [])
+            chs = [c for c in active_chs if not plats_filter or c["platform"] in plats_filter] or active_chs[:3]
+            for d_off in range(span):
+                d_str = (dt.date.today() + dt.timedelta(days=d_off)).isoformat()
+                ch = chs[d_off % len(chs)]
+                created.append(
+                    upsert_post(
+                        profile_id=profile_id,
+                        platform_name=ch["platform"],
+                        channel_id=ch.get("id", ""),
+                        title=f"[Khung ngày {d_off + 1}] {ch['name']}",
+                        caption="",
+                        scheduled_date=d_str,
+                        status="idea",
+                        owner_agent="anti",
+                        assignee_id=actor_user_id,
+                        next_actor="anti",
+                        handoff_note=note or f"Lên nội dung chiến dịch tuần cho dự án {prof['name']}.",
+                        angle_note=note,
+                        db_path=db_path,
+                    )
+                )
+        msg = post_agent_message(
+            sender=actor_name,
+            recipient="anti",
+            topic=mode,
+            content=f"[{prof['name']}] Đã tạo {len(created)} khung bài giao Anti xử lý. Yêu cầu: {note or 'Bám sát Kho Tri Thức & Brand Voice dự án.'}",
+            db_path=db_path,
+        )
+        return {"ok": True, "mode": mode, "created_count": len(created), "posts": created, "message": msg}
+
+    if mode == "write_selected":
+        pids = [str(x).strip() for x in (post_ids or ([post_id] if post_id else [])) if str(x).strip()]
+        if not pids:
+            raise ValueError("Chưa chọn bài viết nào để giao Anti.")
+        updated = []
+        h_note = note or "Viết hoàn thiện nội dung bài này theo Brand Voice & chuẩn E-E-A-T của dự án."
+        for pid in pids:
+            p = handoff_work(post_id=pid, next_actor="anti", handoff_note=h_note, owner_agent="anti", db_path=db_path)
+            add_comment(pid, f"🤖 Giao Anti viết: {h_note}", user_id=actor_user_id, author_name=actor_name, db_path=db_path)
+            updated.append(p)
+        post_agent_message(sender=actor_name, recipient="anti", topic="write_selected", post_id=pids[0], content=f"Giao Anti viết {len(updated)} bài: {h_note}", db_path=db_path)
+        return {"ok": True, "mode": mode, "updated_count": len(updated), "posts": updated}
+
+    if mode == "revise_post":
+        if not post_id:
+            raise ValueError("Thiếu post_id cần sửa.")
+        h_note = note or "Chỉnh sửa lại bài viết mạch lạc, thu hút và chuẩn nền tảng hơn."
+        add_comment(post_id, f"🤖 Yêu cầu Anti sửa bài: {h_note}", user_id=actor_user_id, author_name=actor_name, db_path=db_path)
+        p = handoff_work(post_id=post_id, next_actor="anti", handoff_note=h_note, db_path=db_path)
+        post_agent_message(sender=actor_name, recipient="anti", topic="revise_post", post_id=post_id, content=f"Yêu cầu sửa bài '{p.get('title') or post_id}': {h_note}", db_path=db_path)
+        return {"ok": True, "mode": mode, "post": p}
+
+    if mode == "smart_clone":
+        if not post_id:
+            raise ValueError("Thiếu post_id gốc để nhân bản chuyển thể.")
+        orig = get_post(post_id, db_path)
+        plats = [pl for pl in (target_platforms or ["threads", "tiktok", "ig"]) if pl in PLATFORMS and pl != orig["platform"]]
+        if not plats:
+            plats = [pl for pl in ("threads", "fb") if pl != orig["platform"]][:1]
+        cloned = []
+        for pl in plats:
+            dup = duplicate_post(post_id=post_id, target_platform=pl, target_profile_id=orig["profile_id"], db_path=db_path)
+            c_note = f"Chuyển thể thông minh từ bài gốc ({orig['platform'].upper()}) sang văn phong & độ dài chuẩn {PLATFORMS[pl]['label']}. {note}".strip()
+            dup = handoff_work(post_id=dup["id"], next_actor="anti", handoff_note=c_note, owner_agent="anti", db_path=db_path)
+            cloned.append(dup)
+        post_agent_message(sender=actor_name, recipient="anti", topic="smart_clone", post_id=post_id, content=f"Nhân bản chuyển thể {len(cloned)} kênh ({', '.join(plats)}) từ bài {post_id}.", db_path=db_path)
+        return {"ok": True, "mode": mode, "created_count": len(cloned), "posts": cloned}
+
+    if mode == "push_chrome":
+        if not post_id:
+            raise ValueError("Thiếu post_id để đẩy sang Chrome.")
+        post = get_post(post_id, db_path)
+        target_dev = device_id.strip()
+        if not target_dev:
+            devs = list_device_bindings(profile_id=post["profile_id"], db_path=db_path)
+            online = [d for d in devs if d.get("is_online")]
+            if not online:
+                all_online = [d for d in list_device_bindings(db_path=db_path) if d.get("is_online")]
+                online = all_online
+            if not online:
+                raise ValueError("Hiện không có Chrome Profile nào đang Online để nhận bài. Hãy mở Chrome có gắn Extension trước.")
+            target_dev = online[0]["device_id"]
+        cmd = enqueue_ext_command(
+            action="inject_post",
+            payload={"post_id": post_id},
+            device_id=target_dev,
+            profile_id=post["profile_id"],
+            created_by=actor_name,
+            db_path=db_path,
+        )
+        return {"ok": True, "mode": mode, "command": cmd, "device_id": target_dev}
+
+    raise ValueError(f"Chế độ điều khiển Anti '{mode}' không hợp lệ.")
 
 
 def launch_real_chrome(chrome_profile_dir: str, url: str = "https://www.facebook.com/", cdp_port: int = CDP_PORT) -> dict[str, Any]:

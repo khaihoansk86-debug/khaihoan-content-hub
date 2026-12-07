@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=4.0">
+  <link rel="stylesheet" href="/static/styles.css?v=5.0">
 </head>
 <body>
 
@@ -71,8 +71,8 @@
         </div>
         <div id="sbSecBody_content" style="display:flex;flex-direction:column;gap:2px;">
           <div class="nav-item active" data-nav="home" onclick="selectWorkspaceView('home')">
-            <i data-lucide="layout-dashboard"></i>
-            <span>Tổng quan Content</span>
+            <i data-lucide="layout-grid"></i>
+            <span>Catalogue Dự án</span>
           </div>
           <div class="nav-item" data-nav="all" onclick="selectWorkspaceView('all')">
             <i data-lucide="layers"></i>
@@ -111,8 +111,8 @@
 
       <div id="sidebarShopsSection">
         <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('shops')">
-          <span><span id="sbSecCaret_shops" class="sb-sec-caret">▾</span> TIỆM / BRAND</span>
-          <button id="btnAddShopSidebar" onclick="event.stopPropagation(); promptAddShop()" class="cal-add-btn" style="opacity:1;" title="Thêm Tiệm mới">
+          <span><span id="sbSecCaret_shops" class="sb-sec-caret">▾</span> DỰ ÁN CONTENT</span>
+          <button id="btnAddShopSidebar" onclick="event.stopPropagation(); promptAddShop()" class="cal-add-btn" style="opacity:1;" title="Tạo Dự án Content mới">
             <i data-lucide="plus" style="width:14px;height:14px;"></i>
           </button>
         </div>
@@ -314,21 +314,47 @@
         </div>
       </div>
 
-      <!-- SHOP SUB-TABS (Chỉ hiện khi đang xem 1 Profile cụ thể) -->
+      <!-- TIER 2 PROJECT NAVIGATION & OWNER BAR -->
+      <div id="projectTopNavBar" class="project-top-nav" style="display:none;"></div>
+
+      <!-- SHOP SUB-TABS (Chỉ hiện khi đang xem 1 Dự án cụ thể) -->
       <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;">
         <div class="shop-nav-tab active" data-subtab="plan" onclick="switchShopSubTab('plan')">
-          <i data-lucide="calendar"></i> Kế hoạch bài viết
+          <i data-lucide="calendar"></i> Kế hoạch &amp; Giao việc Anti
         </div>
         <div class="shop-nav-tab" data-subtab="shop_notes" onclick="switchShopSubTab('shop_notes')">
-          <i data-lucide="notebook-pen"></i> Ghi chú & Cấu trúc
+          <i data-lucide="notebook-pen"></i> Ghi chú &amp; Cấu trúc
         </div>
         <div class="shop-nav-tab" data-subtab="brand_voice" onclick="switchShopSubTab('brand_voice')">
-          <i data-lucide="tv"></i> Kênh Social & Brand Voice
+          <i data-lucide="tv"></i> Kênh Social &amp; Brand Voice
         </div>
       </div>
 
-      <!-- PROFILE MULTI-CHANNEL FILTER BAR (Hiện các kênh FB/Threads/TikTok/IG chung 1 Profile) -->
+      <!-- PROFILE MULTI-CHANNEL FILTER BAR (Hiện các kênh FB/Threads/TikTok/IG chung 1 Dự án) -->
       <div id="profileChannelBar" class="channel-filter-bar" style="display:none;"></div>
+
+      <!-- TIER 2 ANTI COMMAND STATION (TRẠM RA LỆNH TRỰC TIẾP CHO ANTI TRONG KẾ HOẠCH) -->
+      <div id="antiPlanCommandBar" class="anti-command-bar" style="display:none;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span style="font-size:13px;font-weight:700;color:#e9d5ff;">🤖 Trạm Giao Việc Cho Anti</span>
+            <span id="antiActiveQueueBadge" class="anti-turn-badge">0 bài đang giao Anti</span>
+          </div>
+          <span style="font-size:11.5px;color:var(--text-muted);">Tick bài bên dưới để giao Anti viết đồng loạt, hoặc bấm bù kênh thiếu / lên khung tuần.</span>
+        </div>
+        <div class="anti-command-row">
+          <input id="antiPlanBriefInput" class="brand-input" style="flex:1;min-width:240px;padding:7px 11px;font-size:12.5px;background:#0e1017;" placeholder="Nhập định hướng / chủ đề giao Anti (vd: Chuỗi bài chuyên môn phục hồi da sau peel, giọng gần gũi)...">
+          <button type="button" class="btn-anti" onclick="dispatchAntiFillMissing('')">
+            <i data-lucide="zap" style="width:13px;height:13px;"></i> Bù kênh thiếu hôm nay
+          </button>
+          <button type="button" class="btn-anti" onclick="dispatchAntiPlanWeek()">
+            <i data-lucide="calendar-plus" style="width:13px;height:13px;"></i> Giao Anti lên khung tuần
+          </button>
+          <button type="button" id="btnAntiWriteSelected" class="btn-anti" onclick="dispatchAntiWriteSelected()">
+            <i data-lucide="pen-tool" style="width:13px;height:13px;"></i> Giao Anti viết bài đã chọn (0)
+          </button>
+        </div>
+      </div>
 
       <!-- VIEW CONTROLS & FILTER BAR (Dành cho Kế hoạch bài viết) -->
       <div id="planControlsMount">
@@ -398,237 +424,266 @@
     </div>
   </div>
 
-  <!-- 3. NOTION SIDE PEEK CANVAS (TRANG SOẠN THẢO CONTENT CHUYÊN SÂU) -->
+  <!-- 3. TIER 3: 2-COLUMN CONTENT & ANTI COLLABORATION STUDIO -->
   <div id="sidePeekBackdrop" class="side-peek-backdrop" onclick="closeSidePeek()"></div>
-  <aside id="sidePeekDoc" class="side-peek-panel">
-    <div class="peek-header">
-      <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
-        <i data-lucide="file-text" style="width:16px;height:16px;color:#60a5fa;"></i>
-        <span>Trang bài viết</span>
+  <aside id="sidePeekDoc" class="side-peek-panel content-studio-panel">
+    <div class="peek-header" style="padding:11px 22px;gap:10px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+        <button class="btn-notion" onclick="closeSidePeek()" style="padding:4px 10px;font-size:12px;">
+          <i data-lucide="arrow-left" style="width:13px;height:13px;"></i> Về Kế hoạch
+        </button>
+        <span id="docStudioTargetBadge" style="font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Phòng biên tập chi tiết</span>
+        <span id="autoSaveIndicator" style="font-size:11.5px;color:var(--tag-green);display:inline-flex;align-items:center;gap:5px;font-weight:500;">
+          <span class="pulse-dot"></span> Tự động lưu
+        </span>
       </div>
-      <div style="display:flex;gap:8px;">
-        <button class="btn-notion" onclick="duplicateCurrentDoc()" title="Tạo bản sao bài viết này">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <button id="btnPushDocChromeExt" class="btn-notion primary" onclick="dispatchAntiPushChrome()" title="Đẩy nội dung bài này sang Chrome Extension đang Online của dự án">
+          <i data-lucide="send"></i> Đổ sang Chrome Online
+        </button>
+        <button id="btnFillDocChrome" class="btn-notion" style="display:none;" title="Mở Chrome trên máy Server">
+          <i data-lucide="zap"></i> Mở Chrome Local
+        </button>
+        <button id="btnMarkDocPosted" class="btn-notion" style="color:var(--tag-green);border-color:var(--tag-green-border);" onclick="markDocPosted()">
+          <i data-lucide="check"></i> Đã đăng
+        </button>
+        <button class="btn-notion" onclick="duplicateCurrentDoc()" title="Nhân bản thủ công sang nhiều dự án / kênh">
           <i data-lucide="copy"></i> Nhân bản
         </button>
         <button class="btn-notion danger" onclick="deleteCurrentDoc()">
           <i data-lucide="trash-2"></i> Xóa bài
         </button>
-        <button class="btn-notion" onclick="closeSidePeek()">Đóng</button>
       </div>
     </div>
 
-    <div class="peek-body">
-      <!-- Title -->
-      <input id="docTitle" class="doc-title-input" placeholder="Tiêu đề bài viết (hoặc đặt Hook đầu bài)...">
+    <div class="peek-studio-body">
+      <div class="peek-studio-grid">
+        <!-- LEFT COLUMN: CONTENT WRITING & MEDIA EDITOR -->
+        <div class="peek-col-editor">
+          <input id="docTitle" class="doc-title-input" style="font-size:22px;" placeholder="Tiêu đề bài viết (hoặc đặt Hook mở đầu)...">
 
-      <!-- Properties list like Notion -->
-      <div class="props-block">
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="store"></i> Profile / Tiệm</div>
-          <div class="prop-field"><select id="docProfile"></select></div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="tv"></i> Kênh đăng cụ thể</div>
-          <div class="prop-field"><select id="docChannel"></select></div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="share-2"></i> Nền tảng</div>
-          <div class="prop-field">
-            <select id="docPlatform">
-              <option value="fb">Facebook Page</option>
-              <option value="ig">Instagram</option>
-              <option value="threads">Threads</option>
-              <option value="tiktok">TikTok Video</option>
-              <option value="web">Website SEO</option>
-            </select>
+          <div class="props-compact-grid">
+            <div class="props-compact-item">
+              <label><i data-lucide="folder-kanban" style="width:12px;height:12px;"></i> Dự án Content</label>
+              <select id="docProfile"></select>
+            </div>
+            <div class="props-compact-item">
+              <label><i data-lucide="tv" style="width:12px;height:12px;"></i> Kênh đăng cụ thể</label>
+              <select id="docChannel"></select>
+            </div>
+            <div class="props-compact-item">
+              <label><i data-lucide="share-2" style="width:12px;height:12px;"></i> Nền tảng</label>
+              <select id="docPlatform">
+                <option value="fb">Facebook Page</option>
+                <option value="ig">Instagram</option>
+                <option value="threads">Threads</option>
+                <option value="tiktok">TikTok Video</option>
+                <option value="web">Website SEO</option>
+              </select>
+            </div>
+            <div class="props-compact-item">
+              <label><i data-lucide="tag" style="width:12px;height:12px;"></i> Tuyến bài (Pillar)</label>
+              <select id="docPillar">
+                <option value="knowledge">Chuyên môn &amp; Kiến thức</option>
+                <option value="before_after">Before &amp; After / Feedback</option>
+                <option value="trend">Bắt trend &amp; Hài hước</option>
+                <option value="promo">Ưu đãi &amp; Khuyến mãi</option>
+                <option value="lifestyle">Đời thường &amp; Không gian</option>
+              </select>
+            </div>
+            <div class="props-compact-item">
+              <label><i data-lucide="calendar" style="width:12px;height:12px;"></i> Lịch đăng</label>
+              <div style="display:flex;gap:6px;">
+                <input id="docDate" type="date" style="flex:1;">
+                <input id="docTime" type="time" style="width:92px;">
+              </div>
+            </div>
+            <div class="props-compact-item">
+              <label><i data-lucide="activity" style="width:12px;height:12px;"></i> Trạng thái</label>
+              <select id="docStatus">
+                <option value="idea">💡 Ý tưởng (idea)</option>
+                <option value="draft">📝 Bản nháp (draft)</option>
+                <option value="review">⏳ Chờ duyệt (review)</option>
+                <option value="approved">✅ Đã duyệt (approved)</option>
+                <option value="filled">⚡ Sẵn sàng đăng (filled)</option>
+                <option value="posted">🎉 Đã lên sóng (posted)</option>
+              </select>
+            </div>
+            <div class="props-compact-item">
+              <label><i data-lucide="layout-grid" style="width:12px;height:12px;"></i> Định dạng bài</label>
+              <select id="docFormat">
+                <option value="single_image">Ảnh đơn</option>
+                <option value="carousel">Carousel (Nhiều ảnh)</option>
+                <option value="video_reels">Video / Reels / TikTok</option>
+                <option value="text_only">Chỉ văn bản (Text / Threads)</option>
+                <option value="seo_article">Bài viết SEO Website</option>
+              </select>
+            </div>
+            <div class="props-compact-item">
+              <label><i data-lucide="user-check" style="width:12px;height:12px;"></i> Nhân sự phụ trách</label>
+              <select id="docAssignee"></select>
+            </div>
+            <div class="props-compact-item span-2">
+              <label><i data-lucide="compass" style="width:12px;height:12px;"></i> Góc tiếp cận / Định hướng bài này (Angle Note cho Anti)</label>
+              <input id="docAngleNote" placeholder="Để trống = theo Brand Voice dự án. Hoặc ghi: Viết theo công thức PAS, nhấn mạnh chuẩn y khoa...">
+            </div>
+            <div class="props-compact-item">
+              <label><i data-lucide="workflow" style="width:12px;height:12px;"></i> Bàn giao Vận hành</label>
+              <select id="docOpsHandoff">
+                <option value="">— Chưa đẩy sang Operation —</option>
+                <option value="ads">📣 Đẩy chạy Ads (FB/GG/TikTok)</option>
+                <option value="traffic">🚀 Giao việc bơm Traffic</option>
+                <option value="seeding">💬 Giao việc Seeding bình luận</option>
+                <option value="ads_seeding">🔥 Chạy Ads + Seeding</option>
+              </select>
+            </div>
+            <div class="props-compact-item">
+              <label><i data-lucide="link" style="width:12px;height:12px;"></i> Link bài sau khi đăng</label>
+              <input id="docPostUrl" placeholder="https://facebook.com/...">
+            </div>
+            <div class="props-compact-item span-2">
+              <label><i data-lucide="message-square" style="width:12px;height:12px;"></i> Ghi chú duyệt / Phản hồi nhanh</label>
+              <input id="docNotes" placeholder="Ghi chú duyệt bài hoặc lưu ý hình ảnh...">
+            </div>
+            <div class="props-compact-item span-2" style="padding-top:4px;border-top:1px solid var(--border-subtle);">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:11.5px;font-weight:600;color:var(--text-muted);display:flex;align-items:center;gap:5px;">
+                  <i data-lucide="image" style="width:13px;height:13px;"></i> Tư liệu Ảnh / Video đính kèm
+                </span>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <label class="btn-notion primary" style="cursor:pointer;padding:4px 10px;font-size:11.5px;">
+                    <i data-lucide="upload"></i> Tải ảnh/video lên
+                    <input id="docMediaFileInput" type="file" multiple accept="image/*,video/*" style="display:none;" onchange="uploadPostMedia(this.files)">
+                  </label>
+                  <button id="btnBrowseEagle" class="btn-notion" type="button" style="padding:4px 10px;font-size:11.5px;" onclick="openEaglePickerModal()">
+                    <i data-lucide="folder-search"></i> Kho Eagle
+                  </button>
+                  <input id="docImagePath" type="hidden">
+                  <input id="docEagleId" type="hidden">
+                </div>
+              </div>
+            </div>
           </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="tag"></i> Tuyến bài (Pillar)</div>
-          <div class="prop-field">
-            <select id="docPillar">
-              <option value="knowledge">Chuyên môn & Kiến thức</option>
-              <option value="before_after">Before & After / Feedback</option>
-              <option value="trend">Bắt trend & Hài hước</option>
-              <option value="promo">Ưu đãi & Khuyến mãi</option>
-              <option value="lifestyle">Đời thường & Không gian</option>
-            </select>
-          </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="calendar"></i> Lịch đăng</div>
-          <div class="prop-field" style="display:flex;gap:8px;">
-            <input id="docDate" type="date">
-            <input id="docTime" type="time" style="width:95px;">
-          </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="activity"></i> Trạng thái</div>
-          <div class="prop-field">
-            <select id="docStatus">
-              <option value="idea">💡 Ý tưởng (idea)</option>
-              <option value="draft">📝 Bản nháp (draft)</option>
-              <option value="review">⏳ Chờ duyệt (review)</option>
-              <option value="approved">✅ Đã duyệt (approved)</option>
-              <option value="filled">⚡ Sẵn sàng đăng (filled)</option>
-              <option value="posted">🎉 Đã lên sóng (posted)</option>
-            </select>
-          </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="layout-grid"></i> Định dạng bài</div>
-          <div class="prop-field">
-            <select id="docFormat">
-              <option value="single_image">Ảnh đơn</option>
-              <option value="carousel">Carousel (Nhiều ảnh)</option>
-              <option value="video_reels">Video / Reels / TikTok</option>
-              <option value="text_only">Chỉ văn bản (Text / Threads)</option>
-              <option value="seo_article">Bài viết SEO Website</option>
-            </select>
-          </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="user-check"></i> Người phụ trách</div>
-          <div class="prop-field">
-            <select id="docAssignee"></select>
-          </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="image"></i> Media (Ảnh / Video)</div>
-          <div class="prop-field" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            <label class="btn-notion primary" style="cursor:pointer;">
-              <i data-lucide="upload"></i> Tải ảnh/video lên Server
-              <input id="docMediaFileInput" type="file" multiple accept="image/*,video/*" style="display:none;" onchange="uploadPostMedia(this.files)">
-            </label>
-            <button id="btnBrowseEagle" class="btn-notion" type="button" onclick="openEaglePickerModal()">
-              <i data-lucide="folder-search"></i> Chọn từ Eagle
-            </button>
-            <input id="docImagePath" type="hidden">
-            <input id="docEagleId" type="hidden">
-          </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="workflow"></i> Bàn giao Vận hành</div>
-          <div class="prop-field">
-            <select id="docOpsHandoff">
-              <option value="">— Chưa đẩy sang Operation —</option>
-              <option value="ads">📣 Đẩy chạy Ads (FB/GG/TikTok)</option>
-              <option value="traffic">🚀 Giao việc bơm Traffic</option>
-              <option value="seeding">💬 Giao việc Seeding bình luận</option>
-              <option value="ads_seeding">🔥 Chạy Ads + Seeding</option>
-            </select>
-          </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="sparkles"></i> Nguồn tạo (Agent)</div>
-          <div class="prop-field">
-            <select id="docOwnerAgent">
-              <option value="human">Nhân sự biên tập</option>
-              <option value="anti">Antigravity (MCP)</option>
-              <option value="gpt">GPT Desktop (MCP)</option>
-            </select>
-          </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="arrow-right-left"></i> Đang tới lượt</div>
-          <div class="prop-field">
-            <select id="docNextActor">
-              <option value="human">👤 Tới lượt Sếp / Nhân sự</option>
-              <option value="anti">🤖 Tới lượt Anti</option>
-              <option value="gpt">💬 Tới lượt GPT</option>
-              <option value="done">✅ Hoàn tất</option>
-            </select>
-          </div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="compass"></i> Góc tiếp cận / Tone riêng</div>
-          <div class="prop-field"><input id="docAngleNote" placeholder="Để trống = theo Page. Hoặc ghi: Đổi sang PAS, giọng trẻ trung..."></div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="clipboard-check"></i> Ghi chú bàn giao</div>
-          <div class="prop-field"><input id="docHandoffNote" placeholder="Bên vừa làm tóm tắt kết quả / lời nhắn..."></div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="message-square"></i> Ghi chú duyệt</div>
-          <div class="prop-field"><input id="docNotes" placeholder="Ghi chú phản hồi, yêu cầu sửa..."></div>
-        </div>
-        <div class="prop-row">
-          <div class="prop-name"><i data-lucide="link"></i> Link bài đã đăng</div>
-          <div class="prop-field"><input id="docPostUrl" placeholder="https://facebook.com/..."></div>
-        </div>
-      </div>
 
-      <!-- MULTI-MEDIA GALLERY PREVIEW (CAROUSEL + VIDEO + EAGLE) -->
-      <div id="docMediaGalleryWrap" style="display:none;flex-direction:column;gap:8px;">
-        <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-muted);font-weight:600;">
-          <span id="docMediaCountLabel">Media đính kèm (0)</span>
-          <button type="button" class="btn-notion danger" onclick="clearAllMedia()" style="font-size:11px;padding:2px 8px;">Xóa hết media</button>
-        </div>
-        <div id="docMediaGallery" class="media-gallery-strip"></div>
-      </div>
+          <!-- MULTI-MEDIA GALLERY PREVIEW -->
+          <div id="docMediaGalleryWrap" style="display:none;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-muted);font-weight:600;">
+              <span id="docMediaCountLabel">Media đính kèm (0)</span>
+              <button type="button" class="btn-notion danger" onclick="clearAllMedia()" style="font-size:11px;padding:2px 8px;">Xóa hết media</button>
+            </div>
+            <div id="docMediaGallery" class="media-gallery-strip"></div>
+          </div>
 
-      <!-- WRITING CANVAS (NƠI CONTENT & AGENT VIẾT BÀI) -->
-      <div class="editor-section">
-        <div class="editor-toolbar">
-          <span>NỘI DUNG BÀI VIẾT (CAPTION / KỊCH BẢN)</span>
-          <div class="char-counter">
-            <select id="docSkillQuickSelect" class="filter-select" style="padding:2px 7px;font-size:11px;max-width:165px;" onchange="applyDocSkillTemplate(this.value)" title="Nạp khung cấu trúc mẫu từ Skill của nền tảng đang chọn">
-              <option value="">⚡ Nạp Skill mẫu...</option>
-            </select>
-            <span id="charCountBadge" class="char-badge">0 ký tự</span>
-            <span id="threadsLimitBadge" style="font-size:11.5px;color:var(--text-dim);">(Threads max 500)</span>
-            <button id="btnQueueMcpAgent" class="btn-notion" onclick="queueToMcpAgent()" style="display:none;padding:2px 8px;font-size:11px;color:#c084fc;border-color:rgba(168,85,247,0.35);" title="Đẩy bài vào hộp thư MCP để Antigravity / GPT xử lý">
-              <i data-lucide="plug-zap" style="width:12px;height:12px;"></i> Gửi MCP Agent
-            </button>
-            <button class="btn-notion" onclick="togglePreviewMode()" id="btnTogglePreview" style="padding:2px 8px;font-size:11px;">
-              Xem trước
-            </button>
+          <!-- WRITING CANVAS -->
+          <div class="editor-section">
+            <div class="editor-toolbar">
+              <span>NỘI DUNG BÀI VIẾT (CAPTION / KỊCH BẢN CHI TIẾT)</span>
+              <div class="char-counter">
+                <select id="docSkillQuickSelect" class="filter-select" style="padding:2px 7px;font-size:11px;max-width:165px;" onchange="applyDocSkillTemplate(this.value)" title="Nạp khung cấu trúc mẫu từ Skill của nền tảng đang chọn">
+                  <option value="">⚡ Nạp Skill mẫu...</option>
+                </select>
+                <span id="charCountBadge" class="char-badge">0 ký tự</span>
+                <span id="threadsLimitBadge" style="font-size:11.5px;color:var(--text-dim);">(Threads max 500)</span>
+                <button id="btnQueueMcpAgent" class="btn-notion" onclick="queueToMcpAgent()" style="display:none;padding:2px 8px;font-size:11px;">Gửi hộp thư MCP</button>
+                <button class="btn-notion" onclick="togglePreviewMode()" id="btnTogglePreview" style="padding:2px 8px;font-size:11px;">
+                  Xem trước
+                </button>
+              </div>
+            </div>
+            <div id="docAuditStrip" class="lint-grid" style="margin-bottom:8px;"></div>
+            <textarea id="docCaption" class="notion-textarea-canvas" style="min-height:310px;" placeholder="Nội dung bài viết hoặc kịch bản video... Bạn có thể tự gõ hoặc ra lệnh cho Anti ở cột bên phải để Anti viết/chỉnh sửa trực tiếp vào đây."></textarea>
+            <div id="docPreviewBox" class="preview-box"></div>
           </div>
         </div>
 
-        <div id="docAuditStrip" class="lint-grid" style="margin-bottom:8px;"></div>
+        <!-- RIGHT COLUMN: DIRECT ANTI CONTROL, MULTI-CHANNEL ADAPT, REVISIONS & COMMENTS -->
+        <div class="peek-col-anti">
+          <!-- CARD 1: DIRECT ANTI COMMAND STATION -->
+          <div class="anti-studio-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <strong style="font-size:13px;color:#e9d5ff;display:flex;align-items:center;gap:6px;">
+                🤖 Phối Hợp &amp; Điều Khiển Anti
+              </strong>
+              <span id="docTurnStatusBadge" class="anti-turn-badge">👤 Đang ở lượt Nhân sự</span>
+            </div>
 
-        <!-- THE EDITABLE CANVAS -->
-        <textarea id="docCaption" class="notion-textarea-canvas" placeholder="Bắt đầu viết nội dung hoặc kịch bản video tại đây... Tự do xuống dòng, viết Hook 3 dòng đầu..."></textarea>
-        
-        <div id="docPreviewBox" class="preview-box"></div>
-      </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+              <div class="props-compact-item">
+                <label>Đang tới lượt xử lý</label>
+                <select id="docNextActor">
+                  <option value="human">👤 Nhân sự Content</option>
+                  <option value="anti">🤖 Đang giao Anti</option>
+                  <option value="gpt">💬 Đang giao GPT</option>
+                  <option value="done">✅ Hoàn tất</option>
+                </select>
+              </div>
+              <div class="props-compact-item">
+                <label>Nguồn khởi tạo</label>
+                <select id="docOwnerAgent">
+                  <option value="human">Nhân sự biên tập</option>
+                  <option value="anti">Antigravity (MCP)</option>
+                  <option value="gpt">GPT Desktop (MCP)</option>
+                </select>
+              </div>
+            </div>
 
-      <!-- REVISION HISTORY (LỊCH SỬ BẢN NHÁP CŨ — KHÔI PHỤC 1 CLICK) -->
-      <div id="docRevisionsWrap" style="display:none;flex-direction:column;gap:6px;background:#12141d;border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 12px;">
-        <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;">
-          <span id="docRevisionsCount">🕒 Lịch sử phiên bản trước (0)</span>
-          <span style="font-size:10.5px;color:var(--text-dim);">Tự lưu mỗi khi đổi nội dung để giữ mạch sáng tạo</span>
+            <div class="props-compact-item">
+              <label>Trạng thái bàn giao gần nhất</label>
+              <input id="docHandoffNote" placeholder="Lời nhắn bàn giao giữa Content ↔ Anti...">
+            </div>
+
+            <div style="border-top:1px solid rgba(168,85,247,0.22);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+              <label style="font-size:11.5px;font-weight:700;color:#d8b4fe;">✍️ Ra lệnh cho Anti viết mới hoặc sửa bài này:</label>
+              <textarea id="docAntiInstruction" class="notion-textarea-canvas" style="min-height:82px;padding:9px 11px;font-size:12.5px;background:#0d0f16;border:1px solid var(--border);border-radius:var(--radius-md);" placeholder="VD: Viết lại 2 dòng Hook xoáy sâu nỗi đau da mỏng yếu, bổ sung chuẩn y khoa E-E-A-T và thêm CTA đặt lịch soi da..."></textarea>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <span class="anti-prompt-chip" onclick="appendDocAntiPrompt('Viết lại 2 dòng Hook mở đầu thật thu hút, giữ đúng nỗi đau khách hàng')">+ Sửa Hook 2 dòng đầu</span>
+                <span class="anti-prompt-chip" onclick="appendDocAntiPrompt('Bổ sung dẫn chứng chuyên môn chuẩn E-E-A-T, tránh từ khóa vi phạm chính sách')">+ Chuẩn E-E-A-T</span>
+                <span class="anti-prompt-chip" onclick="appendDocAntiPrompt('Chuyển sang giọng đời thường tự nhiên, bớt mùi quảng cáo')">+ Giọng đời thường</span>
+                <span class="anti-prompt-chip" onclick="appendDocAntiPrompt('Thêm CTA khéo léo mời inbox hoặc đặt lịch soi da tại phòng khám')">+ Thêm CTA</span>
+              </div>
+              <button type="button" class="btn-anti" style="justify-content:center;padding:8px 12px;font-size:12.5px;" onclick="dispatchAntiReviseCurrentDoc()">
+                <i data-lucide="sparkles" style="width:14px;height:14px;"></i> Giao Anti Viết / Sửa Bài Này Ngay
+              </button>
+            </div>
+
+            <div style="border-top:1px solid rgba(168,85,247,0.22);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
+              <label style="font-size:11.5px;font-weight:700;color:#bfdbfe;">🔀 Giao Anti chuyển thể bài này sang kênh khác:</label>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="anti-clone-plat" value="threads" checked> Threads (&le;500 từ)</label>
+                <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="anti-clone-plat" value="tiktok" checked> Kịch bản TikTok</label>
+                <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="anti-clone-plat" value="ig"> Instagram</label>
+                <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="anti-clone-plat" value="fb"> Facebook</label>
+              </div>
+              <button type="button" class="btn-notion" style="justify-content:center;border-color:rgba(96,165,250,0.4);color:#bfdbfe;" onclick="dispatchAntiSmartClone()">
+                <i data-lucide="git-fork" style="width:13px;height:13px;"></i> Nhân Bản &amp; Giao Anti Chuyển Thể
+              </button>
+            </div>
+          </div>
+
+          <!-- CARD 2: REVISION HISTORY (1-CLICK RESTORE) -->
+          <div id="docRevisionsWrap" style="display:none;flex-direction:column;gap:6px;background:#12141d;border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;">
+            <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;">
+              <span id="docRevisionsCount">🕒 Lịch sử phiên bản (0)</span>
+              <span style="font-size:10.5px;color:var(--text-dim);">Khôi phục 1 chạm</span>
+            </div>
+            <div id="docRevisionsList" style="display:flex;flex-direction:column;gap:5px;max-height:175px;overflow-y:auto;"></div>
+          </div>
+
+          <!-- CARD 3: COMMENTS & APPROVAL THREAD -->
+          <div class="comments-section" style="background:#12141d;border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;">
+            <div style="font-size:12px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;gap:6px;margin-bottom:6px;">
+              <i data-lucide="messages-square" style="width:14px;height:14px;color:#60a5fa;"></i>
+              <span>TRAO ĐỔI &amp; DUYỆT BÀI</span>
+            </div>
+            <div id="docCommentsList" style="display:flex;flex-direction:column;gap:8px;max-height:200px;overflow-y:auto;margin-bottom:8px;"></div>
+            <div style="display:flex;gap:6px;">
+              <input id="docCommentInput" class="brand-input" style="flex:1;padding:7px 10px;font-size:12px;" placeholder="Góp ý hoặc @username nhắc đồng đội..." onkeydown="if(event.key==='Enter') submitPostComment()">
+              <button class="btn-notion primary" onclick="submitPostComment()">
+                <i data-lucide="send"></i>
+              </button>
+            </div>
+          </div>
         </div>
-        <div id="docRevisionsList" style="display:flex;flex-direction:column;gap:5px;max-height:160px;overflow-y:auto;"></div>
-      </div>
-
-      <!-- COMMENTS THREAD (TRAO ĐỔI & DUYỆT BÀI) -->
-      <div class="comments-section">
-        <div style="font-size:12px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
-          <i data-lucide="messages-square" style="width:14px;height:14px;color:#60a5fa;"></i>
-          <span>TRAO ĐỔI & DUYỆT BÀI</span>
-        </div>
-        <div id="docCommentsList" style="display:flex;flex-direction:column;gap:8px;max-height:220px;overflow-y:auto;"></div>
-        <div style="display:flex;gap:8px;">
-          <input id="docCommentInput" class="brand-input" style="flex:1;padding:7px 10px;font-size:12.5px;" placeholder="Viết bình luận, yêu cầu chỉnh sửa..." onkeydown="if(event.key==='Enter') submitPostComment()">
-          <button class="btn-notion primary" onclick="submitPostComment()">
-            <i data-lucide="send"></i> Gửi
-          </button>
-        </div>
-      </div>
-
-      <!-- FOOTER ACTIONS -->
-      <div class="peek-footer-actions">
-        <button id="btnFillDocChrome" class="btn-notion primary" style="padding:8px 16px;">
-          <i data-lucide="zap"></i> Mở Chrome & Điền Bài
-        </button>
-        <button id="btnMarkDocPosted" class="btn-notion" style="color:var(--tag-green);border-color:var(--tag-green-border);" onclick="markDocPosted()">
-          <i data-lucide="check"></i> Đã đăng (Gắn #Da_Dang)
-        </button>
-        <span id="autoSaveIndicator" style="margin-left:auto;font-size:12px;color:var(--tag-green);display:flex;align-items:center;gap:5px;font-weight:500;">
-          <span class="pulse-dot"></span> Đã tự động lưu
-        </span>
       </div>
     </div>
   </aside>
@@ -1242,12 +1297,12 @@
 
   <div id="toast"></div>
 
-  <script src="/static/js/core_content.js?v=4.0"></script>
-  <script src="/static/js/studio.js?v=4.0"></script>
-  <script src="/static/js/review.js?v=4.0"></script>
-  <script src="/static/js/operation.js?v=4.0"></script>
-  <script src="/static/js/dev.js?v=4.0"></script>
-  <script src="/static/js/admin.js?v=4.0"></script>
-  <script src="/static/js/notes.js?v=4.0"></script>
+  <script src="/static/js/core_content.js?v=5.0"></script>
+  <script src="/static/js/studio.js?v=5.0"></script>
+  <script src="/static/js/review.js?v=5.0"></script>
+  <script src="/static/js/operation.js?v=5.0"></script>
+  <script src="/static/js/dev.js?v=5.0"></script>
+  <script src="/static/js/admin.js?v=5.0"></script>
+  <script src="/static/js/notes.js?v=5.0"></script>
 </body>
 </html>

@@ -1042,7 +1042,7 @@ async def api_state(request):
 
     with hub.get_db() as db:
         staff_list = [
-            {"id": u["id"], "display_name": u["display_name"], "role": u["role"], "role_label": u["role_label"]}
+            {"id": u["id"], "username": u["username"], "display_name": u["display_name"], "role": u["role"], "role_label": u["role_label"]}
             for u in auth.list_users(db)
             if u["is_active"]
         ]
@@ -1094,8 +1094,35 @@ async def api_profiles(request):
             accounts=body.get("accounts"),
             urls=body.get("urls"),
             channels=body.get("channels"),
+            owner_user_ids=body.get("owner_user_ids"),
         )
-        hub.log_activity(user["display_name"], "upsert_profile", "profile", res["id"], f"Cập nhật tiệm {res['name']}", user_id=user["id"])
+        if isinstance(body.get("owner_user_ids"), list):
+            res = hub.set_profile_owners(res["id"], body["owner_user_ids"])
+        hub.log_activity(user["display_name"], "upsert_profile", "profile", res["id"], f"Cập nhật dự án {res['name']}", user_id=user["id"])
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_profile_owners_set(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới có quyền phân công người đảm nhiệm dự án."}, status_code=403)
+    try:
+        pid = request.path_params["pid"]
+        body = await request.json()
+        owner_ids = body.get("owner_user_ids") if isinstance(body.get("owner_user_ids"), list) else []
+        res = hub.set_profile_owners(pid, owner_ids)
+        hub.log_activity(user["display_name"], "assign_project_owners", "profile", pid, f"Gán phụ trách dự án '{res['name']}': {len(res['owner_user_ids'])} nhân sự", user_id=user["id"])
+        for new_uid in res.get("newly_assigned") or []:
+            try:
+                with hub.get_db() as db:
+                    zalo_notify.notify_on_assignment(db, user["id"], user["display_name"], new_uid, res["name"], "Dự án Content")
+            except Exception:
+                pass
         await broadcast_event("profiles_updated", res)
         return JSONResponse(res)
     except Exception as exc:
@@ -1106,13 +1133,51 @@ async def api_profile_delete(request):
     user, err = _require_user(request)
     if err:
         return err
-    if not auth.can_manage_users(user):
-        return JSONResponse({"error": "Chỉ Admin mới có quyền xóa Tiệm/Page."}, status_code=403)
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới có quyền xóa Dự án."}, status_code=403)
     try:
         pid = request.path_params["pid"]
         res = hub.delete_profile(pid)
-        hub.log_activity(user["display_name"], "delete_profile", "profile", pid, "Xóa tiệm/page", user_id=user["id"])
+        hub.log_activity(user["display_name"], "delete_profile", "profile", pid, f"Xóa dự án ({res.get('deleted_posts', 0)} bài)", user_id=user["id"])
         await broadcast_event("profiles_updated", res)
+        await broadcast_event("posts_updated", {"deleted_profile": pid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_anti_dispatch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "content"):
+        return JSONResponse({"error": "Tài khoản không có quyền điều phối Content."}, status_code=403)
+    try:
+        body = await request.json()
+        mode = str(body.get("mode") or "").strip()
+        pid = str(body.get("profile_id") or "").strip()
+        post_id = str(body.get("post_id") or "").strip()
+        if pid and not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Bạn không được phân công vào Dự án này."}, status_code=403)
+        if post_id:
+            existing_post = hub.get_post(post_id)
+            if not auth.can_access_profile(user, existing_post["profile_id"]):
+                return JSONResponse({"error": "Bạn không có quyền thao tác trên bài của Dự án này."}, status_code=403)
+        res = hub.dispatch_anti_task(
+            mode=mode,
+            actor_user_id=user["id"],
+            actor_name=user["display_name"],
+            profile_id=pid,
+            post_id=post_id,
+            post_ids=body.get("post_ids") if isinstance(body.get("post_ids"), list) else None,
+            instruction=str(body.get("instruction") or ""),
+            days=int(body.get("days") or 7),
+            target_platforms=body.get("target_platforms") if isinstance(body.get("target_platforms"), list) else None,
+            device_id=str(body.get("device_id") or ""),
+        )
+        hub.log_activity(user["display_name"], f"anti_{mode}", "anti", pid or post_id, str(body.get("instruction") or mode)[:120], user_id=user["id"])
+        await broadcast_event("posts_updated", {"anti_mode": mode})
+        await broadcast_event("message_created", {"anti_mode": mode})
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -2457,9 +2522,11 @@ routes = [
     Route("/api/events", api_events, methods=["GET"]),
     Route("/api/state", api_state, methods=["GET"]),
     Route("/api/profiles", api_profiles, methods=["POST"]),
+    Route("/api/profiles/{pid}/owners", api_profile_owners_set, methods=["PATCH", "POST"]),
     Route("/api/profiles/{pid}", api_profile_delete, methods=["DELETE"]),
     Route("/api/profiles/open", api_profile_open, methods=["POST"]),
     Route("/api/profiles/{pid}/detect", api_profile_detect, methods=["POST"]),
+    Route("/api/anti/dispatch", api_anti_dispatch, methods=["POST"]),
     Route("/api/posts", api_posts, methods=["POST"]),
     Route("/api/posts/batch", api_posts_batch_create, methods=["POST"]),
     Route("/api/posts/trash", api_posts_trash, methods=["GET"]),

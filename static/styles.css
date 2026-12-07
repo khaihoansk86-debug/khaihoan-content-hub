@@ -3037,3 +3037,309 @@
       color: var(--text-dim);
       margin-bottom: 6px;
     }
+
+    /* -------------------------------------------------------------
+       3-TIER CONTENT CATALOGUE -> PLAN & ANTI STATION -> 2-COL STUDIO
+       ------------------------------------------------------------- */
+    .sb-tree-del-btn {
+      opacity: 0;
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-dim);
+      border-radius: 5px;
+      padding: 1px 5px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: var(--transition-fast);
+      flex-shrink: 0;
+    }
+    .sb-tree-item:hover .sb-tree-del-btn {
+      opacity: 1;
+    }
+    .sb-tree-del-btn:hover {
+      color: #fca5a5;
+      background: rgba(239, 68, 68, 0.16);
+      border-color: rgba(239, 68, 68, 0.35);
+    }
+
+    .cat-staff-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      padding: 10px 14px;
+      background: #13151e;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+    }
+    .cat-staff-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .cat-staff-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: var(--transition-fast);
+    }
+    .cat-staff-pill:hover {
+      border-color: var(--border-hover);
+      color: var(--text);
+    }
+    .cat-staff-pill.active {
+      background: rgba(59, 130, 246, 0.16);
+      border-color: rgba(59, 130, 246, 0.45);
+      color: #bfdbfe;
+    }
+
+    .project-catalogue-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+      gap: 14px;
+    }
+    .project-card {
+      background: #141620;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+    }
+    .project-card:hover {
+      border-color: rgba(96, 165, 250, 0.42);
+      transform: translateY(-1px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+    }
+    .project-card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .project-card-title {
+      font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+      font-size: 15.5px;
+      font-weight: 700;
+      color: var(--text);
+      cursor: pointer;
+      line-height: 1.3;
+    }
+    .project-card-title:hover { color: #93c5fd; }
+
+    .project-owner-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 7px 10px;
+      background: #0f1118;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      font-size: 12px;
+    }
+    .owner-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: rgba(59, 130, 246, 0.14);
+      border: 1px solid rgba(59, 130, 246, 0.3);
+      color: #93c5fd;
+    }
+    .owner-chip.unassigned {
+      background: rgba(245, 158, 11, 0.13);
+      border-color: rgba(245, 158, 11, 0.32);
+      color: #fcd34d;
+    }
+
+    .project-progress-track {
+      width: 100%;
+      height: 6px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.07);
+      overflow: hidden;
+    }
+    .project-progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #3b82f6, #10b981);
+      transition: width 0.25s ease;
+    }
+
+    .project-top-nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+      padding: 9px 12px;
+      background: #13151e;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+
+    .anti-command-bar {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding: 12px 14px;
+      background: linear-gradient(135deg, rgba(88, 28, 135, 0.16) 0%, rgba(30, 58, 138, 0.16) 100%);
+      border: 1px solid rgba(168, 85, 247, 0.34);
+      border-radius: var(--radius-lg);
+    }
+    .anti-command-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .btn-anti {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: var(--radius-md);
+      font-size: 12px;
+      font-weight: 600;
+      font-family: inherit;
+      cursor: pointer;
+      color: #e9d5ff;
+      background: rgba(147, 51, 234, 0.22);
+      border: 1px solid rgba(168, 85, 247, 0.45);
+      transition: var(--transition-fast);
+      white-space: nowrap;
+    }
+    .btn-anti:hover {
+      background: rgba(147, 51, 234, 0.36);
+      border-color: #c084fc;
+      color: #fff;
+    }
+    .anti-turn-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 700;
+      background: rgba(168, 85, 247, 0.18);
+      border: 1px solid rgba(168, 85, 247, 0.4);
+      color: #d8b4fe;
+      white-space: nowrap;
+    }
+
+    /* Tier 3: 2-Column Content & Anti Studio */
+    .side-peek-panel.content-studio-panel {
+      width: 1160px;
+      max-width: 96vw;
+    }
+    .peek-studio-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px 40px;
+    }
+    .peek-studio-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.9fr);
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 960px) {
+      .peek-studio-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    .peek-col-editor {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+    .peek-col-anti {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+      position: sticky;
+      top: 0;
+    }
+    .props-compact-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px 12px;
+      padding: 12px;
+      background: #14161f;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+    }
+    .props-compact-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .props-compact-item.span-2 {
+      grid-column: 1 / -1;
+    }
+    .props-compact-item label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-dim);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .props-compact-item input,
+    .props-compact-item select {
+      width: 100%;
+      box-sizing: border-box;
+      background: #0f1118;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 6px 9px;
+      font-size: 12.5px;
+      font-family: inherit;
+    }
+    .anti-studio-card {
+      background: #141620;
+      border: 1px solid rgba(168, 85, 247, 0.32);
+      border-radius: var(--radius-lg);
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .anti-prompt-chip {
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+      cursor: pointer;
+      transition: var(--transition-fast);
+    }
+    .anti-prompt-chip:hover {
+      border-color: rgba(168, 85, 247, 0.45);
+      color: #e9d5ff;
+      background: rgba(147, 51, 234, 0.15);
+    }

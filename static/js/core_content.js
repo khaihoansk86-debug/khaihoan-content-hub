@@ -181,7 +181,7 @@ const $ = id => document.getElementById(id);
       renderAiChatFeed();
       if (ACTIVE_DOC_ID) {
         const activeEl = document.activeElement;
-        const isEditing = activeEl && ['docCaption', 'docTitle', 'docNotes', 'docPostUrl', 'docCommentInput'].includes(activeEl.id);
+        const isEditing = activeEl && ['docCaption', 'docTitle', 'docNotes', 'docPostUrl', 'docCommentInput', 'docAntiInstruction', 'docAngleNote', 'docHandoffNote'].includes(activeEl.id);
         if (!isEditing) {
           const p = (STATE.all_posts || STATE.posts).find(x => x.id === ACTIVE_DOC_ID);
           if (p) populateSidePeek(p);
@@ -660,14 +660,19 @@ const $ = id => document.getElementById(id);
           </div>
         ` : '';
 
+        const delBtnHtml = (isMgr && canContent)
+          ? `<button type="button" class="sb-tree-del-btn" title="Bỏ dự án này" onclick="deleteShopProfile('${esc(p.id)}', event)">🗑️</button>`
+          : '';
+
         return `
           <div>
             <div class="sb-tree-item ${isShopActive && SHOP_SUBTAB === 'plan' && !ACTIVE_CHANNEL_ID ? 'active' : ''}" onclick="selectShopPage('${esc(p.id)}')">
               <span class="sb-tree-caret" onclick="toggleSidebarShopTree('${esc(p.id)}', event)">${isOpen ? '▾' : '▸'}</span>
-              <span style="flex-shrink:0;">🏪</span>
+              <span style="flex-shrink:0;">📁</span>
               <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</span>
               ${unreadSbHtml}
               ${dotHtml}
+              ${delBtnHtml}
               <span class="sb-cnt-badge">${shopPosts.length}</span>
             </div>
             ${branchesHtml}
@@ -721,6 +726,8 @@ const $ = id => document.getElementById(id);
 
       $('shopSubTabsWrap').style.display = isShop ? 'flex' : 'none';
       if ($('profileChannelBar')) $('profileChannelBar').style.display = 'none';
+      if ($('projectTopNavBar')) $('projectTopNavBar').style.display = 'none';
+      if ($('antiPlanCommandBar')) $('antiPlanCommandBar').style.display = 'none';
 
       if (CURRENT_PAGE === 'it_home') {
         $('breadcrumbCurrent').textContent = 'Tổng quan IT & Hệ thống';
@@ -779,10 +786,10 @@ const $ = id => document.getElementById(id);
         renderAdminUsersPage();
         return;
       } else if (CURRENT_PAGE === 'home') {
-        $('breadcrumbCurrent').textContent = 'Trang chủ';
-        $('pageHeaderIcon').innerHTML = '🏠';
-        $('pageHeaderTitle').textContent = 'Tổng Quan Hệ Thống Content';
-        $('pageHeaderDesc').textContent = 'Theo dõi số lượng Tiệm/Page, độ phủ bài viết hôm nay, phân bổ các nền tảng và hàng đợi cần duyệt ngay.';
+        $('breadcrumbCurrent').textContent = 'Catalogue Dự án';
+        $('pageHeaderIcon').innerHTML = '🗂️';
+        $('pageHeaderTitle').textContent = 'Catalogue Dự Án Content & Điều Khiển Anti';
+        $('pageHeaderDesc').textContent = 'Phân công dự án theo tài khoản nhân sự Content, bấm vào từng Dự án để mở Kế hoạch tuần và giao việc trực tiếp cho Anti viết / sửa bài.';
         $('planControlsMount').style.display = 'none';
         renderHomeOverview(all);
         return;
@@ -821,9 +828,10 @@ const $ = id => document.getElementById(id);
         const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
         posts = all.filter(p => p.profile_id === CURRENT_PAGE);
         $('breadcrumbCurrent').textContent = shop ? shop.name : CURRENT_PAGE;
-        $('pageHeaderIcon').innerHTML = '🌿';
-        $('pageHeaderTitle').textContent = shop ? shop.name : 'Tiệm';
-        $('pageHeaderDesc').textContent = `Không gian nội dung riêng cho ${shop ? shop.name : ''}. Tag Eagle: #${shop ? shop.eagle_tag : ''} · Chrome: ${shop ? shop.chrome_profile_dir : ''}`;
+        $('pageHeaderIcon').innerHTML = '📁';
+        $('pageHeaderTitle').textContent = shop ? shop.name : 'Dự án Content';
+        $('pageHeaderDesc').textContent = `Không gian kế hoạch & biên tập của dự án ${shop ? shop.name : ''}. Tag Eagle: #${shop ? shop.eagle_tag : ''} · Chrome: ${shop ? shop.chrome_profile_dir : ''}`;
+        if (shop) renderProjectTopNavBar(shop, posts);
       }
 
       if (isShop && SHOP_SUBTAB === 'brand_voice') {
@@ -834,6 +842,9 @@ const $ = id => document.getElementById(id);
         renderNotesWorkspace('shop', CURRENT_PAGE);
       } else {
         $('planControlsMount').style.display = 'block';
+        if (isShop || CURRENT_PAGE === 'all') {
+          renderAntiPlanCommandBar(posts);
+        }
         if (isShop) {
           const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
           renderProfileChannelBar(shop, posts);
@@ -876,9 +887,110 @@ const $ = id => document.getElementById(id);
     }
 
     // -----------------------------------------------------------------
-    // HOME OVERVIEW DASHBOARD (COMPACT 3-TIER CONTENT COMMAND CENTER)
+    // TIER 1: PROJECT CATALOGUE + STAFF OWNERSHIP + ANTI QUICK CONTROL
     // -----------------------------------------------------------------
     let HOME_PAGE_SEARCH = '';
+    let CATALOGUE_STAFF_FILTER = '';
+    const SELECTED_POST_IDS = new Set();
+
+    function _resolveProfileOwners(pr) {
+      const users = STATE.users || [];
+      const uMap = Object.fromEntries(users.map(u => [u.id, u]));
+      const explicitIds = Array.isArray(pr.owner_user_ids) ? pr.owner_user_ids : [];
+      return explicitIds.map(uid => uMap[uid]).filter(Boolean);
+    }
+
+    function renderProjectTopNavBar(shop, shopPosts) {
+      const bar = $('projectTopNavBar');
+      if (!bar || !shop) return;
+      const isMgr = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
+      const owners = _resolveProfileOwners(shop);
+      const ownerChipsHtml = owners.length
+        ? owners.map(u => `<span class="owner-chip" title="@${esc(u.username || u.id)}">👤 ${esc(u.display_name)}${u.username ? ` (@${esc(u.username)})` : ''}</span>`).join(' ')
+        : `<span class="owner-chip unassigned">⚠️ Chưa gán phụ trách</span>`;
+      const antiCnt = shopPosts.filter(p => p.next_actor === 'anti').length;
+
+      bar.style.display = 'flex';
+      bar.innerHTML = `
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn-notion" style="padding:4px 10px;font-size:12px;" onclick="selectWorkspaceView('home')">
+            <i data-lucide="arrow-left" style="width:13px;height:13px;"></i> Về Catalogue Dự án
+          </button>
+          <span style="font-size:12px;color:var(--text-dim);">Đảm nhiệm:</span>
+          ${ownerChipsHtml}
+          ${isMgr ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="openAssignOwnersModal('${esc(shop.id)}', event)">✏️ Phân công</button>` : ''}
+          ${antiCnt > 0 ? `<span class="anti-turn-badge">🤖 ${antiCnt} bài đang giao Anti</span>` : ''}
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          ${isMgr ? `<button type="button" class="btn-notion danger" style="padding:4px 10px;font-size:11.5px;" onclick="deleteShopProfile('${esc(shop.id)}', event)"><i data-lucide="trash-2" style="width:12px;height:12px;"></i> Bỏ dự án</button>` : ''}
+        </div>
+      `;
+      refreshIcons();
+    }
+
+    function renderAntiPlanCommandBar(viewPosts) {
+      const bar = $('antiPlanCommandBar');
+      if (!bar) return;
+      bar.style.display = 'flex';
+      // Prune selected IDs that no longer exist in current posts
+      const validIds = new Set((STATE.all_posts || STATE.posts || []).map(p => p.id));
+      for (const id of [...SELECTED_POST_IDS]) {
+        if (!validIds.has(id)) SELECTED_POST_IDS.delete(id);
+      }
+      const antiCnt = (viewPosts || []).filter(p => p.next_actor === 'anti').length;
+      if ($('antiActiveQueueBadge')) $('antiActiveQueueBadge').textContent = `${antiCnt} bài đang giao Anti`;
+      if ($('btnAntiWriteSelected')) {
+        $('btnAntiWriteSelected').innerHTML = `<i data-lucide="pen-tool" style="width:13px;height:13px;"></i> Giao Anti viết bài đã chọn (${SELECTED_POST_IDS.size})`;
+      }
+      refreshIcons();
+    }
+
+    window.setCatalogueStaffFilter = uid => {
+      CATALOGUE_STAFF_FILTER = uid || '';
+      renderHomeOverview(STATE.all_posts || STATE.posts || []);
+    };
+
+    window.openAssignOwnersModal = (pid, ev) => {
+      if (ev) ev.stopPropagation();
+      const prof = (STATE.profiles || []).find(p => p.id === pid);
+      if (!prof) return;
+      const curSet = new Set(prof.owner_user_ids || []);
+      const staffCandidates = (STATE.users || []).filter(u => ['content', 'editor', 'manager', 'admin'].includes(u.role));
+      openQuickModal(`👤 Phân Công Nhân Sự Đảm Nhiệm — ${prof.name}`, `
+        <div style="font-size:12px;color:var(--text-muted);line-height:1.5;">
+          Tick tài khoản Content phụ trách dự án này. Khi nhân sự đăng nhập vào đúng tài khoản của mình, hệ thống tự động lọc đúng dự án và bài viết được giao.
+        </div>
+        <div style="display:flex;flex-direction:column;gap:7px;max-height:260px;overflow-y:auto;padding:4px 0;">
+          ${staffCandidates.map(u => `
+            <label style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:#151823;border:1px solid var(--border);border-radius:var(--radius-md);cursor:pointer;">
+              <span style="display:flex;align-items:center;gap:8px;">
+                <input type="checkbox" class="qm-owner-cb" value="${esc(u.id)}" ${curSet.has(u.id) ? 'checked' : ''}>
+                <strong style="font-size:12.5px;color:var(--text);">${esc(u.display_name)}</strong>
+                ${u.username ? `<span style="font-size:11.5px;color:var(--text-dim);">@${esc(u.username)}</span>` : ''}
+              </span>
+              <span class="role-badge role-${esc(u.role)}">${esc(u.role)}</span>
+            </label>
+          `).join('') || '<div style="font-size:12px;color:var(--text-dim);">Chưa có tài khoản nhân sự nào. Vào tab Quản trị để tạo thêm tài khoản Content.</div>'}
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
+          <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+          <button class="btn-notion primary" onclick="submitAssignOwnersModal('${esc(prof.id)}')">Lưu phân công</button>
+        </div>
+      `);
+    };
+
+    window.submitAssignOwnersModal = async pid => {
+      const owner_user_ids = [...document.querySelectorAll('.qm-owner-cb:checked')].map(el => el.value);
+      try {
+        await req(`/api/profiles/${pid}/owners`, {
+          method: 'PATCH',
+          body: JSON.stringify({ owner_user_ids }),
+        });
+        closeQuickModal();
+        toast('✅ Đã cập nhật nhân sự phụ trách & đồng bộ quyền truy cập tài khoản!');
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
 
     window.jumpToFilteredAll = (plat = '', st = '') => {
       FILTERS = { search: '', platform: plat, pillar: '', status: st };
@@ -980,347 +1092,224 @@ const $ = id => document.getElementById(id);
       const mount = $('dbViewMount');
       const profiles = STATE.profiles || [];
       const devices = STATE.devices || [];
-      const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
+      const users = STATE.users || [];
       const todayStr = getLocalDateStr();
       const next7Str = _getNext7DaysEnd(todayStr);
-      const canApprove = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
+      const isMgr = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
       const PLAT_SHORT = { fb: 'FB', ig: 'IG', threads: 'TH', tiktok: 'TT', web: 'WEB' };
 
-      // 0. Critical Device Auth / Checkpoint Alerts
       const warnDevices = devices.filter(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
+      const warnBannerHtml = warnDevices.length ? `
+        <div class="ov-crit-banner">
+          <div>
+            <b>🚨 Cảnh báo Nick Chrome:</b> Có <b>${warnDevices.length}</b> Chrome Profile báo <b>out nick / checkpoint</b> (${warnDevices.map(d => `${esc(d.machine_label || d.device_id)}: ${esc(d.auth_state)}`).join(', ')}).
+          </div>
+          <button class="btn-notion" style="padding:4px 10px;font-size:11.5px;border-color:rgba(248,113,113,0.5);" onclick="switchHubPillar('fleet')">Kiểm tra Đội máy ↗</button>
+        </div>
+      ` : '';
 
-      // 1. Accurate Channel / Page Asset Counts by Platform
-      const chCounts = { fb: 0, ig: 0, threads: 0, tiktok: 0, web: 0 };
-      let totalActiveChannels = 0;
-      profiles.forEach(pr => {
-        const chs = pr.channels || [];
-        if (chs.length > 0) {
-          chs.forEach(c => {
-            if (c.active !== false && chCounts[c.platform] !== undefined) {
-              chCounts[c.platform] += 1;
-              totalActiveChannels += 1;
-            }
-          });
-        } else {
-          Object.entries(pr.accounts || {}).forEach(([k, v]) => {
-            if (v && String(v).trim() && chCounts[k] !== undefined) {
-              chCounts[k] += 1;
-              totalActiveChannels += 1;
-            }
-          });
-        }
-      });
-
-      // 2. Actionable Content Reminders
-      const overduePosts = all.filter(p => p.scheduled_date && p.scheduled_date < todayStr && p.status !== 'posted');
-      const todayPosts = all.filter(p => p.scheduled_date === todayStr);
-      const todayUnfinished = todayPosts.filter(p => p.status !== 'posted');
-      const reviewPosts = all.filter(p => p.status === 'review');
-      const readyPosts = all.filter(p => p.status === 'approved' || p.status === 'filled');
-
-      const seenIds = new Set();
-      const actionItems = [];
-      const pushAction = (post, tagLabel, tagCls) => {
-        if (seenIds.has(post.id)) return;
-        seenIds.add(post.id);
-        actionItems.push({ post, tagLabel, tagCls });
-      };
-      overduePosts.forEach(p => pushAction(p, `Quá hạn (${p.scheduled_date.slice(5)})`, 'err'));
-      todayUnfinished.forEach(p => pushAction(p, `Hôm nay ${p.scheduled_time || ''}`, 'warn'));
-      reviewPosts.forEach(p => pushAction(p, 'Chờ duyệt', 'review'));
-
-      // 3. Per-CHANNEL & Per-Profile Coverage Today & 7 Days
-      const missingChannelSlots = [];
-      const pageMetrics = profiles.map(pr => {
+      // Compute per-project metrics
+      let totalMissingToday = 0;
+      let totalActiveChAll = 0;
+      const projectCardsData = profiles.map(pr => {
+        const owners = _resolveProfileOwners(pr);
+        const ownerIds = owners.map(u => u.id);
         const pPosts = all.filter(p => p.profile_id === pr.id);
         const pToday = pPosts.filter(p => p.scheduled_date === todayStr);
         const pNext7 = pPosts.filter(p => p.scheduled_date && p.scheduled_date >= todayStr && p.scheduled_date <= next7Str);
         const pOverdue = pPosts.filter(p => p.scheduled_date && p.scheduled_date < todayStr && p.status !== 'posted');
         const pReview = pPosts.filter(p => p.status === 'review');
+        const pAnti = pPosts.filter(p => p.next_actor === 'anti');
         const chs = (pr.channels || []).filter(c => c.active !== false);
+        totalActiveChAll += chs.length;
 
-        const chCoverage = chs.map(ch => {
-          const chTodayCnt = pToday.filter(p => p.channel_id === ch.id || (!p.channel_id && p.platform === ch.platform)).length;
-          if (chTodayCnt === 0) {
-            missingChannelSlots.push({ pr, ch });
-          }
-          return { ch, todayCount: chTodayCnt };
+        let coveredCnt = 0;
+        const chCov = chs.map(ch => {
+          const cnt = pToday.filter(p => p.channel_id === ch.id || (!p.channel_id && p.platform === ch.platform)).length;
+          if (cnt > 0) coveredCnt++;
+          else totalMissingToday++;
+          return { ch, cnt };
         });
 
         const pDevs = devices.filter(d => d.profile_id === pr.id);
         const hasWarn = pDevs.some(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
-        const hasOnline = pDevs.some(d => d.is_online);
-        const pUnreadN = pDevs.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread_notifications || 0), 0);
-        const pUnreadM = pDevs.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread_messages || 0), 0);
-        const pFollowers = pDevs.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_followers || 0), 0);
-        const pViews = pDevs.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_views || 0), 0);
-        return { pr, pPosts, pToday, pNext7, pOverdue, pReview, chs, chCoverage, hasWarn, hasOnline, pUnreadN, pUnreadM, pUnreadTotal: pUnreadN + pUnreadM, pFollowers, pViews };
+        const onlineDevs = pDevs.filter(d => d.is_online);
+        const pUnread = pDevs.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread || 0), 0);
+        return {
+          pr, owners, ownerIds, pPosts, pToday, pNext7, pOverdue, pReview, pAnti,
+          chs, chCov, coveredCnt, missingCnt: Math.max(0, chs.length - coveredCnt),
+          hasWarn, onlineDevs, pUnread,
+        };
       });
 
-      const unconfiguredProfiles = pageMetrics.filter(m => m.chs.length === 0);
-      const missingPlanProfiles = pageMetrics.filter(m => m.pNext7.length === 0 || m.chs.length === 0);
+      const antiTotal = all.filter(p => p.next_actor === 'anti').length;
+      const reviewTotal = all.filter(p => p.status === 'review').length;
+      const readyTotal = all.filter(p => p.status === 'approved' || p.status === 'filled').length;
+      const overdueTotal = all.filter(p => p.scheduled_date && p.scheduled_date < todayStr && p.status !== 'posted').length;
 
-      // Count posts having E-E-A-T or Platform warnings across active queue
-      let auditWarnCount = 0;
-      if (typeof wbAuditPost === 'function') {
-        all.filter(p => p.status !== 'posted' && (p.caption || '').trim()).forEach(p => {
-          if (wbAuditPost(p).scoreCls !== 'ok') auditWarnCount++;
-        });
-      }
+      // Admin/Manager Staff Filter Pills vs Content Staff Personal Focus Bar
+      const contentStaffList = users.filter(u => ['content', 'editor', 'manager', 'admin'].includes(u.role));
+      const unassignedCnt = projectCardsData.filter(m => m.ownerIds.length === 0).length;
 
-      // Render Action List (Left Column)
-      const actionRowsHtml = actionItems.slice(0, 14).map(({ post, tagLabel, tagCls }) => {
-        const prof = pMap[post.profile_id] || { name: post.profile_id };
-        const stMeta = STATUS_MAP[post.status] || { label: post.status };
-        const audit = (typeof wbAuditPost === 'function' && (post.caption || '').trim()) ? wbAuditPost(post) : null;
-        const ownerTag = post.owner_agent === 'gpt' ? '💬 GPT' : (post.owner_agent === 'anti' ? '🤖 Anti' : (post.owner_agent === 'mcp_agent' ? '🤖 Agent' : '👤'));
-        return `
-          <div class="ov-task-row" onclick="openSidePeek('${post.id}')">
-            <span class="ov-urg-tag ${tagCls}">${esc(tagLabel)}</span>
-            <span class="pill ${post.platform}" style="font-size:9.5px;padding:1px 6px;">${post.platform.toUpperCase()}</span>
-            <div style="flex:1;min-width:0;">
-              <div style="font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(post.title || 'Chưa có tiêu đề')}</div>
-              <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(prof.name)} · ${ownerTag} · ${stMeta.label}</div>
-            </div>
-            ${audit && audit.scoreCls !== 'ok' ? `<span class="lint-pill ${audit.scoreCls}" style="padding:1px 6px;font-size:10px;">${audit.scoreLabel}</span>` : ''}
-            ${(canApprove && post.status === 'review')
-              ? `<button class="btn-notion primary" style="padding:3px 8px;font-size:11px;" onclick="quickApproveFromHome('${post.id}', event)">✓ Duyệt</button>`
-              : `<span class="pill status-${post.status}" style="font-size:10px;padding:2px 6px;">${stMeta.label}</span>`}
+      const staffBarHtml = isMgr ? `
+        <div class="cat-staff-bar">
+          <div class="cat-staff-pills">
+            <span style="font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;margin-right:4px;">Góc nhìn Admin:</span>
+            <button type="button" class="cat-staff-pill ${!CATALOGUE_STAFF_FILTER ? 'active' : ''}" onclick="setCatalogueStaffFilter('')">
+              Tất cả dự án <b>(${profiles.length})</b>
+            </button>
+            ${contentStaffList.map(u => {
+              const uProjCnt = projectCardsData.filter(m => m.ownerIds.includes(u.id)).length;
+              return `
+                <button type="button" class="cat-staff-pill ${CATALOGUE_STAFF_FILTER === u.id ? 'active' : ''}" onclick="setCatalogueStaffFilter('${esc(u.id)}')">
+                  👤 ${esc(u.display_name)}${u.username ? ` <span style="opacity:.65;">@${esc(u.username)}</span>` : ''} <b>(${uProjCnt})</b>
+                </button>
+              `;
+            }).join('')}
+            <button type="button" class="cat-staff-pill ${CATALOGUE_STAFF_FILTER === '__unassigned__' ? 'active' : ''}" onclick="setCatalogueStaffFilter('__unassigned__')">
+              ⚠️ Chưa phân công <b>(${unassignedCnt})</b>
+            </button>
           </div>
-        `;
-      }).join('') || `
-        <div style="padding:22px 12px;text-align:center;color:#6ee7b7;font-size:12.5px;">
-          ✅ Tuyệt vời! Không có kế hoạch nào bị trễ hạn hay tồn đọng cần xử lý ngay.
+          <div style="display:flex;align-items:center;gap:8px;">
+            <input class="filter-select" style="width:185px;padding:5px 10px;font-size:12px;" placeholder="🔍 Tìm tên dự án..." value="${esc(HOME_PAGE_SEARCH)}" oninput="HOME_PAGE_SEARCH=this.value;renderHomeOverview(STATE.all_posts||STATE.posts||[])">
+            <button type="button" class="btn-notion primary" style="padding:6px 12px;font-size:12px;" onclick="promptAddShop()">
+              <i data-lucide="plus"></i> Tạo Dự án mới
+            </button>
+          </div>
+        </div>
+      ` : `
+        <div class="cat-staff-bar">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;">
+            <span>👋 Không gian làm việc của <b>${esc(CURRENT_USER?.display_name || '')}</b> (${profiles.length} dự án đảm nhiệm)</span>
+          </div>
+          <input class="filter-select" style="width:190px;padding:5px 10px;font-size:12px;" placeholder="🔍 Tìm dự án của tôi..." value="${esc(HOME_PAGE_SEARCH)}" oninput="HOME_PAGE_SEARCH=this.value;renderHomeOverview(STATE.all_posts||STATE.posts||[])">
         </div>
       `;
 
-      // Render Missing Channels Today & Missing Plan (Right Column)
-      const missingTodayHtml = (missingChannelSlots.length || unconfiguredProfiles.length) ? [
-        ...missingChannelSlots.map(({ pr, ch }) => `
-          <div class="ov-missing-row">
-            <div style="min-width:0;flex:1;cursor:pointer;" onclick="selectShopChannelFromSidebar('${esc(pr.id)}', '${esc(ch.id)}')">
-              <div style="display:flex;align-items:center;gap:6px;">
-                <span class="pill ${ch.platform}" style="font-size:9.5px;padding:1px 5px;">${PLAT_SHORT[ch.platform] || ch.platform}</span>
-                <span style="font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(pr.name)}</span>
-              </div>
-              <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Kênh: ${esc(ch.name)}</div>
-            </div>
-            <button class="btn-notion primary" style="padding:3px 9px;font-size:11px;" onclick="createNewPostForShop('${esc(pr.id)}', '${esc(ch.platform)}', '${esc(ch.id)}')">+ Tạo bài</button>
-          </div>
-        `),
-        ...unconfiguredProfiles.map(m => `
-          <div class="ov-missing-row">
-            <div style="min-width:0;flex:1;cursor:pointer;" onclick="selectShopPage('${esc(m.pr.id)}')">
-              <div style="font-size:12.5px;font-weight:600;color:var(--text);">${esc(m.pr.name)}</div>
-              <div style="font-size:11px;color:#f87171;">⚠️ Chưa gắn kênh social nào</div>
-            </div>
-            <button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(m.pr.id)}', 'brand_voice')">⚙️ Gắn kênh</button>
-          </div>
-        `),
-      ].join('') : `<div style="font-size:12px;color:#6ee7b7;padding:6px 0;">✅ Toàn bộ ${totalActiveChannels} kênh trên ${profiles.length} Tiệm đều đã có lịch hôm nay!</div>`;
+      // Apply staff & search filter
+      const q = (HOME_PAGE_SEARCH || '').trim().toLowerCase();
+      const visibleProjects = projectCardsData.filter(m => {
+        if (CATALOGUE_STAFF_FILTER === '__unassigned__' && m.ownerIds.length > 0) return false;
+        if (CATALOGUE_STAFF_FILTER && CATALOGUE_STAFF_FILTER !== '__unassigned__' && !m.ownerIds.includes(CATALOGUE_STAFF_FILTER)) return false;
+        if (q && !m.pr.name.toLowerCase().includes(q) && !m.pr.id.toLowerCase().includes(q)) return false;
+        return true;
+      });
 
-      const missingPlanHtml = missingPlanProfiles.map(m => {
-        const reasons = [];
-        if (m.pNext7.length === 0) reasons.push('Trống lịch 7 ngày tới');
-        if (m.chs.length === 0) reasons.push('Chưa gắn kênh');
-        return `
-          <div class="ov-missing-row">
-            <div style="min-width:0;flex:1;cursor:pointer;" onclick="selectShopPage('${esc(m.pr.id)}')">
-              <div style="font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(m.pr.name)}</div>
-              <div style="font-size:11px;color:#fbbf24;">${reasons.join(' · ')}</div>
-            </div>
-            ${m.chs.length === 0
-              ? `<button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(m.pr.id)}', 'brand_voice')">⚙️ Gắn kênh</button>`
-              : `<button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopPage('${esc(m.pr.id)}')">📅 Xem lịch</button>`}
-          </div>
-        `;
-      }).join('') || `<div style="font-size:12px;color:#6ee7b7;padding:6px 0;">✅ Tất cả Page đều đã gắn kênh và có kế hoạch 7 ngày tới.</div>`;
+      const cardsHtml = visibleProjects.map(m => {
+        const pct = m.chs.length > 0 ? Math.round((m.coveredCnt / m.chs.length) * 100) : 0;
+        const ownersHtml = m.owners.length
+          ? m.owners.map(u => `<span class="owner-chip">👤 ${esc(u.display_name)}${u.username ? ` · @${esc(u.username)}` : ''}</span>`).join(' ')
+          : `<span class="owner-chip unassigned">⚠️ Chưa gán tài khoản Content</span>`;
 
-      // Render Compact All-Pages Matrix Table (Tier 3)
-      const q = (HOME_PAGE_SEARCH || '').toLowerCase();
-      const filteredMetrics = pageMetrics.filter(m => !q || m.pr.name.toLowerCase().includes(q) || m.pr.id.toLowerCase().includes(q));
-      const matrixRowsHtml = filteredMetrics.map(m => {
-        const chHtml = m.chs.length
-          ? m.chs.map(c => `<span class="mini-ch-tag pill ${c.platform}" title="${esc(c.name)}">${c.platform.toUpperCase()}</span>`).join('')
-          : `<span style="font-size:11px;color:#f87171;">Chưa gắn kênh</span>`;
+        const bridgeBadge = m.hasWarn
+          ? `<span class="ov-mini-badge err">⚠️ Out nick</span>`
+          : (m.onlineDevs.length
+              ? `<span style="font-size:11px;color:#34d399;font-weight:600;">● Chrome Online</span>`
+              : `<span style="font-size:11px;color:var(--text-dim);">○ Chrome Offline</span>`);
 
-        const todayCellHtml = m.chCoverage.length
-          ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${m.chCoverage.map(({ ch, todayCount }) =>
-              todayCount > 0
-                ? `<span class="ov-ch-cov ok" title="${esc(ch.name)}: Đã có ${todayCount} bài hôm nay" onclick="selectShopChannelFromSidebar('${esc(m.pr.id)}', '${esc(ch.id)}')">${PLAT_SHORT[ch.platform] || ch.platform} ✓${todayCount > 1 ? todayCount : ''}</span>`
-                : `<span class="ov-ch-cov miss" title="${esc(ch.name)}: Thiếu bài hôm nay (bấm để tạo nhanh)" onclick="createNewPostForShop('${esc(m.pr.id)}', '${esc(ch.platform)}', '${esc(ch.id)}')">${PLAT_SHORT[ch.platform] || ch.platform} ✕</span>`
-            ).join('')}</div>`
-          : `<span class="ov-mini-badge warn">Chưa gắn kênh</span>`;
-
-        const next7Badge = m.pNext7.length > 0
-          ? `<span style="font-size:12px;font-weight:600;color:var(--text);">${m.pNext7.length} bài</span>`
-          : `<span class="ov-mini-badge err">Trống lịch</span>`;
-        const fmtNum = n => {
-          const v = Number(n || 0);
-          if (v >= 1000000) return (v / 1000000).toFixed(1).replace(/\.0$/, '') + 'M';
-          if (v >= 1000) return (v / 1000).toFixed(1).replace(/\.0$/, '') + 'K';
-          return String(v);
-        };
-        const statusPieces = [];
-        if (m.hasWarn) statusPieces.push('<span style="color:#f87171;">⚠️ Out nick</span>');
-        else if (m.hasOnline) statusPieces.push('<span style="color:#34d399;">● Online</span>');
-        if (m.pUnreadTotal > 0) statusPieces.push(`<span style="background:rgba(239,68,68,0.16);color:#fca5a5;padding:1px 5px;border-radius:4px;font-weight:600;" title="${m.pUnreadN} thông báo · ${m.pUnreadM} tin nhắn chưa đọc">🔔 ${m.pUnreadTotal}</span>`);
-        if (m.pFollowers > 0) statusPieces.push(`<span style="color:#93c5fd;" title="Tổng Followers">👥 ${fmtNum(m.pFollowers)}</span>`);
-        if (m.pViews > 0) statusPieces.push(`<span style="color:#a7f3d0;" title="Tổng Views">👁️ ${fmtNum(m.pViews)}</span>`);
-        if (m.pOverdue.length) statusPieces.push(`<span style="color:#f87171;">${m.pOverdue.length} trễ</span>`);
-        if (m.pReview.length) statusPieces.push(`<span style="color:#fbbf24;">${m.pReview.length} chờ duyệt</span>`);
-        if (!statusPieces.length) statusPieces.push('<span style="color:var(--text-dim);">Ổn định</span>');
+        const chPillsHtml = m.chCov.length
+          ? m.chCov.map(({ ch, cnt }) => cnt > 0
+              ? `<span class="ov-ch-cov ok" title="${esc(ch.name)}: Đã có ${cnt} bài hôm nay" onclick="selectShopChannelFromSidebar('${esc(m.pr.id)}', '${esc(ch.id)}')">${PLAT_SHORT[ch.platform] || ch.platform} ✓${cnt > 1 ? cnt : ''}</span>`
+              : `<span class="ov-ch-cov miss" title="${esc(ch.name)}: Chưa có bài hôm nay (bấm để mở tạo nhanh)" onclick="createNewPostForShop('${esc(m.pr.id)}', '${esc(ch.platform)}', '${esc(ch.id)}')">${PLAT_SHORT[ch.platform] || ch.platform} ✕</span>`
+            ).join('')
+          : `<span style="font-size:11.5px;color:#fbbf24;">⚠️ Chưa gắn kênh social</span>`;
 
         return `
-          <tr>
-            <td>
-              <div style="display:flex;align-items:center;gap:7px;cursor:pointer;" onclick="selectShopPage('${esc(m.pr.id)}')">
-                <i data-lucide="chrome" style="width:14px;height:14px;color:#60a5fa;flex-shrink:0;"></i>
-                <div>
-                  <div style="font-weight:600;color:var(--text);font-size:12.5px;">${esc(m.pr.name)}</div>
-                  <div style="font-size:10.5px;color:var(--text-dim);">${esc(m.pr.chrome_profile_dir)} · ${m.pPosts.length} tổng bài</div>
+          <div class="project-card">
+            <div class="project-card-head">
+              <div style="min-width:0;flex:1;">
+                <div class="project-card-title" onclick="selectShopPage('${esc(m.pr.id)}')">📁 ${esc(m.pr.name)}</div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;font-size:11px;color:var(--text-dim);">
+                  <span>#${esc(m.pr.eagle_tag || m.pr.id)}</span>
+                  <span>·</span>
+                  ${bridgeBadge}
+                  ${m.pUnread > 0 ? `<span style="color:#fca5a5;font-weight:700;">🔔 ${m.pUnread}</span>` : ''}
                 </div>
               </div>
-            </td>
-            <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${chHtml}</div></td>
-            <td>${todayCellHtml}</td>
-            <td>${next7Badge}</td>
-            <td style="font-size:11.5px;">${statusPieces.join(' · ')}</td>
-            <td style="text-align:right;white-space:nowrap;">
-              <button class="btn-notion primary" style="padding:3px 8px;font-size:11px;" onclick="createNewPostForShop('${esc(m.pr.id)}')">+ Tạo bài</button>
-              <button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopPage('${esc(m.pr.id)}')">Kế hoạch</button>
-              <button class="btn-notion" style="padding:3px 6px;font-size:11px;" onclick="openChromeProf('${esc(m.pr.chrome_profile_dir)}')" title="Mở Chrome"><i data-lucide="external-link" style="width:12px;height:12px;"></i></button>
-            </td>
-          </tr>
-        `;
-      }).join('') || `<tr><td colspan="6" style="text-align:center;color:var(--text-dim);padding:16px;">Không tìm thấy Page phù hợp.</td></tr>`;
+              ${isMgr ? `
+                <button type="button" class="btn-notion danger" style="padding:3px 7px;font-size:11px;" title="Bỏ dự án này" onclick="deleteShopProfile('${esc(m.pr.id)}', event)">
+                  <i data-lucide="trash-2" style="width:12px;height:12px;"></i> Bỏ dự án
+                </button>
+              ` : ''}
+            </div>
 
-      // 3-Pillar Strip (Operation + Dev & IT)
-      const opsStats = STATE.ops_stats || {};
-      const devTasks = STATE.dev_tasks || [];
-      const devOpenCnt = devTasks.filter(t => t.status !== 'done').length;
-      const devHighCnt = devTasks.filter(t => t.status !== 'done' && t.priority === 'high').length;
-      const showOps = hasTab('operation');
-      const showDev = hasTab('dev');
-      const pillarHtml = (showOps || showDev) ? `
-        <div class="ov-pillar-bar">
-          <span class="ov-strip-label">NHỊP 3 TRỤ CỘT</span>
-          ${showOps ? `
-            <span class="ov-asset-pill" style="${(opsStats.handoff_pending || opsStats.products_waiting_it || opsStats.products_issue) ? 'border-color:rgba(251,191,36,0.45);color:#fde68a;' : ''}" onclick="selectWorkspaceView('operation')">
-              ⚡ Vận hành (Operation): <b>${opsStats.handoff_pending || 0}</b> chờ Ads/Seeding · <b>${opsStats.products_waiting_it || 0}</b> SP chờ IT${opsStats.products_issue ? ` · <span style="color:#fca5a5;">${opsStats.products_issue} lỗi</span>` : ''}
-            </span>
-          ` : ''}
-          ${showDev ? `
-            <span class="ov-asset-pill" style="${devHighCnt ? 'border-color:rgba(248,113,113,0.45);' : ''}" onclick="selectWorkspaceView('dev')">
-              🛠️ Dev & IT Hub: <b>${devOpenCnt}</b> task đang mở${devHighCnt ? ` · <span style="color:#fca5a5;">${devHighCnt} ưu tiên cao</span>` : ''}
-            </span>
-          ` : ''}
-        </div>
-      ` : '';
+            <div class="project-owner-row">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
+                ${ownersHtml}
+              </div>
+              ${isMgr ? `<button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;flex-shrink:0;" onclick="openAssignOwnersModal('${esc(m.pr.id)}', event)">✏️ Phân công</button>` : ''}
+            </div>
 
-      const warnBannerHtml = warnDevices.length ? `
-        <div class="ov-crit-banner">
-          <div>
-            <b>🚨 Cảnh báo Nick Chrome:</b> Có <b>${warnDevices.length}</b> thiết bị đang báo <b>out nick / checkpoint</b> (${warnDevices.map(d => `${esc(d.machine_label || d.device_id)}: ${esc(d.auth_state)}`).join(', ')}).
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;">
+                <span style="color:var(--text-muted);">Độ phủ hôm nay (${todayStr.slice(5)}): <b>${m.coveredCnt}/${m.chs.length} kênh</b></span>
+                <span style="color:var(--text-dim);">7 ngày tới: <b style="color:var(--text);">${m.pNext7.length} bài</b></span>
+              </div>
+              <div class="project-progress-track">
+                <div class="project-progress-fill" style="width:${pct}%;"></div>
+              </div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:2px;">
+                ${chPillsHtml}
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted);min-height:20px;">
+              ${m.pAnti.length > 0 ? `<span class="anti-turn-badge">🤖 Anti đang xử lý: ${m.pAnti.length}</span>` : ''}
+              ${m.pReview.length > 0 ? `<span class="ov-mini-badge warn" style="cursor:pointer;" onclick="selectWorkspaceView('review')">⏳ ${m.pReview.length} chờ duyệt</span>` : ''}
+              ${m.pOverdue.length > 0 ? `<span class="ov-mini-badge err">🔴 ${m.pOverdue.length} trễ hạn</span>` : ''}
+              ${(!m.pAnti.length && !m.pReview.length && !m.pOverdue.length) ? `<span style="color:var(--text-dim);">Tổng ${m.pPosts.length} bài trong kho</span>` : ''}
+            </div>
+
+            <div style="display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:8px;border-top:1px solid var(--border-subtle);">
+              <button type="button" class="btn-notion primary" style="flex:1;justify-content:center;padding:7px 10px;font-size:12px;" onclick="selectShopPage('${esc(m.pr.id)}')">
+                📂 Mở Kế hoạch &amp; Trạm Anti
+              </button>
+              ${m.missingCnt > 0 ? `
+                <button type="button" class="btn-anti" style="padding:7px 10px;font-size:11.5px;" title="Tạo khung bài cho ${m.missingCnt} kênh thiếu hôm nay và giao thẳng cho Anti viết" onclick="dispatchAntiFillMissing('${esc(m.pr.id)}', event)">
+                  🤖 Anti bù (${m.missingCnt})
+                </button>
+              ` : `
+                <button type="button" class="btn-anti" style="padding:7px 10px;font-size:11.5px;" title="Giao Anti lên khung kế hoạch 7 ngày tới" onclick="dispatchAntiPlanWeek('${esc(m.pr.id)}', event)">
+                  🧠 Lên tuần
+                </button>
+              `}
+            </div>
           </div>
-          <button class="btn-notion" style="padding:4px 10px;font-size:11.5px;border-color:rgba(248,113,113,0.5);" onclick="drawerProfiles.classList.add('open')">Kiểm tra Chrome Profile ↗</button>
+        `;
+      }).join('') || `
+        <div style="grid-column:1/-1;padding:36px 20px;text-align:center;background:#13151e;border:1px dashed var(--border);border-radius:var(--radius-lg);color:var(--text-muted);">
+          <div style="font-size:14px;font-weight:600;margin-bottom:6px;">Chưa có dự án nào khớp bộ lọc hiện tại</div>
+          <div style="font-size:12px;color:var(--text-dim);margin-bottom:12px;">Tạo dự án mới hoặc đổi bộ lọc nhân sự phía trên.</div>
+          ${isMgr ? `<button class="btn-notion primary" onclick="promptAddShop()"><i data-lucide="plus"></i> Tạo Dự án Content đầu tiên</button>` : ''}
         </div>
-      ` : '';
-
-      const telSummary = (STATE.telemetry && STATE.telemetry.summary) || {};
-      const totalUnreadAll = Number(telSummary.total_unread || devices.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread || 0), 0));
-      const totalUnreadNAll = Number(telSummary.total_unread_notifications || devices.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread_notifications || 0), 0));
-      const totalUnreadMAll = Number(telSummary.total_unread_messages || devices.reduce((s, d) => s + Number((d.telemetry_summary || {}).total_unread_messages || 0), 0));
+      `;
 
       mount.innerHTML = `
-        <div class="home-wrap" style="gap:12px;">
+        <div class="home-wrap" style="gap:14px;">
           ${warnBannerHtml}
 
-          <!-- TIER 1: COMPACT ASSET & ALERT STRIP -->
+          <!-- QUICK WORKSPACE PULSE STRIP -->
           <div class="ov-strip">
             <div class="ov-strip-group">
-              <span class="ov-strip-label">TÀI SẢN KÊNH</span>
-              <span class="ov-asset-pill" onclick="drawerProfiles.classList.add('open')" title="Quản lý Chrome Profiles">🏢 <b>${profiles.length}</b> Profiles</span>
-              <span class="ov-asset-pill fb" onclick="jumpToFilteredAll('fb','')">📘 <b>${chCounts.fb}</b> Facebook</span>
-              <span class="ov-asset-pill ig" onclick="jumpToFilteredAll('ig','')">📸 <b>${chCounts.ig}</b> Instagram</span>
-              <span class="ov-asset-pill threads" onclick="jumpToFilteredAll('threads','')">🧵 <b>${chCounts.threads}</b> Threads</span>
-              <span class="ov-asset-pill tiktok" onclick="jumpToFilteredAll('tiktok','')">🎬 <b>${chCounts.tiktok}</b> TikTok</span>
-            </div>
-            <div class="ov-strip-group">
-              ${totalUnreadAll > 0 ? `<span class="ov-alert-pill err" onclick="drawerProfiles.classList.add('open')" title="${totalUnreadNAll} thông báo · ${totalUnreadMAll} tin nhắn chưa đọc từ Chrome Extension">🔔 Chưa đọc: <b>${totalUnreadAll}</b></span>` : ''}
-              <span class="ov-alert-pill ${overduePosts.length ? 'err' : 'ok'}" onclick="selectWorkspaceView('all')">🔴 Trễ hạn: <b>${overduePosts.length}</b></span>
-              <span class="ov-alert-pill ${missingChannelSlots.length ? 'warn' : 'ok'}" onclick="$('homeMissingChannelsBox')?.scrollIntoView({behavior:'smooth'})">🟡 Thiếu kênh hôm nay: <b>${missingChannelSlots.length}/${totalActiveChannels}</b></span>
-              ${auditWarnCount ? `<span class="ov-alert-pill warn" onclick="selectWorkspaceView('review')">⚠️ Lỗi chuẩn/E-E-A-T: <b>${auditWarnCount}</b></span>` : ''}
-              <span class="ov-alert-pill ${reviewPosts.length ? 'warn' : 'ok'}" onclick="selectWorkspaceView('review')">⏳ Chờ duyệt: <b>${reviewPosts.length}</b></span>
-              <span class="ov-alert-pill ok" onclick="selectWorkspaceView('approved')">✅ Sẵn sàng: <b>${readyPosts.length}</b></span>
+              <span class="ov-strip-label">TIẾN ĐỘ CONTENT</span>
+              <span class="ov-asset-pill">📁 <b>${profiles.length}</b> Dự án</span>
+              <span class="ov-alert-pill ${antiTotal ? 'ok' : ''}" style="${antiTotal ? 'border-color:rgba(168,85,247,0.45);color:#e9d5ff;background:rgba(147,51,234,0.16);' : ''}" onclick="selectWorkspaceView('all')">🤖 Đang giao Anti: <b>${antiTotal}</b></span>
+              <span class="ov-alert-pill ${totalMissingToday ? 'warn' : 'ok'}">🟡 Thiếu kênh hôm nay: <b>${totalMissingToday}/${totalActiveChAll}</b></span>
+              <span class="ov-alert-pill ${reviewTotal ? 'warn' : 'ok'}" onclick="selectWorkspaceView('review')">⏳ Chờ duyệt: <b>${reviewTotal}</b></span>
+              <span class="ov-alert-pill ${overdueTotal ? 'err' : 'ok'}" onclick="selectWorkspaceView('all')">🔴 Trễ hạn: <b>${overdueTotal}</b></span>
+              <span class="ov-alert-pill ok" onclick="selectWorkspaceView('approved')">✅ Sẵn sàng đăng: <b>${readyTotal}</b></span>
             </div>
           </div>
 
-          ${pillarHtml}
+          <!-- STAFF OWNERSHIP FILTER BAR (ADMIN VIEW vs STAFF PERSONAL VIEW) -->
+          ${staffBarHtml}
 
-          <!-- TIER 2: 2-COLUMN CONTENT REMINDER CENTER -->
-          <div class="ov-action-grid">
-            <div class="home-panel" style="padding:14px;">
-              <div class="home-panel-head" style="margin-bottom:10px;">
-                <h3 class="home-panel-title" style="font-size:13.5px;">🚨 Kế Hoạch Chưa Hoàn Thành (${actionItems.length})</h3>
-                <button class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="selectWorkspaceView('all')">Xem tất cả ↗</button>
-              </div>
-              <div style="display:flex;flex-direction:column;gap:6px;max-height:330px;overflow-y:auto;">
-                ${actionRowsHtml}
-              </div>
-            </div>
-
-            <div class="home-panel" id="homeMissingChannelsBox" style="padding:14px;display:flex;flex-direction:column;gap:12px;">
-              <div>
-                <div class="home-panel-head" style="margin-bottom:8px;">
-                  <h3 class="home-panel-title" style="font-size:13.5px;">🟡 Kênh Thiếu Bài Hôm Nay (${missingChannelSlots.length} kênh)</h3>
-                  ${missingChannelSlots.length ? `<button class="btn-notion primary" style="padding:3px 9px;font-size:11px;" onclick="createMissingChannelDrafts()" title="Tạo sẵn khung nháp hôm nay cho từng kênh thiếu để Anti/GPT viết thẳng vào Kế hoạch">⚡ Tạo sẵn khung (${missingChannelSlots.length})</button>` : ''}
-                </div>
-                <div style="display:flex;flex-direction:column;gap:5px;max-height:175px;overflow-y:auto;">
-                  ${missingTodayHtml}
-                </div>
-              </div>
-
-              <div style="border-top:1px solid var(--border);padding-top:10px;">
-                <div class="home-panel-head" style="margin-bottom:8px;">
-                  <h3 class="home-panel-title" style="font-size:13.5px;">🟠 Thiếu Kế Hoạch Tuần / Chưa Gắn Kênh (${missingPlanProfiles.length})</h3>
-                </div>
-                <div style="display:flex;flex-direction:column;gap:5px;max-height:125px;overflow-y:auto;">
-                  ${missingPlanHtml}
-                </div>
-              </div>
-            </div>
+          <!-- TIER 1: PROJECT CATALOGUE CARDS GRID -->
+          <div class="project-catalogue-grid">
+            ${cardsHtml}
           </div>
 
-          <!-- TIER 3: COMPACT ALL-PAGES MATRIX TABLE -->
-          <div class="home-panel" style="padding:14px;">
-            <div class="home-panel-head" style="margin-bottom:10px;gap:10px;flex-wrap:wrap;">
-              <h3 class="home-panel-title" style="font-size:13.5px;">📋 Tình Trạng Tất Cả Page & Từng Kênh (${profiles.length} Tiệm · ${totalActiveChannels} Kênh)</h3>
-              <div style="display:flex;align-items:center;gap:8px;margin-left:auto;">
-                <input class="filter-select" style="width:200px;padding:4px 9px;font-size:11.5px;" placeholder="🔍 Tìm nhanh tên Page..." value="${esc(HOME_PAGE_SEARCH)}" oninput="HOME_PAGE_SEARCH=this.value;renderHomeOverview(STATE.all_posts||STATE.posts||[])">
-                <button class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="promptAddShop()">
-                  <i data-lucide="plus"></i> Thêm Tiệm
-                </button>
-              </div>
-            </div>
-            <div class="notion-table-wrap">
-              <table class="notion-table ov-compact-table">
-                <thead>
-                  <tr>
-                    <th>Tiệm / Chrome Profile</th>
-                    <th>Kênh đang gắn</th>
-                    <th>Hôm nay theo kênh (${todayStr.slice(5)})</th>
-                    <th>7 ngày tới</th>
-                    <th>Tình trạng</th>
-                    <th style="text-align:right;">Thao tác</th>
-                  </tr>
-                </thead>
-                <tbody>${matrixRowsHtml}</tbody>
-              </table>
-            </div>
-          </div>
-
-          <!-- TIER 4: 7-DAY WEEKLY COVERAGE MATRIX (TIỆM × 7 NGÀY TỚI) -->
+          <!-- 7-DAY CROSS-PROJECT SCHEDULE MATRIX -->
           ${buildWeeklyCoverageMatrixHtml(profiles, all)}
         </div>
       `;
@@ -1997,6 +1986,25 @@ const $ = id => document.getElementById(id);
       renderCurrentPage();
     };
 
+    window.toggleSelectPostRow = (postId, checked, ev) => {
+      if (ev) ev.stopPropagation();
+      if (checked) SELECTED_POST_IDS.add(postId);
+      else SELECTED_POST_IDS.delete(postId);
+      if ($('btnAntiWriteSelected')) {
+        $('btnAntiWriteSelected').innerHTML = `<i data-lucide="pen-tool" style="width:13px;height:13px;"></i> Giao Anti viết bài đã chọn (${SELECTED_POST_IDS.size})`;
+        refreshIcons();
+      }
+    };
+
+    window.toggleSelectAllPosts = (checked, visibleIdsCsv) => {
+      const ids = (visibleIdsCsv || '').split(',').filter(Boolean);
+      ids.forEach(id => {
+        if (checked) SELECTED_POST_IDS.add(id);
+        else SELECTED_POST_IDS.delete(id);
+      });
+      renderCurrentPage();
+    };
+
     function _renderTableRow(p, pMap, uMap) {
       const prof = pMap[p.profile_id] || { name: p.profile_id };
       const pillarName = PILLAR_MAP[p.pillar] || 'Chuyên môn';
@@ -2009,11 +2017,16 @@ const $ = id => document.getElementById(id);
             : `<img src="${thumbSrc}" class="table-thumb" alt="" onclick="event.stopPropagation(); window.open('${thumbSrc}', '_blank')">`)
         : `<span style="font-size:18px;">📄</span>`;
       const assigneeName = uMap[p.assignee_id] || p.owner_agent || '—';
+      const isChecked = SELECTED_POST_IDS.has(p.id);
+      const turnBadgeHtml = p.next_actor === 'anti'
+        ? `<span class="anti-turn-badge" title="${esc(p.handoff_note || 'Đang giao Anti xử lý')}">🤖 Đang giao Anti</span>`
+        : (p.next_actor === 'gpt' ? `<span class="pill" style="font-size:10px;padding:1px 6px;">💬 GPT</span>` : '');
       return `
         <tr data-id="${p.id}">
           <td>
-            <div style="display:flex;gap:4px;">
-              <span class="open-row-btn" onclick="openSidePeek('${p.id}')" title="Mở soạn bài"><i data-lucide="file-edit" style="width:12px;height:12px;"></i></span>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <input type="checkbox" ${isChecked ? 'checked' : ''} onclick="event.stopPropagation()" onchange="toggleSelectPostRow('${esc(p.id)}', this.checked, event)" title="Tick chọn bài để giao Anti viết hàng loạt">
+              <span class="open-row-btn" style="opacity:1;" onclick="openSidePeek('${p.id}')" title="Mở Phòng biên tập cùng Anti"><i data-lucide="file-edit" style="width:12px;height:12px;"></i></span>
               <span class="open-row-btn" onclick="openDuplicateModal('${p.id}')" title="Nhân bản bài này"><i data-lucide="copy" style="width:12px;height:12px;"></i></span>
             </div>
           </td>
@@ -2021,6 +2034,7 @@ const $ = id => document.getElementById(id);
             <div class="table-title-cell" onclick="openSidePeek('${p.id}')">
               ${thumbHtml}
               <span>${esc(p.title || 'Chưa có tiêu đề')}</span>
+              ${turnBadgeHtml}
               ${(p.media && p.media.length > 1) ? `<span class="pill" style="font-size:10px;padding:1px 5px;">+${p.media.length} media</span>` : ''}
             </div>
           </td>
@@ -2048,6 +2062,8 @@ const $ = id => document.getElementById(id);
         return TABLE_SORT.dir === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va);
       });
 
+      const visibleIds = sorted.map(p => p.id);
+      const allSelected = visibleIds.length > 0 && visibleIds.every(id => SELECTED_POST_IDS.has(id));
       const arrow = k => TABLE_SORT.key === k ? (TABLE_SORT.dir === 'asc' ? ' ↑' : ' ↓') : '';
       let bodyRowsHtml = '';
 
@@ -2062,7 +2078,7 @@ const $ = id => document.getElementById(id);
         bodyRowsHtml = Object.entries(groups).map(([gKey, items]) => {
           let label = gKey;
           if (FILTERS.groupBy === 'status') label = `${(STATUS_MAP[gKey]||{}).icon || ''} ${(STATUS_MAP[gKey]||{}).label || gKey}`;
-          else if (FILTERS.groupBy === 'profile_id') label = `🌿 ${(pMap[gKey]||{}).name || gKey}`;
+          else if (FILTERS.groupBy === 'profile_id') label = `📁 ${(pMap[gKey]||{}).name || gKey}`;
           else if (FILTERS.groupBy === 'pillar') label = `🏛️ ${PILLAR_MAP[gKey] || gKey}`;
           return `
             <tr class="table-group-row"><td colspan="8">${esc(label)} <span style="color:var(--text-dim);font-weight:500;">(${items.length} bài)</span></td></tr>
@@ -2078,9 +2094,14 @@ const $ = id => document.getElementById(id);
           <table class="notion-table">
             <thead>
               <tr>
-                <th style="width:75px;">Thao tác</th>
+                <th style="width:96px;">
+                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;" title="Chọn / bỏ chọn toàn bộ bài đang hiển thị">
+                    <input type="checkbox" ${allSelected ? 'checked' : ''} onchange="toggleSelectAllPosts(this.checked, '${esc(visibleIds.join(','))}')">
+                    <span>Chọn</span>
+                  </label>
+                </th>
                 <th class="sort-th" onclick="toggleTableSort('title')">Tên bài viết${arrow('title')}</th>
-                <th class="sort-th" onclick="toggleTableSort('profile_id')">Tiệm / Page${arrow('profile_id')}</th>
+                <th class="sort-th" onclick="toggleTableSort('profile_id')">Dự án${arrow('profile_id')}</th>
                 <th class="sort-th" onclick="toggleTableSort('platform')">Nền tảng${arrow('platform')}</th>
                 <th class="sort-th" onclick="toggleTableSort('pillar')">Tuyến bài${arrow('pillar')}</th>
                 <th class="sort-th" onclick="toggleTableSort('scheduled_date')">Lịch hẹn${arrow('scheduled_date')}</th>
@@ -2141,7 +2162,10 @@ const $ = id => document.getElementById(id);
                            ondragstart="onCardDragStart(event, '${p.id}')"
                            ondragend="onCardDragEnd(event)">
                         <div class="kanban-card-top">
-                          <span class="pill ${p.platform}">${p.platform.toUpperCase()}</span>
+                          <span style="display:inline-flex;align-items:center;gap:4px;">
+                            <span class="pill ${p.platform}">${p.platform.toUpperCase()}</span>
+                            ${p.next_actor === 'anti' ? '<span class="anti-turn-badge">🤖 Anti</span>' : ''}
+                          </span>
                           <span style="font-size:11px;color:var(--text-dim);">${esc(p.scheduled_date.slice(5))} ${esc(p.scheduled_time || '')}</span>
                         </div>
                         ${thumb}
@@ -2370,10 +2394,49 @@ const $ = id => document.getElementById(id);
         channels.map(c => `<option value="${esc(c.id)}" data-plat="${esc(c.platform)}" ${c.id === selectedChannelId ? 'selected' : ''}>[${c.platform.toUpperCase()}] ${esc(c.name)}</option>`).join('');
     }
 
+    function updateDocStudioBadges() {
+      const pid = $('docProfile')?.value || '';
+      const prof = (STATE.profiles || []).find(x => x.id === pid);
+      const chId = $('docChannel')?.value || '';
+      const ch = (prof?.channels || []).find(c => c.id === chId);
+      const plat = ($('docPlatform')?.value || 'fb').toUpperCase();
+      const onlineDev = (STATE.devices || []).find(d => d.profile_id === pid && d.is_online);
+
+      if ($('docStudioTargetBadge')) {
+        const targetLabel = `${prof ? prof.name : pid} → ${ch ? ch.name : plat}${onlineDev ? ` · 🟢 ${getDeviceMachineName(onlineDev)}` : ''}`;
+        $('docStudioTargetBadge').textContent = targetLabel;
+      }
+
+      const actor = $('docNextActor')?.value || 'human';
+      const badge = $('docTurnStatusBadge');
+      if (badge) {
+        if (actor === 'anti') {
+          badge.textContent = '🤖 Đang giao Anti xử lý';
+          badge.style.background = 'rgba(168, 85, 247, 0.22)';
+          badge.style.color = '#e9d5ff';
+        } else if (actor === 'gpt') {
+          badge.textContent = '💬 Đang giao GPT xử lý';
+          badge.style.background = 'rgba(59, 130, 246, 0.2)';
+          badge.style.color = '#bfdbfe';
+        } else if (actor === 'done') {
+          badge.textContent = '✅ Đã hoàn tất';
+          badge.style.background = 'rgba(16, 185, 129, 0.18)';
+          badge.style.color = '#a7f3d0';
+        } else {
+          badge.textContent = '👤 Đang ở lượt Nhân sự';
+          badge.style.background = 'rgba(255, 255, 255, 0.06)';
+          badge.style.color = '#d4d4d8';
+        }
+      }
+    }
+
     function populateSidePeek(p) {
       $('docProfile').innerHTML = STATE.profiles.map(pr => `<option value="${esc(pr.id)}" ${pr.id === p.profile_id ? 'selected' : ''}>${esc(pr.name)}</option>`).join('');
+      $('docProfile').value = p.profile_id || '';
       populateChannelSelect(p.profile_id, p.channel_id || '');
+      if ($('docChannel')) $('docChannel').value = p.channel_id || '';
       $('docAssignee').innerHTML = '<option value="">-- Chưa phân công --</option>' + (STATE.users || []).map(u => `<option value="${esc(u.id)}" ${u.id === p.assignee_id ? 'selected' : ''}>${esc(u.display_name)} (${esc(u.role)})</option>`).join('');
+      $('docAssignee').value = p.assignee_id || '';
       $('docTitle').value = p.title || '';
       $('docPlatform').value = p.platform || 'fb';
       $('docPillar').value = p.pillar || 'knowledge';
@@ -2386,17 +2449,23 @@ const $ = id => document.getElementById(id);
       if ($('docNextActor')) $('docNextActor').value = p.next_actor || (p.status === 'posted' ? 'done' : 'human');
       if ($('docHandoffNote')) $('docHandoffNote').value = p.handoff_note || '';
       if ($('docOpsHandoff')) $('docOpsHandoff').value = p.ops_handoff || '';
+      if ($('docAntiInstruction')) $('docAntiInstruction').value = '';
       $('docCaption').value = p.caption || '';
       $('docImagePath').value = p.image_path || '';
       $('docEagleId').value = p.eagle_id || '';
       $('docNotes').value = p.notes || '';
       $('docPostUrl').value = p.post_url || '';
 
+      document.querySelectorAll('.anti-clone-plat').forEach(cb => {
+        cb.checked = cb.value !== (p.platform || 'fb') && (cb.value === 'threads' || cb.value === 'tiktok');
+      });
+
       CURRENT_DOC_MEDIA = Array.isArray(p.media) ? [...p.media] : [];
       renderDocMediaGallery();
       populateDocSkillDropdown(p.platform || 'fb');
       renderDocRevisions(p);
       updateCharCounter();
+      updateDocStudioBadges();
       loadPostComments(p.id);
     }
 
@@ -2658,6 +2727,7 @@ const $ = id => document.getElementById(id);
             }
           }
           updateCharCounter();
+          updateDocStudioBadges();
           autoSaveDoc();
         };
       }
@@ -3627,18 +3697,150 @@ const $ = id => document.getElementById(id);
       try { const r = await req(`/api/profiles/${pid}/detect`, { method: 'POST' }); toast('Nhận diện: ' + JSON.stringify(r.detected)); loadData(); }
       catch (e) { toast(e.message); }
     };
-    window.deleteShopProfile = async pid => {
-      if (!confirm('Xóa Profile/Tiệm này?')) return;
-      try { await req(`/api/profiles/${pid}`, { method: 'DELETE' }); toast('Đã xóa'); loadData(); }
-      catch (e) { toast(e.message); }
+    // -------------------------------------------------------------
+    // DIRECT UI -> ANTI DISPATCHERS (TIER 1, TIER 2 & TIER 3)
+    // -------------------------------------------------------------
+    function _resolveActiveDispatchProfileId(explicitPid = '') {
+      if (explicitPid) return explicitPid;
+      const nonShop = ['home', 'it_home', 'fleet', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      if (!nonShop.includes(CURRENT_PAGE)) return CURRENT_PAGE;
+      return (STATE.profiles && STATE.profiles[0] && STATE.profiles[0].id) || '';
+    }
+
+    window.dispatchAntiFillMissing = async (pid = '', ev = null) => {
+      if (ev) ev.stopPropagation();
+      const targetPid = _resolveActiveDispatchProfileId(pid);
+      if (!targetPid) return toast('Chưa có dự án nào để giao Anti!');
+      const instruction = ($('antiPlanBriefInput')?.value || '').trim();
+      try {
+        const res = await req('/api/anti/dispatch', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'fill_missing_today', profile_id: targetPid, instruction }),
+        });
+        if (!res.created_count) {
+          toast('✅ Tất cả kênh của dự án đã có đủ bài hôm nay!');
+        } else {
+          toast(`🤖 Đã tạo & giao Anti viết ${res.created_count} bài bù kênh thiếu hôm nay!`);
+        }
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.dispatchAntiPlanWeek = async (pid = '', ev = null) => {
+      if (ev) ev.stopPropagation();
+      const targetPid = _resolveActiveDispatchProfileId(pid);
+      if (!targetPid) return toast('Hãy mở 1 Dự án cụ thể trước khi giao Anti lên khung tuần!');
+      const instruction = ($('antiPlanBriefInput')?.value || '').trim();
+      try {
+        const res = await req('/api/anti/dispatch', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'plan_week', profile_id: targetPid, days: 7, instruction }),
+        });
+        toast(`🧠 Đã tạo khung 7 ngày (${res.created_count || 0} bài) và giao thẳng vào hàng đợi của Anti!`);
+        if ($('antiPlanBriefInput')) $('antiPlanBriefInput').value = '';
+        await loadData();
+        if (CURRENT_PAGE === 'home') selectShopPage(targetPid);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.dispatchAntiWriteSelected = async () => {
+      const post_ids = [...SELECTED_POST_IDS];
+      if (!post_ids.length) {
+        return toast('Hãy tick chọn ít nhất 1 bài ở bảng bên dưới để giao Anti viết!');
+      }
+      const instruction = ($('antiPlanBriefInput')?.value || '').trim();
+      try {
+        const res = await req('/api/anti/dispatch', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'write_selected', post_ids, instruction }),
+        });
+        SELECTED_POST_IDS.clear();
+        if ($('antiPlanBriefInput')) $('antiPlanBriefInput').value = '';
+        toast(`🤖 Đã giao Anti viết / biên tập ${res.updated_count || post_ids.length} bài đã chọn!`);
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.appendDocAntiPrompt = snippet => {
+      const box = $('docAntiInstruction');
+      if (!box) return;
+      const cur = (box.value || '').trim();
+      box.value = cur ? `${cur}; ${snippet}` : snippet;
+      box.focus();
+    };
+
+    window.dispatchAntiReviseCurrentDoc = async () => {
+      if (!ACTIVE_DOC_ID) return;
+      const instruction = ($('docAntiInstruction')?.value || '').trim() || ($('docAngleNote')?.value || '').trim();
+      if (!instruction) {
+        return toast('Nhập yêu cầu cụ thể ở ô lệnh Anti (hoặc bấm chip gợi ý) trước khi giao!');
+      }
+      await autoSaveDoc();
+      try {
+        const res = await req('/api/anti/dispatch', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'revise_post', post_id: ACTIVE_DOC_ID, instruction }),
+        });
+        toast('🤖 Đã bàn giao bài viết kèm yêu cầu chỉnh sửa sang hàng đợi Anti!');
+        await loadData();
+        if (res.post) populateSidePeek(res.post);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.dispatchAntiSmartClone = async () => {
+      if (!ACTIVE_DOC_ID) return;
+      const target_platforms = [...document.querySelectorAll('.anti-clone-plat:checked')].map(el => el.value);
+      if (!target_platforms.length) {
+        return toast('Tick ít nhất 1 nền tảng đích để giao Anti chuyển thể!');
+      }
+      const instruction = ($('docAntiInstruction')?.value || '').trim();
+      await autoSaveDoc();
+      try {
+        const res = await req('/api/anti/dispatch', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'smart_clone', post_id: ACTIVE_DOC_ID, target_platforms, instruction }),
+        });
+        toast(`🔀 Đã tạo ${res.created_count || target_platforms.length} bản chuyển thể đa kênh & giao Anti viết lại đúng chuẩn từng kênh!`);
+        await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.dispatchAntiPushChrome = async () => {
+      if (!ACTIVE_DOC_ID) return;
+      await autoSaveDoc();
+      try {
+        const res = await req('/api/anti/dispatch', {
+          method: 'POST',
+          body: JSON.stringify({ mode: 'push_chrome', post_id: ACTIVE_DOC_ID }),
+        });
+        toast(`⚡ Đã đẩy bài viết sang Chrome Extension trên thiết bị (${res.device_id})!`);
+        await loadData();
+        const refreshed = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
+        if (refreshed) populateSidePeek(refreshed);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.deleteShopProfile = async (pid, ev = null) => {
+      if (ev) ev.stopPropagation();
+      const prof = (STATE.profiles || []).find(p => p.id === pid);
+      const pName = prof ? prof.name : pid;
+      const postCnt = (STATE.all_posts || STATE.posts || []).filter(x => x.profile_id === pid).length;
+      if (!confirm(`Bỏ dự án "${pName}" khỏi hệ thống?\n(Sẽ xóa dự án này cùng ${postCnt} bài viết bên trong và gỡ khỏi danh sách phân công nhân sự)`)) return;
+      try {
+        await req(`/api/profiles/${pid}`, { method: 'DELETE' });
+        if (CURRENT_PAGE === pid) CURRENT_PAGE = 'home';
+        toast(`🗑️ Đã bỏ dự án "${pName}"`);
+        await loadData();
+      } catch (e) { toast(e.message); }
     };
 
     window.promptAddShop = () => {
-      openQuickModal('🌐 Thêm Profile / Cụm Kênh Mới', `
-        <input id="qmShopName" class="brand-input" placeholder="Tên Profile / Tiệm (vd: Profile Khải Hoàn 1)">
-        <input id="qmShopDir" class="brand-input" value="Default" placeholder="Nhãn Chrome Profile (vd: Default, Profile 2)">
-        <input id="qmShopEagle" class="brand-input" placeholder="Tag Eagle (tùy chọn)">
-        <div style="font-size:11.5px;color:var(--text-muted);font-weight:600;margin-top:4px;">Các kênh đăng nhập chung trên Profile này:</div>
+      const staffCandidates = (STATE.users || []).filter(u => ['content', 'editor', 'manager', 'admin'].includes(u.role));
+      openQuickModal('📁 Tạo Dự Án Content Mới', `
+        <input id="qmShopName" class="brand-input" placeholder="Tên Dự án / Thương hiệu (vd: Khải Hoàn Derma)">
+        <input id="qmShopDir" class="brand-input" value="Default" placeholder="Nhãn Chrome Profile gắn kèm (vd: Profile 1, Marketing)">
+        <input id="qmShopEagle" class="brand-input" placeholder="Tag kho ảnh Eagle (tùy chọn, vd: khaihoan)">
+        <div style="font-size:11.5px;color:var(--text-muted);font-weight:600;margin-top:4px;">1. Các kênh social của dự án:</div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
           <label class="perm-chip"><input type="checkbox" class="qm-shop-plat" value="fb" checked> Facebook</label>
           <label class="perm-chip"><input type="checkbox" class="qm-shop-plat" value="threads" checked> Threads</label>
@@ -3646,28 +3848,38 @@ const $ = id => document.getElementById(id);
           <label class="perm-chip"><input type="checkbox" class="qm-shop-plat" value="ig"> Instagram</label>
           <label class="perm-chip"><input type="checkbox" class="qm-shop-plat" value="web"> Website</label>
         </div>
+        <div style="font-size:11.5px;color:var(--text-muted);font-weight:600;margin-top:4px;">2. Nhân sự Content đảm nhiệm dự án này:</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;max-height:130px;overflow-y:auto;">
+          ${staffCandidates.map(u => `
+            <label class="perm-chip" title="@${esc(u.username || u.id)}">
+              <input type="checkbox" class="qm-shop-owner" value="${esc(u.id)}">
+              <span>${esc(u.display_name)}${u.username ? ` (@${esc(u.username)})` : ''}</span>
+            </label>
+          `).join('') || '<span style="font-size:11.5px;color:var(--text-dim);">Chưa có nhân sự phụ (sẽ gán sau)</span>'}
+        </div>
         <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
           <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
-          <button class="btn-notion primary" onclick="submitQuickAddShop()">Tạo Profile</button>
+          <button class="btn-notion primary" onclick="submitQuickAddShop()">Tạo Dự án</button>
         </div>
       `);
     };
 
     window.submitQuickAddShop = async () => {
       const name = ($('qmShopName')?.value || '').trim();
-      if (!name) return toast('Nhập tên Profile / Tiệm!');
+      if (!name) return toast('Nhập tên Dự án Content!');
       const dir = ($('qmShopDir')?.value || 'Default').trim();
       const pid = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || ('shop_' + Date.now());
       const eagle_tag = ($('qmShopEagle')?.value || pid).trim();
       const plats = [...document.querySelectorAll('.qm-shop-plat:checked')].map(el => el.value);
+      const owner_user_ids = [...document.querySelectorAll('.qm-shop-owner:checked')].map(el => el.value);
       const channels = plats.map(pl => ({ platform: pl, name: `${name} (${pl.toUpperCase()})`, active: true }));
       try {
         await req('/api/profiles', {
           method: 'POST',
-          body: JSON.stringify({ id: pid, name, chrome_profile_dir: dir, eagle_tag, channels }),
+          body: JSON.stringify({ id: pid, name, chrome_profile_dir: dir, eagle_tag, channels, owner_user_ids }),
         });
         closeQuickModal();
-        toast(`✅ Đã tạo Profile "${name}" với ${channels.length} kênh!`);
+        toast(`✅ Đã tạo Dự án "${name}" (${channels.length} kênh)!`);
         loadData();
       } catch (e) { toast(e.message); }
     };
