@@ -315,8 +315,10 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE posts ADD COLUMN handoff_note TEXT DEFAULT ''",
         "ALTER TABLE posts ADD COLUMN angle_note TEXT DEFAULT ''",
         "ALTER TABLE posts ADD COLUMN revisions_json TEXT DEFAULT '[]'",
+        "ALTER TABLE posts ADD COLUMN ref_code TEXT DEFAULT ''",
         "ALTER TABLE profiles ADD COLUMN channels_json TEXT DEFAULT '[]'",
         "ALTER TABLE profiles ADD COLUMN owner_user_ids_json TEXT DEFAULT '[]'",
+        "ALTER TABLE profiles ADD COLUMN code_prefix TEXT DEFAULT ''",
         "ALTER TABLE dev_tasks ADD COLUMN repo_id TEXT DEFAULT ''",
         "ALTER TABLE dev_tasks ADD COLUMN branch_name TEXT DEFAULT ''",
         "ALTER TABLE dev_tasks ADD COLUMN checklist_json TEXT DEFAULT '[]'",
@@ -338,6 +340,7 @@ def get_db(db_path: Path = DB_PATH):
     auth.init_auth_tables(conn)
     _seed_default_platform_skills(conn)
     _seed_default_knowledge(conn)
+    _backfill_ref_codes(conn)
     try:
         yield conn
         conn.commit()
@@ -350,6 +353,114 @@ def get_db(db_path: Path = DB_PATH):
 
 def _now() -> str:
     return dt.datetime.now().isoformat(timespec="seconds")
+
+
+def _derive_code_prefix(profile_id: str, name: str = "", used: set[str] | None = None) -> str:
+    import re
+    import unicodedata
+
+    def _ascii_words(txt: str) -> list[str]:
+        norm = unicodedata.normalize("NFD", (txt or "").replace("đ", "d").replace("Đ", "D"))
+        clean = "".join(ch for ch in norm if unicodedata.category(ch) != "Mn")
+        return [w for w in re.split(r"[^A-Za-z0-9]+", clean.upper()) if w]
+
+    words = _ascii_words(name) or _ascii_words(profile_id)
+    if not words:
+        base = "PRJ"
+    elif len(words) == 1:
+        base = words[0][:3] if len(words[0]) >= 2 else (words[0] + "P")
+    else:
+        # Take initials of up to first 3 words (or 2 words for clean 2-letter call-sign like KH)
+        initials = "".join(w[0] for w in words[:2])
+        if used and initials in used and len(words) >= 3:
+            initials = "".join(w[0] for w in words[:3])
+        base = initials
+    cand = base
+    idx = 2
+    while used and cand in used:
+        cand = f"{base}{idx}"
+        idx += 1
+    return cand
+
+
+def _ensure_profile_prefix(conn: sqlite3.Connection, profile_id: str) -> str:
+    row = conn.execute("SELECT id, name, code_prefix FROM profiles WHERE id=?", (profile_id,)).fetchone()
+    if not row:
+        return "POST"
+    cur = (row["code_prefix"] or "").strip().upper()
+    if cur:
+        return cur
+    existing_rows = conn.execute("SELECT id, code_prefix FROM profiles WHERE id != ?", (profile_id,)).fetchall()
+    used = {(r["code_prefix"] or "").strip().upper() for r in existing_rows if (r["code_prefix"] or "").strip()}
+    prefix = _derive_code_prefix(row["id"], row["name"] or "", used)
+    conn.execute("UPDATE profiles SET code_prefix=? WHERE id=?", (prefix, profile_id))
+    return prefix
+
+
+def _next_ref_code(conn: sqlite3.Connection, profile_id: str) -> str:
+    prefix = _ensure_profile_prefix(conn, profile_id)
+    rows = conn.execute("SELECT ref_code FROM posts WHERE profile_id=? AND COALESCE(ref_code, '') != ''", (profile_id,)).fetchall()
+    max_num = 0
+    tag = f"{prefix}-"
+    for r in rows:
+        rc = (r["ref_code"] or "").strip().upper()
+        if rc.startswith(tag):
+            tail = rc[len(tag):]
+            if tail.isdigit():
+                max_num = max(max_num, int(tail))
+    return f"{prefix}-{max_num + 1:03d}"
+
+
+def _backfill_ref_codes(conn: sqlite3.Connection) -> None:
+    need_prof = conn.execute("SELECT 1 FROM profiles WHERE COALESCE(code_prefix, '') = '' LIMIT 1").fetchone()
+    need_post = conn.execute("SELECT 1 FROM posts WHERE COALESCE(ref_code, '') = '' LIMIT 1").fetchone()
+    if not need_prof and not need_post:
+        return
+    for pr in conn.execute("SELECT id FROM profiles ORDER BY id").fetchall():
+        _ensure_profile_prefix(conn, pr["id"])
+    empty_posts = conn.execute(
+        "SELECT id, profile_id FROM posts WHERE COALESCE(ref_code, '') = '' ORDER BY scheduled_date ASC, scheduled_time ASC, id ASC"
+    ).fetchall()
+    for p in empty_posts:
+        code = _next_ref_code(conn, p["profile_id"])
+        conn.execute("UPDATE posts SET ref_code=? WHERE id=?", (code, p["id"]))
+
+
+def _resolve_profile_id(conn: sqlite3.Connection, ref_or_id: str) -> str:
+    raw = (ref_or_id or "").strip()
+    if not raw:
+        return ""
+    exact = conn.execute("SELECT id FROM profiles WHERE id=?", (raw,)).fetchone()
+    if exact:
+        return exact["id"]
+    norm = raw.lstrip("#").strip().upper()
+    by_code = conn.execute("SELECT id FROM profiles WHERE UPPER(code_prefix)=?", (norm,)).fetchone()
+    return by_code["id"] if by_code else raw
+
+
+def _resolve_post_id(conn: sqlite3.Connection, ref_or_id: str) -> str:
+    import re
+
+    raw = (ref_or_id or "").strip()
+    if not raw:
+        return ""
+    exact = conn.execute("SELECT id FROM posts WHERE id=?", (raw,)).fetchone()
+    if exact:
+        return exact["id"]
+    norm = raw.lstrip("#").strip().upper()
+    candidates = [norm]
+    m_hyph = re.match(r"^([A-Z0-9]{2,6})-(\d+)$", norm)
+    if m_hyph:
+        candidates.append(f"{m_hyph.group(1)}-{int(m_hyph.group(2)):03d}")
+    else:
+        m_compact = re.match(r"^([A-Z]{2,5})(\d+)$", norm)
+        if m_compact:
+            candidates.append(f"{m_compact.group(1)}-{int(m_compact.group(2)):03d}")
+    for cand in dict.fromkeys(candidates):
+        row = conn.execute("SELECT id FROM posts WHERE UPPER(ref_code)=?", (cand,)).fetchone()
+        if row:
+            return row["id"]
+    return raw
 
 
 # ---------------------------------------------------------------------------
@@ -424,6 +535,7 @@ def _hydrate_profile(row: sqlite3.Row) -> dict[str, Any]:
         d["owner_user_ids"] = [str(x).strip() for x in owners if str(x).strip()] if isinstance(owners, list) else []
     except Exception:
         d["owner_user_ids"] = []
+    d["code_prefix"] = (d.get("code_prefix") or "").strip().upper() or _derive_code_prefix(d.get("id", ""), d.get("name", ""))
     d["channels"] = channels
     d["accounts"] = accounts
     d["urls"] = urls
@@ -566,7 +678,8 @@ def set_profile_owners(profile_id: str, owner_user_ids: list[str], db_path: Path
 
 def get_profile(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
     with get_db(db_path) as db:
-        row = db.execute("SELECT * FROM profiles WHERE id=?", (profile_id,)).fetchone()
+        resolved = _resolve_profile_id(db, profile_id)
+        row = db.execute("SELECT * FROM profiles WHERE id=?", (resolved,)).fetchone()
     if not row:
         raise KeyError(f"Không tìm thấy profile '{profile_id}'")
     return _hydrate_profile(row)
@@ -907,15 +1020,17 @@ def _hydrate_post(row: sqlite3.Row) -> dict[str, Any]:
             revs = []
     except Exception:
         revs = []
+    d["ref_code"] = (d.get("ref_code") or "").strip().upper()
     d["revisions"] = revs
     return d
 
 
 def get_post(post_id: str, include_deleted: bool = False, db_path: Path = DB_PATH) -> dict[str, Any]:
     with get_db(db_path) as db:
-        row = db.execute("SELECT * FROM posts WHERE id=?", (post_id,)).fetchone()
+        resolved_id = _resolve_post_id(db, post_id)
+        row = db.execute("SELECT * FROM posts WHERE id=?", (resolved_id,)).fetchone()
     if not row or (not include_deleted and (row["deleted_at"] or "")):
-        raise KeyError(f"Không tìm thấy post_id='{post_id}'")
+        raise KeyError(f"Không tìm thấy bài viết '{post_id}'")
     return _hydrate_post(row)
 
 
@@ -933,6 +1048,8 @@ def list_posts(
         clauses.append("scheduled_date = ?")
         params.append(date_str)
     if profile_id:
+        with get_db(db_path) as _db:
+            profile_id = _resolve_profile_id(_db, profile_id)
         clauses.append("profile_id = ?")
         params.append(profile_id)
     if status:
@@ -995,12 +1112,12 @@ def upsert_post(
     post_id: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    get_profile(profile_id, db_path)
+    prof = get_profile(profile_id, db_path)
+    profile_id = prof["id"]
     if platform_name not in PLATFORMS:
         raise ValueError(f"Nền tảng '{platform_name}' chưa hỗ trợ. Chọn: {list(PLATFORMS)}")
     if status not in VALID_STATUSES:
         raise ValueError(f"Trạng thái '{status}' không hợp lệ. Chọn: {VALID_STATUSES}")
-    pid = post_id or f"post_{int(time.time() * 1000)}_{random.randint(100, 999)}"
     sdate = scheduled_date or dt.date.today().isoformat()
     pillar_val = pillar.strip() or "knowledge"
     if pillar_val == "promotion":
@@ -1012,13 +1129,16 @@ def upsert_post(
         image_path = media_list[0].get("path", "") or media_list[0].get("url", "")
     media_json = json.dumps(media_list, ensure_ascii=False)
     with get_db(db_path) as db:
-        prev_row = db.execute("SELECT caption, angle_note, owner_agent, revisions_json FROM posts WHERE id=?", (pid,)).fetchone() if post_id else None
+        resolved_existing = _resolve_post_id(db, post_id) if post_id else ""
+        pid = resolved_existing or f"post_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+        prev_row = db.execute("SELECT caption, angle_note, owner_agent, revisions_json, ref_code FROM posts WHERE id=?", (pid,)).fetchone() if post_id else None
+        ref_code_val = (prev_row["ref_code"] if prev_row and (prev_row["ref_code"] or "").strip() else _next_ref_code(db, profile_id))
         new_revs_json = _append_revision(prev_row, caption)
         revs_sql_val = new_revs_json if new_revs_json is not None else (prev_row["revisions_json"] if prev_row else "[]")
         db.execute(
             """
-            INSERT INTO posts(id, profile_id, platform, channel_id, title, caption, pillar, post_format, eagle_id, image_path, media_json, scheduled_date, scheduled_time, status, owner_agent, assignee_id, notes, next_actor, handoff_note, angle_note, revisions_json, deleted_at, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)
+            INSERT INTO posts(id, ref_code, profile_id, platform, channel_id, title, caption, pillar, post_format, eagle_id, image_path, media_json, scheduled_date, scheduled_time, status, owner_agent, assignee_id, notes, next_actor, handoff_note, angle_note, revisions_json, deleted_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)
             ON CONFLICT(id) DO UPDATE SET
                 profile_id=excluded.profile_id,
                 platform=excluded.platform,
@@ -1042,13 +1162,15 @@ def upsert_post(
                 revisions_json=excluded.revisions_json,
                 updated_at=excluded.updated_at
             """,
-            (pid, profile_id, platform_name, channel_id, title, caption, pillar_val, fmt_val, eagle_id, image_path, media_json, sdate, scheduled_time, status, owner_agent, assignee_id, notes, actor_val, handoff_note, angle_note, revs_sql_val, _now()),
+            (pid, ref_code_val, profile_id, platform_name, channel_id, title, caption, pillar_val, fmt_val, eagle_id, image_path, media_json, sdate, scheduled_time, status, owner_agent, assignee_id, notes, actor_val, handoff_note, angle_note, revs_sql_val, _now()),
         )
         row = db.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone()
     return _hydrate_post(row)
 
 
 def update_post(post_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as _rdb:
+        post_id = _resolve_post_id(_rdb, post_id)
     allowed = {
         "title", "caption", "pillar", "post_format", "eagle_id", "image_path",
         "scheduled_date", "scheduled_time", "status", "owner_agent", "assignee_id",
@@ -1103,6 +1225,8 @@ def batch_approve_posts(date_str: str = "", profile_id: str = "", only_review: b
         clauses.append("scheduled_date = ?")
         params.append(date_str)
     if profile_id:
+        with get_db(db_path) as _db:
+            profile_id = _resolve_profile_id(_db, profile_id)
         clauses.append("profile_id = ?")
         params.append(profile_id)
     where = "WHERE " + " AND ".join(clauses)
@@ -1115,7 +1239,8 @@ def batch_approve_posts(date_str: str = "", profile_id: str = "", only_review: b
 def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "", target_profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
     """Duplicate an existing post, optionally targeting a different profile, platform, or date."""
     with get_db(db_path) as db:
-        row = db.execute("SELECT * FROM posts WHERE id=? AND COALESCE(deleted_at, '') = ''", (post_id,)).fetchone()
+        resolved_id = _resolve_post_id(db, post_id)
+        row = db.execute("SELECT * FROM posts WHERE id=? AND COALESCE(deleted_at, '') = ''", (resolved_id,)).fetchone()
     if not row:
         raise KeyError(f"Không tìm thấy post_id='{post_id}'")
     orig = dict(row)
@@ -1130,13 +1255,16 @@ def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "
         new_title = f"[{plat.upper()}] {orig['title']}"
 
     with get_db(db_path) as db:
+        prof_id = _resolve_profile_id(db, prof_id)
+        new_ref = _next_ref_code(db, prof_id)
         db.execute(
             """
-            INSERT INTO posts(id, profile_id, platform, title, caption, pillar, post_format, eagle_id, image_path, media_json, scheduled_date, scheduled_time, status, owner_agent, assignee_id, angle_note, notes, deleted_at, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)
+            INSERT INTO posts(id, ref_code, profile_id, platform, title, caption, pillar, post_format, eagle_id, image_path, media_json, scheduled_date, scheduled_time, status, owner_agent, assignee_id, angle_note, notes, deleted_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)
             """,
             (
                 new_pid,
+                new_ref,
                 prof_id,
                 plat,
                 new_title,
@@ -1152,7 +1280,7 @@ def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "
                 orig.get("owner_agent", "human"),
                 orig.get("assignee_id", ""),
                 orig.get("angle_note", ""),
-                f"Sao chép từ {orig['id']}",
+                f"Sao chép từ {orig.get('ref_code') or orig['id']}",
                 _now(),
             ),
         )
@@ -1194,7 +1322,8 @@ def permanent_delete_post(post_id: str, db_path: Path = DB_PATH) -> dict[str, An
 
 def list_comments(post_id: str, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
     with get_db(db_path) as db:
-        rows = db.execute("SELECT * FROM post_comments WHERE post_id=? ORDER BY id ASC", (post_id,)).fetchall()
+        resolved_id = _resolve_post_id(db, post_id)
+        rows = db.execute("SELECT * FROM post_comments WHERE post_id=? ORDER BY id ASC", (resolved_id,)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -1203,9 +1332,10 @@ def add_comment(post_id: str, content: str, user_id: str = "", author_name: str 
     if not text:
         raise ValueError("Nội dung bình luận không được rỗng.")
     with get_db(db_path) as db:
+        resolved_id = _resolve_post_id(db, post_id)
         cur = db.execute(
             "INSERT INTO post_comments(post_id, user_id, author_name, content, created_at) VALUES(?,?,?,?,?)",
-            (post_id, user_id, author_name.strip() or "User", text, _now()),
+            (resolved_id, user_id, author_name.strip() or "User", text, _now()),
         )
         row = db.execute("SELECT * FROM post_comments WHERE id=?", (cur.lastrowid,)).fetchone()
     return dict(row)

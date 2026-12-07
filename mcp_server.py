@@ -142,7 +142,7 @@ TOOLS: list[types.Tool] = [
             "type": "object",
             "properties": {
                 "date": {"type": "string"},
-                "profile_id": {"type": "string"},
+                "profile_id": {"type": "string", "description": "ID hoặc Mã dự án (vd: khai_hoan, KH, #KH)"},
                 "status": {"type": "string"},
             },
             "additionalProperties": False,
@@ -436,7 +436,7 @@ TOOLS: list[types.Tool] = [
         input_schema={
             "type": "object",
             "properties": {
-                "post_id": {"type": "string"},
+                "post_id": {"type": "string", "description": "ID hoặc Số hiệu bài viết (vd: KH-001, #KH-001, post_...)"},
                 "next_actor": {"type": "string", "enum": ["human", "anti", "gpt", "done"]},
                 "handoff_note": {"type": "string"},
                 "owner_agent": {"type": "string"},
@@ -452,10 +452,10 @@ TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="hub_get_post_context",
-        description="1 lệnh lấy trọn bộ ngữ cảnh để sửa/viết lại 1 bài: nội dung hiện tại, góc/tone riêng (angle_note), lịch sử bản nháp cũ (revisions), comment góp ý của Sếp, Brand Voice Page, Skill đúng nền tảng & chuẩn E-E-A-T.",
+        description="1 lệnh lấy trọn bộ ngữ cảnh để sửa/viết lại 1 bài (hỗ trợ tìm thẳng theo Số hiệu như #KH-001 hoặc post_id): nội dung hiện tại, góc/tone riêng (angle_note), lịch sử bản nháp cũ (revisions), comment góp ý của Sếp, Brand Voice Page, Skill đúng nền tảng & chuẩn E-E-A-T.",
         input_schema={
             "type": "object",
-            "properties": {"post_id": {"type": "string"}},
+            "properties": {"post_id": {"type": "string", "description": "ID hoặc Số hiệu bài viết (vd: KH-001, #KH-001, post_...)"}},
             "required": ["post_id"],
             "additionalProperties": False,
         },

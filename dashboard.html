@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=5.1">
+  <link rel="stylesheet" href="/static/styles.css?v=5.2">
 </head>
 <body>
 
@@ -332,29 +332,7 @@
 
       <!-- PROFILE MULTI-CHANNEL FILTER BAR (Hiện các kênh FB/Threads/TikTok/IG chung 1 Dự án) -->
       <div id="profileChannelBar" class="channel-filter-bar" style="display:none;"></div>
-
-      <!-- TIER 2 ANTI COMMAND STATION (TRẠM RA LỆNH TRỰC TIẾP CHO ANTI TRONG KẾ HOẠCH) -->
-      <div id="antiPlanCommandBar" class="anti-command-bar" style="display:none;">
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <span style="font-size:13px;font-weight:700;color:#e9d5ff;">🤖 Trạm Giao Việc Cho Anti</span>
-            <span id="antiActiveQueueBadge" class="anti-turn-badge">0 bài đang giao Anti</span>
-          </div>
-          <span style="font-size:11.5px;color:var(--text-muted);">Tick bài bên dưới để giao Anti viết đồng loạt, hoặc bấm bù kênh thiếu / lên khung tuần.</span>
-        </div>
-        <div class="anti-command-row">
-          <input id="antiPlanBriefInput" class="brand-input" style="flex:1;min-width:240px;padding:7px 11px;font-size:12.5px;background:#0e1017;" placeholder="Nhập định hướng / chủ đề giao Anti (vd: Chuỗi bài chuyên môn phục hồi da sau peel, giọng gần gũi)...">
-          <button type="button" class="btn-anti" onclick="dispatchAntiFillMissing('')">
-            <i data-lucide="zap" style="width:13px;height:13px;"></i> Bù kênh thiếu hôm nay
-          </button>
-          <button type="button" class="btn-anti" onclick="dispatchAntiPlanWeek()">
-            <i data-lucide="calendar-plus" style="width:13px;height:13px;"></i> Giao Anti lên khung tuần
-          </button>
-          <button type="button" id="btnAntiWriteSelected" class="btn-anti" onclick="dispatchAntiWriteSelected()">
-            <i data-lucide="pen-tool" style="width:13px;height:13px;"></i> Giao Anti viết bài đã chọn (0)
-          </button>
-        </div>
-      </div>
+      <div id="antiPlanCommandBar" style="display:none;"></div>
 
       <!-- VIEW CONTROLS & FILTER BAR (Dành cho Kế hoạch bài viết) -->
       <div id="planControlsMount">
@@ -377,7 +355,7 @@
         <div class="filter-bar">
           <div class="search-input-wrap">
             <i data-lucide="search"></i>
-            <input type="text" id="filterSearchInput" placeholder="Tìm theo tiêu đề hoặc nội dung..." oninput="onFilterChanged()">
+            <input type="text" id="filterSearchInput" placeholder="Tìm theo số hiệu (#KH-001), tiêu đề hoặc nội dung..." oninput="onFilterChanged()">
           </div>
           <div class="filter-controls">
             <select id="filterPlatform" onchange="onFilterChanged()" class="filter-select">
@@ -432,7 +410,8 @@
         <button class="btn-notion" onclick="closeSidePeek()" style="padding:4px 10px;font-size:12px;">
           <i data-lucide="arrow-left" style="width:13px;height:13px;"></i> Về Kế hoạch
         </button>
-        <span id="docStudioTargetBadge" style="font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Phòng biên tập chi tiết</span>
+        <span id="docHeaderRefPill" class="ref-code-pill" onclick="copyCurrentDocRefCode(false)" title="Bấm để copy số hiệu bài viết">#---</span>
+        <span id="docStudioTargetBadge" style="font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Chi tiết bài viết</span>
         <span id="autoSaveIndicator" style="font-size:11.5px;color:var(--tag-green);display:inline-flex;align-items:center;gap:5px;font-weight:500;">
           <span class="pulse-dot"></span> Tự động lưu
         </span>
@@ -596,68 +575,43 @@
           </div>
         </div>
 
-        <!-- RIGHT COLUMN: DIRECT ANTI CONTROL, MULTI-CHANNEL ADAPT, REVISIONS & COMMENTS -->
+        <!-- RIGHT COLUMN: CLEAN REFERENCE CALL-SIGN, REVISION HISTORY & COMMENTS -->
         <div class="peek-col-anti">
-          <!-- CARD 1: DIRECT ANTI COMMAND STATION -->
-          <div class="anti-studio-card">
+          <!-- CARD 1: POST & PROJECT CALL-SIGN FOR TALKING WITH ANTI / TEAM -->
+          <div class="ref-id-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <strong style="font-size:13px;color:#e9d5ff;display:flex;align-items:center;gap:6px;">
-                🤖 Phối Hợp &amp; Điều Khiển Anti
+              <strong style="font-size:12px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">
+                🏷️ Số Hiệu Định Danh (Gọi Anti / Đồng Đội)
               </strong>
-              <span id="docTurnStatusBadge" class="anti-turn-badge">👤 Đang ở lượt Nhân sự</span>
+              <span id="docProjectCodeBadge" class="ref-code-pill" onclick="copyCurrentProjectRefCode()" title="Mã dự án">#KH</span>
             </div>
 
-            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-              <div class="props-compact-item">
-                <label>Đang tới lượt xử lý</label>
-                <select id="docNextActor">
-                  <option value="human">👤 Nhân sự Content</option>
-                  <option value="anti">🤖 Đang giao Anti</option>
-                  <option value="gpt">💬 Đang giao GPT</option>
-                  <option value="done">✅ Hoàn tất</option>
-                </select>
-              </div>
-              <div class="props-compact-item">
-                <label>Nguồn khởi tạo</label>
-                <select id="docOwnerAgent">
-                  <option value="human">Nhân sự biên tập</option>
-                  <option value="anti">Antigravity (MCP)</option>
-                  <option value="gpt">GPT Desktop (MCP)</option>
-                </select>
+            <div class="ref-id-hero">
+              <span id="docRefCodeBadge" class="ref-id-big" onclick="copyCurrentDocRefCode(false)" title="Bấm để copy số hiệu">#KH-001</span>
+              <div style="display:flex;gap:6px;">
+                <button type="button" class="btn-notion primary" style="padding:5px 10px;font-size:11.5px;" onclick="copyCurrentDocRefCode(false)">
+                  <i data-lucide="copy" style="width:12px;height:12px;"></i> Copy mã
+                </button>
+                <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11.5px;" onclick="copyCurrentDocRefCode(true)" title="Copy kèm tiêu đề bài">
+                  + Tên bài
+                </button>
               </div>
             </div>
 
-            <div class="props-compact-item">
-              <label>Trạng thái bàn giao gần nhất</label>
-              <input id="docHandoffNote" placeholder="Lời nhắn bàn giao giữa Content ↔ Anti...">
+            <div style="font-size:11.5px;color:var(--text-dim);line-height:1.5;">
+              Đọc hoặc dán mã này bên giao diện <b>Anti</b> (vd: <i>"sửa bài <span id="docRefHintInline">#KH-001</span>"</i>) là Anti tự nhận đúng bài để làm việc.
             </div>
 
-            <div style="border-top:1px solid rgba(168,85,247,0.22);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
-              <label style="font-size:11.5px;font-weight:700;color:#d8b4fe;">✍️ Ra lệnh cho Anti viết mới hoặc sửa bài này:</label>
-              <textarea id="docAntiInstruction" class="notion-textarea-canvas" style="min-height:82px;padding:9px 11px;font-size:12.5px;background:#0d0f16;border:1px solid var(--border);border-radius:var(--radius-md);" placeholder="VD: Viết lại 2 dòng Hook xoáy sâu nỗi đau da mỏng yếu, bổ sung chuẩn y khoa E-E-A-T và thêm CTA đặt lịch soi da..."></textarea>
-              <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                <span class="anti-prompt-chip" onclick="appendDocAntiPrompt('Viết lại 2 dòng Hook mở đầu thật thu hút, giữ đúng nỗi đau khách hàng')">+ Sửa Hook 2 dòng đầu</span>
-                <span class="anti-prompt-chip" onclick="appendDocAntiPrompt('Bổ sung dẫn chứng chuyên môn chuẩn E-E-A-T, tránh từ khóa vi phạm chính sách')">+ Chuẩn E-E-A-T</span>
-                <span class="anti-prompt-chip" onclick="appendDocAntiPrompt('Chuyển sang giọng đời thường tự nhiên, bớt mùi quảng cáo')">+ Giọng đời thường</span>
-                <span class="anti-prompt-chip" onclick="appendDocAntiPrompt('Thêm CTA khéo léo mời inbox hoặc đặt lịch soi da tại phòng khám')">+ Thêm CTA</span>
-              </div>
-              <button type="button" class="btn-anti" style="justify-content:center;padding:8px 12px;font-size:12.5px;" onclick="dispatchAntiReviseCurrentDoc()">
-                <i data-lucide="sparkles" style="width:14px;height:14px;"></i> Giao Anti Viết / Sửa Bài Này Ngay
-              </button>
+            <div class="props-compact-item" style="padding-top:6px;border-top:1px solid var(--border-subtle);">
+              <label>Nguồn khởi tạo bài viết</label>
+              <select id="docOwnerAgent">
+                <option value="human">👤 Nhân sự biên tập</option>
+                <option value="anti">🤖 Antigravity (MCP)</option>
+                <option value="gpt">💬 GPT Desktop (MCP)</option>
+              </select>
             </div>
-
-            <div style="border-top:1px solid rgba(168,85,247,0.22);padding-top:10px;display:flex;flex-direction:column;gap:8px;">
-              <label style="font-size:11.5px;font-weight:700;color:#bfdbfe;">🔀 Giao Anti chuyển thể bài này sang kênh khác:</label>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="anti-clone-plat" value="threads" checked> Threads (&le;500 từ)</label>
-                <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="anti-clone-plat" value="tiktok" checked> Kịch bản TikTok</label>
-                <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="anti-clone-plat" value="ig"> Instagram</label>
-                <label class="perm-chip" style="font-size:11px;padding:3px 8px;"><input type="checkbox" class="anti-clone-plat" value="fb"> Facebook</label>
-              </div>
-              <button type="button" class="btn-notion" style="justify-content:center;border-color:rgba(96,165,250,0.4);color:#bfdbfe;" onclick="dispatchAntiSmartClone()">
-                <i data-lucide="git-fork" style="width:13px;height:13px;"></i> Nhân Bản &amp; Giao Anti Chuyển Thể
-              </button>
-            </div>
+            <input id="docNextActor" type="hidden" value="human">
+            <input id="docHandoffNote" type="hidden" value="">
           </div>
 
           <!-- CARD 2: REVISION HISTORY (1-CLICK RESTORE) -->
@@ -666,7 +620,7 @@
               <span id="docRevisionsCount">🕒 Lịch sử phiên bản (0)</span>
               <span style="font-size:10.5px;color:var(--text-dim);">Khôi phục 1 chạm</span>
             </div>
-            <div id="docRevisionsList" style="display:flex;flex-direction:column;gap:5px;max-height:175px;overflow-y:auto;"></div>
+            <div id="docRevisionsList" style="display:flex;flex-direction:column;gap:5px;max-height:190px;overflow-y:auto;"></div>
           </div>
 
           <!-- CARD 3: COMMENTS & APPROVAL THREAD -->
@@ -675,7 +629,7 @@
               <i data-lucide="messages-square" style="width:14px;height:14px;color:#60a5fa;"></i>
               <span>TRAO ĐỔI &amp; DUYỆT BÀI</span>
             </div>
-            <div id="docCommentsList" style="display:flex;flex-direction:column;gap:8px;max-height:200px;overflow-y:auto;margin-bottom:8px;"></div>
+            <div id="docCommentsList" style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;margin-bottom:8px;"></div>
             <div style="display:flex;gap:6px;">
               <input id="docCommentInput" class="brand-input" style="flex:1;padding:7px 10px;font-size:12px;" placeholder="Góp ý hoặc @username nhắc đồng đội..." onkeydown="if(event.key==='Enter') submitPostComment()">
               <button class="btn-notion primary" onclick="submitPostComment()">
@@ -1288,7 +1242,7 @@
     <div class="eagle-modal" style="width:600px;max-width:94vw;overflow:hidden;" onclick="event.stopPropagation()">
       <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--border);background:#151720;">
         <i data-lucide="search" style="width:17px;height:17px;color:#60a5fa;flex-shrink:0;"></i>
-        <input id="cmdPaletteInput" type="text" placeholder="Tìm nhanh Tiệm/Page, Bài viết, Sản phẩm, Task Dev, Repo Git, hoặc Tab..." style="flex:1;background:transparent;border:none;outline:none;color:var(--text);font-size:14px;font-family:inherit;" oninput="renderGlobalSearchResults(this.value)" onkeydown="onGlobalSearchKeydown(event)">
+        <input id="cmdPaletteInput" type="text" placeholder="Tìm nhanh Số hiệu (#KH-001), Dự án (#KH), Bài viết, Task Dev, Repo Git..." style="flex:1;background:transparent;border:none;outline:none;color:var(--text);font-size:14px;font-family:inherit;" oninput="renderGlobalSearchResults(this.value)" onkeydown="onGlobalSearchKeydown(event)">
         <kbd style="font-size:10.5px;padding:2px 6px;border-radius:4px;background:rgba(255,255,255,0.06);border:1px solid var(--border);color:var(--text-dim);">ESC</kbd>
       </div>
       <div id="cmdPaletteResults" style="max-height:58vh;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:4px;"></div>
@@ -1297,12 +1251,12 @@
 
   <div id="toast"></div>
 
-  <script src="/static/js/core_content.js?v=5.1"></script>
-  <script src="/static/js/studio.js?v=5.1"></script>
-  <script src="/static/js/review.js?v=5.1"></script>
-  <script src="/static/js/operation.js?v=5.1"></script>
-  <script src="/static/js/dev.js?v=5.1"></script>
-  <script src="/static/js/admin.js?v=5.1"></script>
-  <script src="/static/js/notes.js?v=5.1"></script>
+  <script src="/static/js/core_content.js?v=5.2"></script>
+  <script src="/static/js/studio.js?v=5.2"></script>
+  <script src="/static/js/review.js?v=5.2"></script>
+  <script src="/static/js/operation.js?v=5.2"></script>
+  <script src="/static/js/dev.js?v=5.2"></script>
+  <script src="/static/js/admin.js?v=5.2"></script>
+  <script src="/static/js/notes.js?v=5.2"></script>
 </body>
 </html>

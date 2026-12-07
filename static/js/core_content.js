@@ -914,8 +914,8 @@ const $ = id => document.getElementById(id);
       } else if (CURRENT_PAGE === 'home') {
         $('breadcrumbCurrent').textContent = 'Catalogue Dự án';
         $('pageHeaderIcon').innerHTML = '🗂️';
-        $('pageHeaderTitle').textContent = 'Catalogue Dự Án Content & Điều Khiển Anti';
-        $('pageHeaderDesc').textContent = 'Phân công dự án theo tài khoản nhân sự Content, bấm vào từng Dự án để mở Kế hoạch tuần và giao việc trực tiếp cho Anti viết / sửa bài.';
+        $('pageHeaderTitle').textContent = 'Catalogue Dự Án Content';
+        $('pageHeaderDesc').textContent = 'Phân công dự án theo tài khoản nhân sự Content, mở Kế hoạch từng dự án và dùng Số hiệu (#KH-001) để trao đổi nhanh với Anti.';
         $('planControlsMount').style.display = 'none';
         renderHomeOverview(all);
         return;
@@ -1110,15 +1110,37 @@ const $ = id => document.getElementById(id);
       return explicitIds.map(uid => uMap[uid]).filter(Boolean);
     }
 
+    function _formatPostRef(p, prof) {
+      if (p && p.ref_code) return `#${p.ref_code}`;
+      const pfx = (prof && prof.code_prefix) ? prof.code_prefix : 'POST';
+      return `#${pfx}`;
+    }
+
+    function _formatProjRef(prof) {
+      const pfx = (prof && prof.code_prefix) ? prof.code_prefix : String(prof?.id || 'PRJ').slice(0, 3).toUpperCase();
+      return `#${pfx}`;
+    }
+
+    window.copyRefCode = async (textToCopy, toastLabel = '', ev = null) => {
+      if (ev) ev.stopPropagation();
+      if (!textToCopy) return;
+      try {
+        await navigator.clipboard.writeText(textToCopy);
+        toast(`📋 Đã copy số hiệu: ${toastLabel || textToCopy}`);
+      } catch (_) {
+        toast(`Số hiệu: ${textToCopy}`);
+      }
+    };
+
     function renderProjectTopNavBar(shop, shopPosts) {
       const bar = $('projectTopNavBar');
       if (!bar || !shop) return;
       const isMgr = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
       const owners = _resolveProfileOwners(shop);
+      const projRef = _formatProjRef(shop);
       const ownerChipsHtml = owners.length
         ? owners.map(u => `<span class="owner-chip" title="@${esc(u.username || u.id)}">👤 ${esc(u.display_name)}${u.username ? ` (@${esc(u.username)})` : ''}</span>`).join(' ')
         : `<span class="owner-chip unassigned">⚠️ Chưa gán phụ trách</span>`;
-      const antiCnt = shopPosts.filter(p => p.next_actor === 'anti').length;
 
       bar.style.display = 'flex';
       bar.innerHTML = `
@@ -1126,10 +1148,10 @@ const $ = id => document.getElementById(id);
           <button type="button" class="btn-notion" style="padding:4px 10px;font-size:12px;" onclick="selectWorkspaceView('home')">
             <i data-lucide="arrow-left" style="width:13px;height:13px;"></i> Về Catalogue Dự án
           </button>
+          <span class="ref-code-pill" title="Bấm để copy Mã dự án dùng gọi với Anti" onclick="copyRefCode('${esc(projRef)}', '${esc(projRef)}', event)">Mã dự án: ${esc(projRef)}</span>
           <span style="font-size:12px;color:var(--text-dim);">Đảm nhiệm:</span>
           ${ownerChipsHtml}
           ${isMgr ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="openAssignOwnersModal('${esc(shop.id)}', event)">✏️ Phân công</button>` : ''}
-          ${antiCnt > 0 ? `<span class="anti-turn-badge">🤖 ${antiCnt} bài đang giao Anti</span>` : ''}
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
           ${isMgr ? `<button type="button" class="btn-notion danger" style="padding:4px 10px;font-size:11.5px;" onclick="deleteShopProfile('${esc(shop.id)}', event)"><i data-lucide="trash-2" style="width:12px;height:12px;"></i> Bỏ dự án</button>` : ''}
@@ -1138,21 +1160,9 @@ const $ = id => document.getElementById(id);
       refreshIcons();
     }
 
-    function renderAntiPlanCommandBar(viewPosts) {
+    function renderAntiPlanCommandBar() {
       const bar = $('antiPlanCommandBar');
-      if (!bar) return;
-      bar.style.display = 'flex';
-      // Prune selected IDs that no longer exist in current posts
-      const validIds = new Set((STATE.all_posts || STATE.posts || []).map(p => p.id));
-      for (const id of [...SELECTED_POST_IDS]) {
-        if (!validIds.has(id)) SELECTED_POST_IDS.delete(id);
-      }
-      const antiCnt = (viewPosts || []).filter(p => p.next_actor === 'anti').length;
-      if ($('antiActiveQueueBadge')) $('antiActiveQueueBadge').textContent = `${antiCnt} bài đang giao Anti`;
-      if ($('btnAntiWriteSelected')) {
-        $('btnAntiWriteSelected').innerHTML = `<i data-lucide="pen-tool" style="width:13px;height:13px;"></i> Giao Anti viết bài đã chọn (${SELECTED_POST_IDS.size})`;
-      }
-      refreshIcons();
+      if (bar) bar.style.display = 'none';
     }
 
     window.setCatalogueStaffFilter = uid => {
@@ -1430,13 +1440,17 @@ const $ = id => document.getElementById(id);
             }).filter(Boolean).join('')
           : `<span style="font-size:11.5px;color:#fbbf24;">⚠️ Chưa gắn kênh social</span>`;
 
+        const projRef = _formatProjRef(m.pr);
         return `
           <div class="project-card">
             <div class="project-card-head">
               <div style="min-width:0;flex:1;">
-                <div class="project-card-title" onclick="selectShopPage('${esc(m.pr.id)}')">📁 ${esc(m.pr.name)}</div>
+                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                  <div class="project-card-title" onclick="selectShopPage('${esc(m.pr.id)}')">📁 ${esc(m.pr.name)}</div>
+                  <span class="ref-code-pill" title="Bấm để copy mã dự án ${esc(projRef)}" onclick="copyRefCode('${esc(projRef)}', '${esc(projRef)}', event)">${esc(projRef)}</span>
+                </div>
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;font-size:11px;color:var(--text-dim);">
-                  <span>#${esc(m.pr.eagle_tag || m.pr.id)}</span>
+                  <span>Eagle: #${esc(m.pr.eagle_tag || m.pr.id)}</span>
                   <span>·</span>
                   ${bridgeBadge}
                   ${m.pUnread > 0 ? `<span style="color:#fca5a5;font-weight:700;">🔔 ${m.pUnread}</span>` : ''}
@@ -1470,25 +1484,18 @@ const $ = id => document.getElementById(id);
             </div>
 
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted);min-height:20px;">
-              ${m.pAnti.length > 0 ? `<span class="anti-turn-badge">🤖 Anti đang xử lý: ${m.pAnti.length}</span>` : ''}
               ${m.pReview.length > 0 ? `<span class="ov-mini-badge warn" style="cursor:pointer;" onclick="selectWorkspaceView('review')">⏳ ${m.pReview.length} chờ duyệt</span>` : ''}
               ${m.pOverdue.length > 0 ? `<span class="ov-mini-badge err">🔴 ${m.pOverdue.length} trễ hạn</span>` : ''}
-              ${(!m.pAnti.length && !m.pReview.length && !m.pOverdue.length) ? `<span style="color:var(--text-dim);">Tổng ${m.pPosts.length} bài trong kho</span>` : ''}
+              <span style="color:var(--text-dim);">Tổng ${m.pPosts.length} bài trong kho</span>
             </div>
 
             <div style="display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:8px;border-top:1px solid var(--border-subtle);">
               <button type="button" class="btn-notion primary" style="flex:1;justify-content:center;padding:7px 10px;font-size:12px;" onclick="selectShopPage('${esc(m.pr.id)}')">
-                📂 Mở Kế hoạch &amp; Trạm Anti
+                📂 Mở Kế hoạch Dự án
               </button>
-              ${m.missingCnt > 0 ? `
-                <button type="button" class="btn-anti" style="padding:7px 10px;font-size:11.5px;" title="Tạo khung bài cho ${m.missingCnt} kênh thiếu hôm nay và giao thẳng cho Anti viết" onclick="dispatchAntiFillMissing('${esc(m.pr.id)}', event)">
-                  🤖 Anti bù (${m.missingCnt})
-                </button>
-              ` : `
-                <button type="button" class="btn-anti" style="padding:7px 10px;font-size:11.5px;" title="Giao Anti lên khung kế hoạch 7 ngày tới" onclick="dispatchAntiPlanWeek('${esc(m.pr.id)}', event)">
-                  🧠 Lên tuần
-                </button>
-              `}
+              <button type="button" class="btn-notion" style="padding:7px 10px;font-size:11.5px;" onclick="createNewPostForShop('${esc(m.pr.id)}')">
+                + Bài mới
+              </button>
             </div>
           </div>
         `;
@@ -2154,10 +2161,11 @@ const $ = id => document.getElementById(id);
         if (FILTERS.pillar && p.pillar !== FILTERS.pillar) return false;
         if (FILTERS.status && p.status !== FILTERS.status) return false;
         if (FILTERS.search) {
-          const q = FILTERS.search.toLowerCase();
+          const q = FILTERS.search.toLowerCase().replace(/^#/, '');
+          const matchRef = (p.ref_code || '').toLowerCase().includes(q);
           const matchTitle = (p.title || '').toLowerCase().includes(q);
           const matchCap = (p.caption || '').toLowerCase().includes(q);
-          if (!matchTitle && !matchCap) return false;
+          if (!matchRef && !matchTitle && !matchCap) return false;
         }
         return true;
       });
@@ -2223,6 +2231,7 @@ const $ = id => document.getElementById(id);
 
     function _renderTableRow(p, pMap, uMap) {
       const prof = pMap[p.profile_id] || { name: p.profile_id };
+      const refText = _formatPostRef(p, prof);
       const pillarName = PILLAR_MAP[p.pillar] || 'Chuyên môn';
       const pillarClass = `pillar-${p.pillar || 'knowledge'}`;
       const firstMedia = (p.media && p.media[0]) || null;
@@ -2230,28 +2239,20 @@ const $ = id => document.getElementById(id);
       const thumbHtml = thumbSrc
         ? (firstMedia?.type === 'video'
             ? `<span style="font-size:16px;" title="Video">🎬</span>`
-            : `<img src="${thumbSrc}" class="table-thumb" alt="" onclick="event.stopPropagation(); window.open('${thumbSrc}', '_blank')">`)
+            : `<img src="${thumbSrc}" class="table-thumb" alt="" onerror="this.style.display='none'" onclick="event.stopPropagation(); window.open('${thumbSrc}', '_blank')">`)
         : `<span style="font-size:18px;">📄</span>`;
       const assigneeName = uMap[p.assignee_id] || p.owner_agent || '—';
-      const isChecked = SELECTED_POST_IDS.has(p.id);
-      const turnBadgeHtml = p.next_actor === 'anti'
-        ? `<span class="anti-turn-badge" title="${esc(p.handoff_note || 'Đang giao Anti xử lý')}">🤖 Đang giao Anti</span>`
-        : (p.next_actor === 'gpt' ? `<span class="pill" style="font-size:10px;padding:1px 6px;">💬 GPT</span>` : '');
       return `
         <tr data-id="${p.id}">
-          <td>
-            <div style="display:flex;align-items:center;gap:6px;">
-              <input type="checkbox" ${isChecked ? 'checked' : ''} onclick="event.stopPropagation()" onchange="toggleSelectPostRow('${esc(p.id)}', this.checked, event)" title="Tick chọn bài để giao Anti viết hàng loạt">
-              <span class="open-row-btn" style="opacity:1;" onclick="openSidePeek('${p.id}')" title="Mở Phòng biên tập cùng Anti"><i data-lucide="file-edit" style="width:12px;height:12px;"></i></span>
-              <span class="open-row-btn" onclick="openDuplicateModal('${p.id}')" title="Nhân bản bài này"><i data-lucide="copy" style="width:12px;height:12px;"></i></span>
-            </div>
+          <td style="white-space:nowrap;">
+            <span class="ref-code-pill" title="Bấm để copy số hiệu ${esc(refText)}" onclick="copyRefCode('${esc(refText)}', '${esc(refText)}', event)">${esc(refText)}</span>
           </td>
           <td>
             <div class="table-title-cell" onclick="openSidePeek('${p.id}')">
               ${thumbHtml}
               <span>${esc(p.title || 'Chưa có tiêu đề')}</span>
-              ${turnBadgeHtml}
               ${(p.media && p.media.length > 1) ? `<span class="pill" style="font-size:10px;padding:1px 5px;">+${p.media.length} media</span>` : ''}
+              <span class="open-row-btn" onclick="event.stopPropagation(); openDuplicateModal('${p.id}')" title="Nhân bản bài này"><i data-lucide="copy" style="width:11px;height:11px;"></i></span>
             </div>
           </td>
           <td><span style="font-size:12.5px;color:var(--text-muted);font-weight:500;">${esc(prof.name)}</span></td>
@@ -2289,8 +2290,6 @@ const $ = id => document.getElementById(id);
         return TABLE_SORT.dir === 'asc' ? va.localeCompare(vb) : vb.localeCompare(va);
       });
 
-      const visibleIds = sorted.map(p => p.id);
-      const allSelected = visibleIds.length > 0 && visibleIds.every(id => SELECTED_POST_IDS.has(id));
       const arrow = k => TABLE_SORT.key === k ? (TABLE_SORT.dir === 'asc' ? ' ↑' : ' ↓') : '';
       let bodyRowsHtml = '';
 
@@ -2321,12 +2320,7 @@ const $ = id => document.getElementById(id);
           <table class="notion-table">
             <thead>
               <tr>
-                <th style="width:96px;">
-                  <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;" title="Chọn / bỏ chọn toàn bộ bài đang hiển thị">
-                    <input type="checkbox" ${allSelected ? 'checked' : ''} onchange="toggleSelectAllPosts(this.checked, '${esc(visibleIds.join(','))}')">
-                    <span>Chọn</span>
-                  </label>
-                </th>
+                <th class="sort-th" style="width:94px;" onclick="toggleTableSort('ref_code')">Số hiệu${arrow('ref_code')}</th>
                 <th class="sort-th" onclick="toggleTableSort('title')">Tên bài viết${arrow('title')}</th>
                 <th class="sort-th" onclick="toggleTableSort('profile_id')">Dự án${arrow('profile_id')}</th>
                 <th class="sort-th" onclick="toggleTableSort('platform')">Nền tảng${arrow('platform')}</th>
@@ -2389,9 +2383,9 @@ const $ = id => document.getElementById(id);
                            ondragstart="onCardDragStart(event, '${p.id}')"
                            ondragend="onCardDragEnd(event)">
                         <div class="kanban-card-top">
-                          <span style="display:inline-flex;align-items:center;gap:4px;">
+                          <span style="display:inline-flex;align-items:center;gap:5px;">
+                            <span class="ref-code-pill" style="font-size:10px;padding:1px 5px;" onclick="copyRefCode('${esc(_formatPostRef(p, prof))}', '${esc(_formatPostRef(p, prof))}', event)">${esc(_formatPostRef(p, prof))}</span>
                             <span class="pill ${p.platform}">${p.platform.toUpperCase()}</span>
-                            ${p.next_actor === 'anti' ? '<span class="anti-turn-badge">🤖 Anti</span>' : ''}
                           </span>
                           <span style="font-size:11px;color:var(--text-dim);">${esc(p.scheduled_date.slice(5))} ${esc(p.scheduled_time || '')}</span>
                         </div>
@@ -2509,6 +2503,7 @@ const $ = id => document.getElementById(id);
                onclick="openSidePeek('${p.id}')"
                title="${esc(p.title || (pMap[p.profile_id]||{}).name || 'Bài viết')} (Kéo thả sang ngày khác để đổi lịch)">
             <span class="pill ${p.platform}" style="padding:1px 4px;font-size:9px;flex-shrink:0;">${p.platform.toUpperCase()}</span>
+            ${p.ref_code ? `<span style="font-family:ui-monospace,monospace;font-size:10px;color:#93c5fd;font-weight:700;flex-shrink:0;">#${esc(p.ref_code)}</span>` : ''}
             <span class="cal-item-text">${esc(p.title || (pMap[p.profile_id]||{}).name || 'Bài viết')}</span>
           </div>
         `).join('') + (dayPosts.length > 3 ? `<div class="cal-more" title="Xem toàn bộ bài viết ngày ${dStr}" onclick="openDayPostsModal('${dStr}')">+${dayPosts.length - 3} bài nữa</div>` : '');
@@ -2621,6 +2616,23 @@ const $ = id => document.getElementById(id);
         channels.map(c => `<option value="${esc(c.id)}" data-plat="${esc(c.platform)}" ${c.id === selectedChannelId ? 'selected' : ''}>[${c.platform.toUpperCase()}] ${esc(c.name)}</option>`).join('');
     }
 
+    window.copyCurrentDocRefCode = (withTitle = false) => {
+      if (!ACTIVE_DOC_ID) return;
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
+      const prof = (STATE.profiles || []).find(x => x.id === (p?.profile_id || $('docProfile')?.value));
+      const ref = _formatPostRef(p || {}, prof);
+      const title = ($('docTitle')?.value || p?.title || '').trim();
+      const text = (withTitle && title) ? `${ref} — ${title}` : ref;
+      copyRefCode(text, ref);
+    };
+
+    window.copyCurrentProjectRefCode = () => {
+      const pid = $('docProfile')?.value || '';
+      const prof = (STATE.profiles || []).find(x => x.id === pid);
+      const projRef = _formatProjRef(prof);
+      copyRefCode(projRef, projRef);
+    };
+
     function updateDocStudioBadges() {
       const pid = $('docProfile')?.value || '';
       const prof = (STATE.profiles || []).find(x => x.id === pid);
@@ -2628,32 +2640,19 @@ const $ = id => document.getElementById(id);
       const ch = (prof?.channels || []).find(c => c.id === chId);
       const plat = ($('docPlatform')?.value || 'fb').toUpperCase();
       const onlineDev = (STATE.devices || []).find(d => d.profile_id === pid && d.is_online);
+      const curPost = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
+      const postRef = _formatPostRef(curPost || {}, prof);
+      const projRef = _formatProjRef(prof);
+
+      if ($('docHeaderRefPill')) $('docHeaderRefPill').textContent = postRef;
+      if ($('docRefCodeBadge')) $('docRefCodeBadge').textContent = postRef;
+      if ($('docRefHintInline')) $('docRefHintInline').textContent = postRef;
+      if ($('docProjectCodeBadge')) $('docProjectCodeBadge').textContent = `Dự án: ${projRef}`;
 
       if ($('docStudioTargetBadge')) {
-        const targetLabel = `${prof ? prof.name : pid} → ${ch ? ch.name : plat}${onlineDev ? ` · 🟢 ${getDeviceMachineName(onlineDev)}` : ''}`;
+        const chName = ch ? _compactChannelName(ch.name, 28) : plat;
+        const targetLabel = `${prof ? prof.name : pid} → ${chName}${onlineDev ? ` · 🟢 ${getDeviceMachineName(onlineDev)}` : ''}`;
         $('docStudioTargetBadge').textContent = targetLabel;
-      }
-
-      const actor = $('docNextActor')?.value || 'human';
-      const badge = $('docTurnStatusBadge');
-      if (badge) {
-        if (actor === 'anti') {
-          badge.textContent = '🤖 Đang giao Anti xử lý';
-          badge.style.background = 'rgba(168, 85, 247, 0.22)';
-          badge.style.color = '#e9d5ff';
-        } else if (actor === 'gpt') {
-          badge.textContent = '💬 Đang giao GPT xử lý';
-          badge.style.background = 'rgba(59, 130, 246, 0.2)';
-          badge.style.color = '#bfdbfe';
-        } else if (actor === 'done') {
-          badge.textContent = '✅ Đã hoàn tất';
-          badge.style.background = 'rgba(16, 185, 129, 0.18)';
-          badge.style.color = '#a7f3d0';
-        } else {
-          badge.textContent = '👤 Đang ở lượt Nhân sự';
-          badge.style.background = 'rgba(255, 255, 255, 0.06)';
-          badge.style.color = '#d4d4d8';
-        }
       }
     }
 
@@ -2776,11 +2775,16 @@ const $ = id => document.getElementById(id);
       grid.innerHTML = CURRENT_DOC_MEDIA.map((m, idx) => {
         const src = m.url || (m.path ? '/api/image?path=' + encodeURIComponent(m.path) : '');
         const isVid = m.type === 'video';
+        const shortFile = _compactChannelName(m.filename || 'Media', 20);
         return `
           <div class="media-thumb-box" title="${esc(m.filename || '')}">
             ${isVid
               ? `<video src="${src}" muted playsinline onclick="window.open('${src}', '_blank')"></video>`
-              : `<img src="${src}" alt="${esc(m.filename || '')}" onclick="window.open('${src}', '_blank')">`
+              : `<img src="${src}" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';" onclick="window.open('${src}', '_blank')">
+                 <div class="media-broken-fallback" style="display:none;">
+                   <span style="font-size:16px;">🖼️</span>
+                   <span style="word-break:break-word;line-height:1.25;">${esc(shortFile)}</span>
+                 </div>`
             }
             <span class="media-type-tag">${isVid ? 'VIDEO' : '#' + (idx + 1)}</span>
             <button type="button" class="media-remove-btn" onclick="removeMediaAt(${idx})" title="Gỡ file này">✕</button>
@@ -3514,30 +3518,31 @@ const $ = id => document.getElementById(id);
         if (!q || n.title.toLowerCase().includes(q) || n.sub.toLowerCase().includes(q)) items.push(n);
       });
 
-      // 2. Shops / Pages
+      // 2. Projects / Pages
+      const qClean = q.replace(/^#/, '');
       if (canTab('content')) {
         (STATE.profiles || []).forEach(p => {
-          if (!q || (p.name || '').toLowerCase().includes(q) || (p.eagle_tag || '').toLowerCase().includes(q)) {
+          if (!q || (p.name || '').toLowerCase().includes(q) || (p.code_prefix || '').toLowerCase().includes(qClean) || (p.eagle_tag || '').toLowerCase().includes(qClean)) {
             items.push({
-              icon: '🏪',
-              cat: 'Tiệm / Page',
+              icon: '📁',
+              cat: `Dự án · #${p.code_prefix || p.id.toUpperCase()}`,
               title: p.name,
-              sub: `Tag #${p.eagle_tag || ''} · Chrome: ${p.chrome_profile_dir || ''}`,
+              sub: `Mã #${p.code_prefix || ''} · Tag #${p.eagle_tag || ''} · Chrome: ${p.chrome_profile_dir || ''}`,
               run: () => selectShopPage(p.id),
             });
           }
         });
       }
 
-      // 3. Content Posts
+      // 3. Content Posts (by ref_code, title, or caption)
       if (canTab('content') && q) {
         (STATE.all_posts || []).filter(p =>
-          (p.title || '').toLowerCase().includes(q) || (p.caption || '').toLowerCase().includes(q)
+          (p.ref_code || '').toLowerCase().includes(qClean) || (p.title || '').toLowerCase().includes(q) || (p.caption || '').toLowerCase().includes(q)
         ).slice(0, 8).forEach(p => {
           items.push({
             icon: '📄',
-            cat: `Bài viết · ${(p.platform || '').toUpperCase()}`,
-            title: p.title || (p.caption || '').slice(0, 50) || 'Chưa có tiêu đề',
+            cat: `Bài viết · ${p.ref_code ? '#' + p.ref_code + ' · ' : ''}${(p.platform || '').toUpperCase()}`,
+            title: `${p.ref_code ? '[' + p.ref_code + '] ' : ''}${p.title || (p.caption || '').slice(0, 50) || 'Chưa có tiêu đề'}`,
             sub: `${p.scheduled_date || ''} · ${p.status}`,
             run: () => openSidePeek(p.id),
           });
