@@ -382,10 +382,86 @@ const $ = id => document.getElementById(id);
       renderSidebar();
     };
 
+    // -----------------------------------------------------------------
+    // CHANNEL GROUPING, LOGICAL ORDERING & SMART WORD-BOUNDARY TRUNCATION
+    // -----------------------------------------------------------------
+    const _PLAT_ORDER = ['fb', 'ig', 'threads', 'tiktok', 'web'];
+    const _PLAT_META = {
+      fb: { label: 'Facebook', short: 'FB', ico: '📘' },
+      ig: { label: 'Instagram', short: 'IG', ico: '📸' },
+      threads: { label: 'Threads', short: 'TH', ico: '🧵' },
+      tiktok: { label: 'TikTok', short: 'TT', ico: '🎬' },
+      web: { label: 'Website', short: 'WEB', ico: '🌐' },
+    };
+    let ACTIVE_PLATFORM_GROUP = '';
+    let CHANNEL_BAR_SEARCH = '';
+    let CHANNEL_BAR_COLLAPSED = false;
+    const EXPANDED_PLAT_ROWS = new Set();
+
+    function _compactChannelName(rawName, maxLen = 32) {
+      const s = String(rawName || '').trim().replace(/\s+/g, ' ');
+      if (s.length <= maxLen) return s;
+      // Preserve both brand prefix & distinguishing suffix on word boundaries
+      const words = s.split(' ');
+      if (words.length <= 2) {
+        const half = Math.max(6, Math.floor((maxLen - 1) / 2));
+        return `${s.slice(0, half)}…${s.slice(-half)}`;
+      }
+      const headBudget = Math.max(9, Math.floor((maxLen - 1) * 0.52));
+      const tailBudget = Math.max(9, maxLen - 1 - headBudget);
+      let head = words[0];
+      for (let i = 1; i < words.length - 1; i++) {
+        if ((head + ' ' + words[i]).length <= headBudget) head += ' ' + words[i];
+        else break;
+      }
+      let tail = words[words.length - 1];
+      for (let j = words.length - 2; j > 0; j--) {
+        if ((words[j] + ' ' + tail).length <= tailBudget) tail = words[j] + ' ' + tail;
+        else break;
+      }
+      head = head.replace(/[-–—·,:]+$/, '').trim();
+      tail = tail.replace(/^[-–—·,:]+/, '').trim();
+      return `${head}…${tail}`;
+    }
+
+    function _countPostsForChannel(ch, shopPosts, allChannels) {
+      const samePlatCnt = (allChannels || []).filter(c => c.platform === ch.platform && c.active !== false).length;
+      if (samePlatCnt <= 1) {
+        return shopPosts.filter(p => p.channel_id === ch.id || (!p.channel_id && p.platform === ch.platform)).length;
+      }
+      return shopPosts.filter(p => p.channel_id === ch.id).length;
+    }
+
+    function _sortChannelsLogical(channels, shopPosts) {
+      const rank = pl => {
+        const idx = _PLAT_ORDER.indexOf(pl);
+        return idx === -1 ? 99 : idx;
+      };
+      return [...(channels || [])].sort((a, b) => {
+        const rp = rank(a.platform) - rank(b.platform);
+        if (rp !== 0) return rp;
+        const ca = _countPostsForChannel(a, shopPosts, channels);
+        const cb = _countPostsForChannel(b, shopPosts, channels);
+        if (cb !== ca) return cb - ca;
+        return String(a.name || '').localeCompare(String(b.name || ''), 'vi');
+      });
+    }
+
     window.selectShopChannelFromSidebar = (pid, chId) => {
       CURRENT_PAGE = pid;
       SHOP_SUBTAB = 'plan';
       ACTIVE_CHANNEL_ID = chId || '';
+      ACTIVE_PLATFORM_GROUP = '';
+      renderSidebar();
+      renderCurrentPage();
+    };
+
+    window.selectShopPlatformFromCard = (pid, plat, ev) => {
+      if (ev) ev.stopPropagation();
+      CURRENT_PAGE = pid;
+      SHOP_SUBTAB = 'plan';
+      ACTIVE_CHANNEL_ID = '';
+      ACTIVE_PLATFORM_GROUP = plat || '';
       renderSidebar();
       renderCurrentPage();
     };
@@ -394,6 +470,7 @@ const $ = id => document.getElementById(id);
       CURRENT_PAGE = pid;
       SHOP_SUBTAB = subtab;
       ACTIVE_CHANNEL_ID = '';
+      ACTIVE_PLATFORM_GROUP = '';
       renderSidebar();
       renderCurrentPage();
     };
@@ -638,24 +715,33 @@ const $ = id => document.getElementById(id);
           ? `<span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:rgba(239,68,68,0.18);color:#fca5a5;border:1px solid rgba(239,68,68,0.35);flex-shrink:0;" title="${pUnread} thông báo & tin nhắn chưa đọc">🔔${pUnread}</span>`
           : '';
 
+        const sortedSbChs = _sortChannelsLogical(channels.filter(c => c.active !== false), shopPosts);
+        const visibleSbChs = sortedSbChs.slice(0, 10);
+        const hiddenSbCnt = Math.max(0, sortedSbChs.length - visibleSbChs.length);
         const branchesHtml = isOpen ? `
           <div class="sb-tree-branch">
-            ${channels.map(ch => {
-              const chCnt = shopPosts.filter(x => x.channel_id === ch.id || (!x.channel_id && x.platform === ch.platform)).length;
+            ${visibleSbChs.map(ch => {
+              const chCnt = _countPostsForChannel(ch, shopPosts, sortedSbChs);
               const isChAct = isShopActive && SHOP_SUBTAB === 'plan' && ACTIVE_CHANNEL_ID === ch.id;
+              const shortLabel = _compactChannelName(ch.name, 22);
               return `
-                <div class="sb-tree-subitem ${isChAct ? 'active' : ''}" onclick="selectShopChannelFromSidebar('${esc(p.id)}', '${esc(ch.id)}')">
+                <div class="sb-tree-subitem ${isChAct ? 'active' : ''}" title="[${(PLAT_SHORT[ch.platform] || ch.platform)}] ${esc(ch.name)}" onclick="selectShopChannelFromSidebar('${esc(p.id)}', '${esc(ch.id)}')">
                   <span style="flex-shrink:0;">${PLAT_ICO[ch.platform] || '📱'}</span>
-                  <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${PLAT_SHORT[ch.platform] || ch.platform}: ${esc(ch.name)}</span>
+                  <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${PLAT_SHORT[ch.platform] || ch.platform}: ${esc(shortLabel)}</span>
                   ${chCnt ? `<span class="sb-cnt-badge">${chCnt}</span>` : ''}
                 </div>
               `;
             }).join('')}
+            ${hiddenSbCnt > 0 ? `
+              <div class="sb-tree-subitem" style="color:#93c5fd;" onclick="selectShopPage('${esc(p.id)}')">
+                <span>➕</span><span>Xem thêm ${hiddenSbCnt} kênh khác...</span>
+              </div>
+            ` : ''}
             <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'brand_voice' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'brand_voice')">
-              <span>🎙️</span><span>Brand Voice & Kênh</span>
+              <span>🎙️</span><span>Brand Voice & Kênh (${sortedSbChs.length})</span>
             </div>
             <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'shop_notes' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'shop_notes')">
-              <span>📝</span><span>Ghi chú Tiệm</span>
+              <span>📝</span><span>Ghi chú Dự án</span>
             </div>
           </div>
         ` : '';
@@ -700,14 +786,54 @@ const $ = id => document.getElementById(id);
       CURRENT_PAGE = pid;
       SHOP_SUBTAB = 'plan';
       ACTIVE_CHANNEL_ID = '';
+      ACTIVE_PLATFORM_GROUP = '';
+      CHANNEL_BAR_SEARCH = '';
       renderSidebar();
       renderCurrentPage();
     };
 
     window.selectProfileChannel = chId => {
-      ACTIVE_CHANNEL_ID = chId || '';
+      if (!chId) {
+        ACTIVE_CHANNEL_ID = '';
+        ACTIVE_PLATFORM_GROUP = '';
+      } else {
+        ACTIVE_CHANNEL_ID = ACTIVE_CHANNEL_ID === chId ? '' : chId;
+      }
       renderSidebar();
       renderCurrentPage();
+    };
+
+    window.selectProfilePlatformGroup = plat => {
+      ACTIVE_CHANNEL_ID = '';
+      ACTIVE_PLATFORM_GROUP = (ACTIVE_PLATFORM_GROUP === plat) ? '' : (plat || '');
+      renderSidebar();
+      renderCurrentPage();
+    };
+
+    window.toggleExpandPlatChannels = plat => {
+      const key = `${CURRENT_PAGE}:${plat}`;
+      if (EXPANDED_PLAT_ROWS.has(key)) EXPANDED_PLAT_ROWS.delete(key);
+      else EXPANDED_PLAT_ROWS.add(key);
+      renderCurrentPage();
+    };
+
+    window.toggleCollapseChannelBar = () => {
+      CHANNEL_BAR_COLLAPSED = !CHANNEL_BAR_COLLAPSED;
+      renderCurrentPage();
+    };
+
+    window.onChannelBarSearch = val => {
+      CHANNEL_BAR_SEARCH = val || '';
+      const shop = (STATE.profiles || []).find(x => x.id === CURRENT_PAGE);
+      const all = STATE.all_posts || STATE.posts || [];
+      if (shop) {
+        renderProfileChannelBar(shop, all.filter(p => p.profile_id === CURRENT_PAGE));
+        const inp = $('chBarSearchInput');
+        if (inp && typeof inp.focus === 'function') {
+          inp.focus();
+          if (typeof inp.setSelectionRange === 'function') inp.setSelectionRange(inp.value.length, inp.value.length);
+        }
+      }
     };
 
     window.switchShopSubTab = subtab => {
@@ -849,10 +975,16 @@ const $ = id => document.getElementById(id);
           const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
           renderProfileChannelBar(shop, posts);
           if (ACTIVE_CHANNEL_ID && shop) {
-            const selCh = (shop.channels || []).find(c => c.id === ACTIVE_CHANNEL_ID);
+            const activeChs = (shop.channels || []).filter(c => c.active !== false);
+            const selCh = activeChs.find(c => c.id === ACTIVE_CHANNEL_ID);
             if (selCh) {
-              posts = posts.filter(p => p.channel_id === selCh.id || (!p.channel_id && p.platform === selCh.platform));
+              const samePlatCnt = activeChs.filter(c => c.platform === selCh.platform).length;
+              posts = posts.filter(p => samePlatCnt <= 1
+                ? (p.channel_id === selCh.id || (!p.channel_id && p.platform === selCh.platform))
+                : (p.channel_id === selCh.id));
             }
+          } else if (ACTIVE_PLATFORM_GROUP) {
+            posts = posts.filter(p => p.platform === ACTIVE_PLATFORM_GROUP);
           }
         }
         applyFiltersAndRender(posts);
@@ -862,26 +994,104 @@ const $ = id => document.getElementById(id);
     function renderProfileChannelBar(shop, shopPosts) {
       const bar = $('profileChannelBar');
       if (!bar || !shop) return;
-      const channels = shop.channels || [];
+      const activeChannels = _sortChannelsLogical((shop.channels || []).filter(c => c.active !== false), shopPosts);
+      bar.className = 'channel-filter-bar grouped';
       bar.style.display = 'flex';
+
+      // Group channels strictly by logical platform order
+      const platGroups = [];
+      for (const pl of _PLAT_ORDER) {
+        const list = activeChannels.filter(c => c.platform === pl);
+        const platPostCnt = shopPosts.filter(p => p.platform === pl).length;
+        if (list.length > 0 || platPostCnt > 0) {
+          platGroups.push({ plat: pl, meta: _PLAT_META[pl] || { label: pl.toUpperCase(), short: pl.toUpperCase(), ico: '📱' }, channels: list, postCnt: platPostCnt });
+        }
+      }
+
+      const q = (CHANNEL_BAR_SEARCH || '').trim().toLowerCase();
+      const visibleGroups = platGroups
+        .filter(g => !ACTIVE_PLATFORM_GROUP || g.plat === ACTIVE_PLATFORM_GROUP)
+        .map(g => ({
+          ...g,
+          filteredChannels: q ? g.channels.filter(c => String(c.name || '').toLowerCase().includes(q) || String(c.url || '').toLowerCase().includes(q)) : g.channels,
+        }))
+        .filter(g => g.filteredChannels.length > 0);
+
+      const maxPerRow = 6;
+      const rowsHtml = (!CHANNEL_BAR_COLLAPSED && activeChannels.length > 0) ? `
+        <div class="ch-matrix-rows">
+          ${visibleGroups.map(g => {
+            const expKey = `${shop.id}:${g.plat}`;
+            const isExpanded = EXPANDED_PLAT_ROWS.has(expKey) || !!q || ACTIVE_PLATFORM_GROUP === g.plat;
+            const shownList = isExpanded ? g.filteredChannels : g.filteredChannels.slice(0, maxPerRow);
+            const hiddenCnt = Math.max(0, g.filteredChannels.length - shownList.length);
+            return `
+              <div class="ch-plat-group-row">
+                <span class="ch-plat-row-label pill ${g.plat}" title="Bấm để lọc toàn bộ bài ${esc(g.meta.label)} (${g.postCnt} bài)" onclick="selectProfilePlatformGroup('${esc(g.plat)}')">
+                  <span>${g.meta.ico} ${g.meta.short}</span>
+                  <span style="opacity:.8;">${g.channels.length}</span>
+                </span>
+                <div class="ch-plat-items">
+                  ${shownList.map(ch => {
+                    const cnt = _countPostsForChannel(ch, shopPosts, activeChannels);
+                    const isAct = ACTIVE_CHANNEL_ID === ch.id;
+                    const compactName = _compactChannelName(ch.name, 32);
+                    const fullTip = `[${g.meta.label}] ${ch.name} — ${cnt} bài${ch.url ? '\n' + ch.url : ''}`;
+                    return `
+                      <span class="ch-page-chip ${isAct ? 'active' : ''}" title="${esc(fullTip)}" onclick="selectProfileChannel('${esc(ch.id)}')">
+                        <span class="ch-page-name">${esc(compactName)}</span>
+                        <span class="ch-page-cnt">${cnt}</span>
+                      </span>
+                    `;
+                  }).join('')}
+                  ${hiddenCnt > 0 ? `
+                    <button type="button" class="ch-more-chip" onclick="toggleExpandPlatChannels('${esc(g.plat)}')">
+                      +${hiddenCnt} kênh khác ▾
+                    </button>
+                  ` : (g.filteredChannels.length > maxPerRow && !q && ACTIVE_PLATFORM_GROUP !== g.plat ? `
+                    <button type="button" class="ch-more-chip" onclick="toggleExpandPlatChannels('${esc(g.plat)}')">
+                      Thu gọn ▴
+                    </button>
+                  ` : '')}
+                </div>
+              </div>
+            `;
+          }).join('') || '<div style="font-size:12px;color:var(--text-dim);padding:2px 0;">Không có Page nào khớp từ khóa lọc.</div>'}
+        </div>
+      ` : '';
+
       bar.innerHTML = `
-        <span style="font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;margin-right:2px;">Kênh trên Profile:</span>
-        <span class="ch-filter-pill ${!ACTIVE_CHANNEL_ID ? 'active' : ''}" onclick="selectProfileChannel('')">
-          Tất cả (${shopPosts.length})
-        </span>
-        ${channels.map(ch => {
-          const cnt = shopPosts.filter(p => p.channel_id === ch.id || (!p.channel_id && p.platform === ch.platform)).length;
-          return `
-            <span class="ch-filter-pill ${ACTIVE_CHANNEL_ID === ch.id ? 'active' : ''}" onclick="selectProfileChannel('${esc(ch.id)}')">
-              <span class="pill ${ch.platform}" style="padding:0 5px;font-size:9.5px;">${ch.platform.toUpperCase()}</span>
-              <span>${esc(ch.name)}</span>
-              <span style="font-size:10.5px;color:var(--text-dim);">(${cnt})</span>
-            </span>
-          `;
-        }).join('')}
-        <button class="btn-notion" style="margin-left:auto;padding:3px 9px;font-size:11.5px;" onclick="switchShopSubTab('brand_voice')">
-          <i data-lucide="plus"></i> Quản lý kênh
-        </button>
+        <div class="ch-matrix-head">
+          <div class="ch-plat-tabs">
+            <span style="font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;margin-right:2px;">Nền tảng:</span>
+            <button type="button" class="ch-plat-tab ${(!ACTIVE_CHANNEL_ID && !ACTIVE_PLATFORM_GROUP) ? 'active' : ''}" onclick="selectProfileChannel('')">
+              Tất cả <span style="opacity:.75;">(${activeChannels.length} kênh · ${shopPosts.length} bài)</span>
+            </button>
+            ${platGroups.map(g => {
+              const isPlatAct = ACTIVE_PLATFORM_GROUP === g.plat && !ACTIVE_CHANNEL_ID;
+              return `
+                <button type="button" class="ch-plat-tab ${isPlatAct ? 'active' : ''}" title="${g.channels.length} kênh ${esc(g.meta.label)} · ${g.postCnt} bài viết" onclick="selectProfilePlatformGroup('${esc(g.plat)}')">
+                  <span>${g.meta.ico} ${esc(g.meta.label)}</span>
+                  <span style="opacity:.75;">(${g.channels.length}${g.postCnt ? ` · ${g.postCnt} bài` : ''})</span>
+                </button>
+              `;
+            }).join('')}
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;margin-left:auto;">
+            ${activeChannels.length >= 6 && !CHANNEL_BAR_COLLAPSED ? `
+              <input id="chBarSearchInput" class="filter-select" style="width:155px;padding:3px 9px;font-size:11.5px;" placeholder="🔍 Tìm tên Page..." value="${esc(CHANNEL_BAR_SEARCH)}" oninput="onChannelBarSearch(this.value)">
+            ` : ''}
+            ${activeChannels.length > 0 ? `
+              <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11.5px;" onclick="toggleCollapseChannelBar()">
+                ${CHANNEL_BAR_COLLAPSED ? `Hiện từng Page (${activeChannels.length}) ▾` : 'Ẩn danh sách Page ▴'}
+              </button>
+            ` : ''}
+            <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11.5px;" onclick="switchShopSubTab('brand_voice')">
+              <i data-lucide="settings-2" style="width:12px;height:12px;"></i> Quản lý kênh
+            </button>
+          </div>
+        </div>
+        ${rowsHtml}
       `;
       refreshIcons();
     }
@@ -1125,7 +1335,7 @@ const $ = id => document.getElementById(id);
 
         let coveredCnt = 0;
         const chCov = chs.map(ch => {
-          const cnt = pToday.filter(p => p.channel_id === ch.id || (!p.channel_id && p.platform === ch.platform)).length;
+          const cnt = _countPostsForChannel(ch, pToday, chs);
           if (cnt > 0) coveredCnt++;
           else totalMissingToday++;
           return { ch, cnt };
@@ -1208,10 +1418,16 @@ const $ = id => document.getElementById(id);
               : `<span style="font-size:11px;color:var(--text-dim);">○ Chrome Offline</span>`);
 
         const chPillsHtml = m.chCov.length
-          ? m.chCov.map(({ ch, cnt }) => cnt > 0
-              ? `<span class="ov-ch-cov ok" title="${esc(ch.name)}: Đã có ${cnt} bài hôm nay" onclick="selectShopChannelFromSidebar('${esc(m.pr.id)}', '${esc(ch.id)}')">${PLAT_SHORT[ch.platform] || ch.platform} ✓${cnt > 1 ? cnt : ''}</span>`
-              : `<span class="ov-ch-cov miss" title="${esc(ch.name)}: Chưa có bài hôm nay (bấm để mở tạo nhanh)" onclick="createNewPostForShop('${esc(m.pr.id)}', '${esc(ch.platform)}', '${esc(ch.id)}')">${PLAT_SHORT[ch.platform] || ch.platform} ✕</span>`
-            ).join('')
+          ? _PLAT_ORDER.map(pl => {
+              const plItems = m.chCov.filter(x => x.ch.platform === pl);
+              if (!plItems.length) return '';
+              const meta = _PLAT_META[pl] || { short: pl.toUpperCase(), ico: '📱', label: pl };
+              const cov = plItems.filter(x => x.cnt > 0).length;
+              const tot = plItems.length;
+              const cls = cov === tot ? 'ok' : 'miss';
+              const tipLines = plItems.map(x => `${x.cnt > 0 ? '✓' : '✕'} ${x.ch.name} (${x.cnt} bài hôm nay)`).join('\n');
+              return `<span class="ov-ch-cov ${cls}" title="${esc(`[${meta.label} · ${cov}/${tot} kênh đã có bài hôm nay]\n` + tipLines)}" onclick="selectShopPlatformFromCard('${esc(m.pr.id)}', '${esc(pl)}', event)">${meta.ico} ${meta.short} ${cov}/${tot}</span>`;
+            }).filter(Boolean).join('')
           : `<span style="font-size:11.5px;color:#fbbf24;">⚠️ Chưa gắn kênh social</span>`;
 
         return `
@@ -2039,7 +2255,18 @@ const $ = id => document.getElementById(id);
             </div>
           </td>
           <td><span style="font-size:12.5px;color:var(--text-muted);font-weight:500;">${esc(prof.name)}</span></td>
-          <td><span class="pill ${p.platform}">${p.platform.toUpperCase()}</span></td>
+          <td>
+            ${(() => {
+              const matchedCh = (prof.channels || []).find(c => c.id === p.channel_id);
+              const chShort = matchedCh ? _compactChannelName(matchedCh.name, 20) : '';
+              return `
+                <div style="display:flex;align-items:center;gap:5px;max-width:210px;" title="${esc(matchedCh ? `[${p.platform.toUpperCase()}] ${matchedCh.name}` : p.platform.toUpperCase())}">
+                  <span class="pill ${p.platform}" style="flex-shrink:0;">${p.platform.toUpperCase()}</span>
+                  ${chShort ? `<span style="font-size:11.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(chShort)}</span>` : ''}
+                </div>
+              `;
+            })()}
+          </td>
           <td><span class="pill ${pillarClass}">${pillarName}</span></td>
           <td><span style="font-size:12px;color:var(--text-muted);">${esc(p.scheduled_date)} ${esc(p.scheduled_time || '')}</span></td>
           <td>
