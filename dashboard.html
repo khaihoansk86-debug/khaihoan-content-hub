@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=5.2">
+  <link rel="stylesheet" href="/static/styles.css?v=5.3">
 </head>
 <body>
 
@@ -402,56 +402,62 @@
     </div>
   </div>
 
-  <!-- 3. TIER 3: 2-COLUMN CONTENT & ANTI COLLABORATION STUDIO -->
+  <!-- 3. TIER 3: CONTENT + MEDIA/VIDEO-FIRST POST EDITOR -->
   <div id="sidePeekBackdrop" class="side-peek-backdrop" onclick="closeSidePeek()"></div>
   <aside id="sidePeekDoc" class="side-peek-panel content-studio-panel">
-    <div class="peek-header" style="padding:11px 22px;gap:10px;flex-wrap:wrap;">
-      <div style="display:flex;align-items:center;gap:10px;min-width:0;">
-        <button class="btn-notion" onclick="closeSidePeek()" style="padding:4px 10px;font-size:12px;">
-          <i data-lucide="arrow-left" style="width:13px;height:13px;"></i> Về Kế hoạch
+    <div class="peek-header" style="padding:10px 20px;gap:10px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap;">
+        <button class="btn-notion" onclick="closeSidePeek()" style="padding:4px 9px;font-size:12px;">
+          <i data-lucide="arrow-left" style="width:13px;height:13px;"></i> Kế hoạch
         </button>
-        <span id="docHeaderRefPill" class="ref-code-pill" onclick="copyCurrentDocRefCode(false)" title="Bấm để copy số hiệu bài viết">#---</span>
-        <span id="docStudioTargetBadge" style="font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Chi tiết bài viết</span>
-        <span id="autoSaveIndicator" style="font-size:11.5px;color:var(--tag-green);display:inline-flex;align-items:center;gap:5px;font-weight:500;">
-          <span class="pulse-dot"></span> Tự động lưu
+        <span id="docHeaderRefPill" class="ref-code-pill" onclick="copyCurrentDocRefCode(false)" title="Số hiệu bài viết — Bấm để copy gửi cho Anti hoặc đồng đội">#---</span>
+        <button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;color:var(--text-muted);" onclick="copyCurrentDocRefCode(true)" title="Copy Số hiệu kèm tiêu đề bài">+Tên</button>
+        <span id="docStudioTargetBadge" style="font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px;">Chi tiết bài viết</span>
+        <span id="autoSaveIndicator" style="font-size:11px;color:var(--tag-green);display:inline-flex;align-items:center;gap:4px;font-weight:500;">
+          <span class="pulse-dot"></span> Đã lưu
         </span>
       </div>
       <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-        <button id="btnPushDocChromeExt" class="btn-notion primary" onclick="dispatchAntiPushChrome()" title="Đẩy nội dung bài này sang Chrome Extension đang Online của dự án">
+        <button id="btnPushDocChromeExt" class="btn-notion primary" onclick="dispatchAntiPushChrome()" title="Đẩy nội dung & media bài này sang Chrome Extension đang Online">
           <i data-lucide="send"></i> Đổ sang Chrome Online
         </button>
         <button id="btnFillDocChrome" class="btn-notion" style="display:none;" title="Mở Chrome trên máy Server">
-          <i data-lucide="zap"></i> Mở Chrome Local
+          <i data-lucide="zap"></i> Chrome Local
         </button>
         <button id="btnMarkDocPosted" class="btn-notion" style="color:var(--tag-green);border-color:var(--tag-green-border);" onclick="markDocPosted()">
           <i data-lucide="check"></i> Đã đăng
         </button>
-        <button class="btn-notion" onclick="duplicateCurrentDoc()" title="Nhân bản thủ công sang nhiều dự án / kênh">
+        <button class="btn-notion" onclick="duplicateCurrentDoc()" title="Nhân bản sang nhiều dự án / kênh">
           <i data-lucide="copy"></i> Nhân bản
         </button>
         <button class="btn-notion danger" onclick="deleteCurrentDoc()">
-          <i data-lucide="trash-2"></i> Xóa bài
+          <i data-lucide="trash-2"></i> Xóa
         </button>
       </div>
     </div>
 
-    <div class="peek-studio-body">
-      <div class="peek-studio-grid">
-        <!-- LEFT COLUMN: CONTENT WRITING & MEDIA EDITOR -->
-        <div class="peek-col-editor">
-          <input id="docTitle" class="doc-title-input" style="font-size:22px;" placeholder="Tiêu đề bài viết (hoặc đặt Hook mở đầu)...">
+    <div class="peek-studio-body" style="padding:16px 22px 36px;">
+      <div class="peek-studio-grid content-media-first">
+        <!-- LEFT COLUMN (PRIMARY ~62%): POST TITLE, COMPACT METADATA & FULL WRITING CANVAS -->
+        <div class="peek-col-editor" style="gap:11px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
+            <input id="docTitle" class="doc-title-input" style="font-size:21px;margin:0;flex:1;" placeholder="Tiêu đề bài viết (hoặc đặt Hook mở đầu)...">
+            <button type="button" id="btnToggleDocProps" class="btn-notion" style="padding:3px 8px;font-size:11px;flex-shrink:0;" onclick="toggleDocPropsCompact()">
+              Thu gọn thông tin ▴
+            </button>
+          </div>
 
-          <div class="props-compact-grid">
+          <div id="docPropsGridWrap" class="props-compact-grid cols-3">
             <div class="props-compact-item">
-              <label><i data-lucide="folder-kanban" style="width:12px;height:12px;"></i> Dự án Content</label>
+              <label>Dự án Content</label>
               <select id="docProfile"></select>
             </div>
             <div class="props-compact-item">
-              <label><i data-lucide="tv" style="width:12px;height:12px;"></i> Kênh đăng cụ thể</label>
+              <label>Kênh đăng cụ thể</label>
               <select id="docChannel"></select>
             </div>
             <div class="props-compact-item">
-              <label><i data-lucide="share-2" style="width:12px;height:12px;"></i> Nền tảng</label>
+              <label>Nền tảng</label>
               <select id="docPlatform">
                 <option value="fb">Facebook Page</option>
                 <option value="ig">Instagram</option>
@@ -461,7 +467,7 @@
               </select>
             </div>
             <div class="props-compact-item">
-              <label><i data-lucide="tag" style="width:12px;height:12px;"></i> Tuyến bài (Pillar)</label>
+              <label>Tuyến bài (Pillar)</label>
               <select id="docPillar">
                 <option value="knowledge">Chuyên môn &amp; Kiến thức</option>
                 <option value="before_after">Before &amp; After / Feedback</option>
@@ -471,169 +477,158 @@
               </select>
             </div>
             <div class="props-compact-item">
-              <label><i data-lucide="calendar" style="width:12px;height:12px;"></i> Lịch đăng</label>
-              <div style="display:flex;gap:6px;">
-                <input id="docDate" type="date" style="flex:1;">
-                <input id="docTime" type="time" style="width:92px;">
+              <label>Định dạng bài</label>
+              <select id="docFormat">
+                <option value="single_image">🖼️ Ảnh đơn</option>
+                <option value="carousel">🗂️ Carousel (Nhiều ảnh)</option>
+                <option value="video_reels">🎬 Video / Reels / TikTok</option>
+                <option value="text_only">📝 Chỉ văn bản (Threads)</option>
+                <option value="seo_article">🌐 Bài SEO Website</option>
+              </select>
+            </div>
+            <div class="props-compact-item">
+              <label>Trạng thái</label>
+              <select id="docStatus">
+                <option value="idea">💡 Ý tưởng</option>
+                <option value="draft">📝 Bản nháp</option>
+                <option value="review">⏳ Chờ duyệt</option>
+                <option value="approved">✅ Đã duyệt</option>
+                <option value="filled">⚡ Sẵn sàng đăng</option>
+                <option value="posted">🎉 Đã lên sóng</option>
+              </select>
+            </div>
+            <div class="props-compact-item">
+              <label>Lịch đăng</label>
+              <div style="display:flex;gap:5px;">
+                <input id="docDate" type="date" style="flex:1;padding:5px 7px;">
+                <input id="docTime" type="time" style="width:84px;padding:5px 6px;">
               </div>
             </div>
             <div class="props-compact-item">
-              <label><i data-lucide="activity" style="width:12px;height:12px;"></i> Trạng thái</label>
-              <select id="docStatus">
-                <option value="idea">💡 Ý tưởng (idea)</option>
-                <option value="draft">📝 Bản nháp (draft)</option>
-                <option value="review">⏳ Chờ duyệt (review)</option>
-                <option value="approved">✅ Đã duyệt (approved)</option>
-                <option value="filled">⚡ Sẵn sàng đăng (filled)</option>
-                <option value="posted">🎉 Đã lên sóng (posted)</option>
-              </select>
-            </div>
-            <div class="props-compact-item">
-              <label><i data-lucide="layout-grid" style="width:12px;height:12px;"></i> Định dạng bài</label>
-              <select id="docFormat">
-                <option value="single_image">Ảnh đơn</option>
-                <option value="carousel">Carousel (Nhiều ảnh)</option>
-                <option value="video_reels">Video / Reels / TikTok</option>
-                <option value="text_only">Chỉ văn bản (Text / Threads)</option>
-                <option value="seo_article">Bài viết SEO Website</option>
-              </select>
-            </div>
-            <div class="props-compact-item">
-              <label><i data-lucide="user-check" style="width:12px;height:12px;"></i> Nhân sự phụ trách</label>
+              <label>Nhân sự phụ trách</label>
               <select id="docAssignee"></select>
             </div>
-            <div class="props-compact-item span-2">
-              <label><i data-lucide="compass" style="width:12px;height:12px;"></i> Góc tiếp cận / Định hướng bài này (Angle Note cho Anti)</label>
-              <input id="docAngleNote" placeholder="Để trống = theo Brand Voice dự án. Hoặc ghi: Viết theo công thức PAS, nhấn mạnh chuẩn y khoa...">
-            </div>
             <div class="props-compact-item">
-              <label><i data-lucide="workflow" style="width:12px;height:12px;"></i> Bàn giao Vận hành</label>
-              <select id="docOpsHandoff">
-                <option value="">— Chưa đẩy sang Operation —</option>
-                <option value="ads">📣 Đẩy chạy Ads (FB/GG/TikTok)</option>
-                <option value="traffic">🚀 Giao việc bơm Traffic</option>
-                <option value="seeding">💬 Giao việc Seeding bình luận</option>
-                <option value="ads_seeding">🔥 Chạy Ads + Seeding</option>
+              <label>Nguồn tạo</label>
+              <select id="docOwnerAgent">
+                <option value="human">👤 Nhân sự</option>
+                <option value="anti">🤖 Anti (MCP)</option>
+                <option value="gpt">💬 GPT (MCP)</option>
               </select>
             </div>
-            <div class="props-compact-item">
-              <label><i data-lucide="link" style="width:12px;height:12px;"></i> Link bài sau khi đăng</label>
-              <input id="docPostUrl" placeholder="https://facebook.com/...">
-            </div>
-            <div class="props-compact-item span-2">
-              <label><i data-lucide="message-square" style="width:12px;height:12px;"></i> Ghi chú duyệt / Phản hồi nhanh</label>
-              <input id="docNotes" placeholder="Ghi chú duyệt bài hoặc lưu ý hình ảnh...">
-            </div>
-            <div class="props-compact-item span-2" style="padding-top:4px;border-top:1px solid var(--border-subtle);">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <span style="font-size:11.5px;font-weight:600;color:var(--text-muted);display:flex;align-items:center;gap:5px;">
-                  <i data-lucide="image" style="width:13px;height:13px;"></i> Tư liệu Ảnh / Video đính kèm
-                </span>
-                <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                  <label class="btn-notion primary" style="cursor:pointer;padding:4px 10px;font-size:11.5px;">
-                    <i data-lucide="upload"></i> Tải ảnh/video lên
-                    <input id="docMediaFileInput" type="file" multiple accept="image/*,video/*" style="display:none;" onchange="uploadPostMedia(this.files)">
-                  </label>
-                  <button id="btnBrowseEagle" class="btn-notion" type="button" style="padding:4px 10px;font-size:11.5px;" onclick="openEaglePickerModal()">
-                    <i data-lucide="folder-search"></i> Kho Eagle
-                  </button>
-                  <input id="docImagePath" type="hidden">
-                  <input id="docEagleId" type="hidden">
+            <div class="props-compact-item span-3" style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;">
+              <div>
+                <label>Định hướng / Angle riêng (cho Anti &amp; Biên tập)</label>
+                <input id="docAngleNote" placeholder="Để trống = theo Brand Voice dự án. Hoặc ghi: Công thức PAS, nhấn chuẩn y khoa...">
+              </div>
+              <div>
+                <label>Ghi chú duyệt / Link sau đăng</label>
+                <div style="display:flex;gap:5px;">
+                  <input id="docNotes" placeholder="Ghi chú duyệt..." style="flex:1;">
+                  <input id="docPostUrl" placeholder="Link đã đăng..." style="width:42%;">
                 </div>
               </div>
             </div>
-          </div>
-
-          <!-- MULTI-MEDIA GALLERY PREVIEW -->
-          <div id="docMediaGalleryWrap" style="display:none;flex-direction:column;gap:8px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-muted);font-weight:600;">
-              <span id="docMediaCountLabel">Media đính kèm (0)</span>
-              <button type="button" class="btn-notion danger" onclick="clearAllMedia()" style="font-size:11px;padding:2px 8px;">Xóa hết media</button>
+            <div class="props-compact-item span-3" style="display:none;">
+              <select id="docOpsHandoff">
+                <option value="">— Chưa đẩy sang Operation —</option>
+                <option value="ads">📣 Đẩy chạy Ads</option>
+                <option value="traffic">🚀 Bơm Traffic</option>
+                <option value="seeding">💬 Seeding</option>
+                <option value="ads_seeding">🔥 Ads + Seeding</option>
+              </select>
+              <input id="docNextActor" type="hidden" value="human">
+              <input id="docHandoffNote" type="hidden" value="">
+              <input id="docImagePath" type="hidden">
+              <input id="docEagleId" type="hidden">
             </div>
-            <div id="docMediaGallery" class="media-gallery-strip"></div>
           </div>
 
-          <!-- WRITING CANVAS -->
+          <!-- WRITING CANVAS (PRIORITY SPACE) -->
           <div class="editor-section">
             <div class="editor-toolbar">
-              <span>NỘI DUNG BÀI VIẾT (CAPTION / KỊCH BẢN CHI TIẾT)</span>
+              <span>NỘI DUNG BÀI VIẾT / KỊCH BẢN VIDEO</span>
               <div class="char-counter">
-                <select id="docSkillQuickSelect" class="filter-select" style="padding:2px 7px;font-size:11px;max-width:165px;" onchange="applyDocSkillTemplate(this.value)" title="Nạp khung cấu trúc mẫu từ Skill của nền tảng đang chọn">
+                <select id="docSkillQuickSelect" class="filter-select" style="padding:2px 7px;font-size:11px;max-width:160px;" onchange="applyDocSkillTemplate(this.value)" title="Nạp khung cấu trúc mẫu từ Skill của nền tảng đang chọn">
                   <option value="">⚡ Nạp Skill mẫu...</option>
                 </select>
                 <span id="charCountBadge" class="char-badge">0 ký tự</span>
                 <span id="threadsLimitBadge" style="font-size:11.5px;color:var(--text-dim);">(Threads max 500)</span>
-                <button id="btnQueueMcpAgent" class="btn-notion" onclick="queueToMcpAgent()" style="display:none;padding:2px 8px;font-size:11px;">Gửi hộp thư MCP</button>
+                <button id="btnQueueMcpAgent" class="btn-notion" onclick="queueToMcpAgent()" style="display:none;padding:2px 8px;font-size:11px;">Hộp thư MCP</button>
                 <button class="btn-notion" onclick="togglePreviewMode()" id="btnTogglePreview" style="padding:2px 8px;font-size:11px;">
                   Xem trước
                 </button>
               </div>
             </div>
             <div id="docAuditStrip" class="lint-grid" style="margin-bottom:8px;"></div>
-            <textarea id="docCaption" class="notion-textarea-canvas" style="min-height:310px;" placeholder="Nội dung bài viết hoặc kịch bản video... Bạn có thể tự gõ hoặc ra lệnh cho Anti ở cột bên phải để Anti viết/chỉnh sửa trực tiếp vào đây."></textarea>
+            <textarea id="docCaption" class="notion-textarea-canvas" style="min-height:370px;" placeholder="Soạn caption bài đăng hoặc kịch bản Video Reels/TikTok tại đây..."></textarea>
             <div id="docPreviewBox" class="preview-box"></div>
           </div>
         </div>
 
-        <!-- RIGHT COLUMN: CLEAN REFERENCE CALL-SIGN, REVISION HISTORY & COMMENTS -->
-        <div class="peek-col-anti">
-          <!-- CARD 1: POST & PROJECT CALL-SIGN FOR TALKING WITH ANTI / TEAM -->
-          <div class="ref-id-card">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <strong style="font-size:12px;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em;">
-                🏷️ Số Hiệu Định Danh (Gọi Anti / Đồng Đội)
+        <!-- RIGHT COLUMN (~38%): VISUAL IMAGE / VIDEO STAGE (EAGLE LOCAL-FIRST) + COMMENTS -->
+        <div class="peek-col-anti" style="gap:12px;">
+          <!-- CARD 1: DEDICATED IMAGE, CAROUSEL & VIDEO PLAYER STAGE -->
+          <div class="media-studio-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:12px;color:var(--text);display:flex;align-items:center;gap:6px;">
+                <i data-lucide="film" style="width:14px;height:14px;color:#60a5fa;"></i>
+                <span id="docMediaCountLabel">HÌNH ẢNH &amp; VIDEO (0)</span>
               </strong>
-              <span id="docProjectCodeBadge" class="ref-code-pill" onclick="copyCurrentProjectRefCode()" title="Mã dự án">#KH</span>
-            </div>
-
-            <div class="ref-id-hero">
-              <span id="docRefCodeBadge" class="ref-id-big" onclick="copyCurrentDocRefCode(false)" title="Bấm để copy số hiệu">#KH-001</span>
-              <div style="display:flex;gap:6px;">
-                <button type="button" class="btn-notion primary" style="padding:5px 10px;font-size:11.5px;" onclick="copyCurrentDocRefCode(false)">
-                  <i data-lucide="copy" style="width:12px;height:12px;"></i> Copy mã
+              <div style="display:flex;gap:5px;align-items:center;">
+                <button id="btnBrowseEagle" class="btn-notion primary" type="button" style="padding:4px 9px;font-size:11.5px;" onclick="openEaglePickerModal()" title="Lấy Ảnh/Video trực tiếp từ Eagle trên máy Content (chỉ đồng bộ ảnh bìa nhẹ lên Server)">
+                  🦅 Kho Eagle
                 </button>
-                <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11.5px;" onclick="copyCurrentDocRefCode(true)" title="Copy kèm tiêu đề bài">
-                  + Tên bài
-                </button>
+                <label class="btn-notion" style="cursor:pointer;padding:4px 9px;font-size:11.5px;" title="Upload ảnh hoặc clip lẻ từ máy tính">
+                  <i data-lucide="upload" style="width:12px;height:12px;"></i> Tải lẻ
+                  <input id="docMediaFileInput" type="file" multiple accept="image/*,video/*" style="display:none;" onchange="uploadPostMedia(this.files)">
+                </label>
+                <button type="button" id="btnClearAllMedia" class="btn-notion danger" onclick="clearAllMedia()" style="display:none;padding:4px 7px;font-size:11px;" title="Gỡ hết media">✕</button>
               </div>
             </div>
 
-            <div style="font-size:11.5px;color:var(--text-dim);line-height:1.5;">
-              Đọc hoặc dán mã này bên giao diện <b>Anti</b> (vd: <i>"sửa bài <span id="docRefHintInline">#KH-001</span>"</i>) là Anti tự nhận đúng bài để làm việc.
+            <!-- ACTIVE LARGE PREVIEW / VIDEO PLAYER -->
+            <div id="docActiveMediaStage" class="media-active-stage">
+              <div style="padding:24px 16px;text-align:center;color:var(--text-dim);font-size:12px;line-height:1.5;">
+                Chưa gắn Ảnh / Video.<br>
+                <span style="font-size:11px;">Video nặng nên gắn qua <b>🦅 Kho Eagle</b> hoặc dán link <code>eagle://item/...</code> bên dưới để Server luôn nhẹ.</span>
+              </div>
             </div>
 
-            <div class="props-compact-item" style="padding-top:6px;border-top:1px solid var(--border-subtle);">
-              <label>Nguồn khởi tạo bài viết</label>
-              <select id="docOwnerAgent">
-                <option value="human">👤 Nhân sự biên tập</option>
-                <option value="anti">🤖 Antigravity (MCP)</option>
-                <option value="gpt">💬 GPT Desktop (MCP)</option>
-              </select>
+            <!-- THUMBNAIL STRIP FOR CAROUSEL / MULTI-MEDIA -->
+            <div id="docMediaGalleryWrap" style="display:none;flex-direction:column;gap:6px;">
+              <div id="docMediaGallery" class="media-gallery-strip"></div>
             </div>
-            <input id="docNextActor" type="hidden" value="human">
-            <input id="docHandoffNote" type="hidden" value="">
+
+            <!-- LIGHTWEIGHT EAGLE LINK / EXTERNAL VIDEO LINK INPUT -->
+            <div style="display:flex;gap:6px;align-items:center;">
+              <input id="docEagleLinkInput" class="brand-input" style="flex:1;padding:6px 9px;font-size:11.5px;background:#0d0f16;" placeholder="Dán link eagle://item/... hoặc link Video (Drive/Frame)..." onkeydown="if(event.key==='Enter'){event.preventDefault();attachEagleOrVideoLink();}">
+              <button type="button" class="btn-notion" style="padding:6px 10px;font-size:11.5px;white-space:nowrap;" onclick="attachEagleOrVideoLink()">
+                <i data-lucide="link-2" style="width:12px;height:12px;"></i> Gắn link
+              </button>
+            </div>
           </div>
 
-          <!-- CARD 2: REVISION HISTORY (1-CLICK RESTORE) -->
-          <div id="docRevisionsWrap" style="display:none;flex-direction:column;gap:6px;background:#12141d;border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;">
+          <!-- CARD 2: REVISION HISTORY (AUTO-HIDDEN WHEN EMPTY) -->
+          <div id="docRevisionsWrap" style="display:none;flex-direction:column;gap:6px;background:#12141d;border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px;">
             <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;">
               <span id="docRevisionsCount">🕒 Lịch sử phiên bản (0)</span>
               <span style="font-size:10.5px;color:var(--text-dim);">Khôi phục 1 chạm</span>
             </div>
-            <div id="docRevisionsList" style="display:flex;flex-direction:column;gap:5px;max-height:190px;overflow-y:auto;"></div>
+            <div id="docRevisionsList" style="display:flex;flex-direction:column;gap:5px;max-height:150px;overflow-y:auto;"></div>
           </div>
 
-          <!-- CARD 3: COMMENTS & APPROVAL THREAD -->
-          <div class="comments-section" style="background:#12141d;border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px;">
-            <div style="font-size:12px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;gap:6px;margin-bottom:6px;">
-              <i data-lucide="messages-square" style="width:14px;height:14px;color:#60a5fa;"></i>
+          <!-- CARD 3: COMPACT COMMENTS & APPROVAL -->
+          <div class="comments-section" style="background:#12141d;border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px;">
+            <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;gap:6px;margin-bottom:6px;">
+              <i data-lucide="messages-square" style="width:13px;height:13px;color:#60a5fa;"></i>
               <span>TRAO ĐỔI &amp; DUYỆT BÀI</span>
             </div>
-            <div id="docCommentsList" style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;margin-bottom:8px;"></div>
+            <div id="docCommentsList" style="display:flex;flex-direction:column;gap:7px;max-height:180px;overflow-y:auto;margin-bottom:8px;"></div>
             <div style="display:flex;gap:6px;">
-              <input id="docCommentInput" class="brand-input" style="flex:1;padding:7px 10px;font-size:12px;" placeholder="Góp ý hoặc @username nhắc đồng đội..." onkeydown="if(event.key==='Enter') submitPostComment()">
-              <button class="btn-notion primary" onclick="submitPostComment()">
-                <i data-lucide="send"></i>
+              <input id="docCommentInput" class="brand-input" style="flex:1;padding:6px 9px;font-size:12px;" placeholder="Góp ý duyệt bài hoặc @username..." onkeydown="if(event.key==='Enter') submitPostComment()">
+              <button class="btn-notion primary" style="padding:6px 10px;" onclick="submitPostComment()">
+                <i data-lucide="send" style="width:13px;height:13px;"></i>
               </button>
             </div>
           </div>
@@ -684,25 +679,29 @@
     </div>
   </aside>
 
-  <!-- 6. MODAL: EAGLE VISUAL IMAGE GALLERY PICKER -->
+  <!-- 6. MODAL: EAGLE VISUAL IMAGE & VIDEO GALLERY PICKER (LOCAL-FIRST) -->
   <div id="eagleModalBackdrop" class="eagle-modal-backdrop" onclick="closeEaglePickerModal()">
     <div class="eagle-modal" onclick="event.stopPropagation()">
-      <div class="eagle-modal-header">
-        <div style="display:flex;align-items:center;gap:10px;">
-          <i data-lucide="image" style="color:#60a5fa;width:18px;height:18px;"></i>
-          <strong style="font-size:14px;">Kho Ảnh Eagle (Chưa Đăng)</strong>
-          <span id="eagleModalTagBadge" class="pill" style="font-size:11px;">#all</span>
+      <div class="eagle-modal-header" style="flex-wrap:wrap;gap:10px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <i data-lucide="film" style="color:#60a5fa;width:18px;height:18px;"></i>
+          <strong style="font-size:14px;">Kho Ảnh &amp; Video Eagle</strong>
+          <span id="eagleModalTagBadge" class="pill" style="font-size:11px;cursor:pointer;" onclick="toggleEagleTagScope()" title="Bấm để chuyển giữa lọc theo Tag Dự án và Toàn bộ kho Eagle">#all</span>
+          <span id="eagleModalSourceBadge" class="pill" style="font-size:10.5px;background:rgba(16,185,129,0.14);color:#6ee7b7;">Đang dò Eagle...</span>
         </div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          <button class="btn-notion" onclick="loadEagleModalImages()">
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-notion eagle-type-tab active" data-etype="all" style="padding:3px 9px;font-size:11.5px;" onclick="setEagleMediaFilter('all')">Tất cả</button>
+          <button type="button" class="btn-notion eagle-type-tab" data-etype="video" style="padding:3px 9px;font-size:11.5px;" onclick="setEagleMediaFilter('video')">🎬 Video</button>
+          <button type="button" class="btn-notion eagle-type-tab" data-etype="image" style="padding:3px 9px;font-size:11.5px;" onclick="setEagleMediaFilter('image')">🖼️ Ảnh</button>
+          <button class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="loadEagleModalImages()">
             <i data-lucide="refresh-cw"></i> Quét lại
           </button>
-          <button class="btn-notion" onclick="closeEaglePickerModal()">Đóng</button>
+          <button class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="closeEaglePickerModal()">Đóng</button>
         </div>
       </div>
       <div class="eagle-modal-body">
         <div id="eagleGridMount" class="eagle-grid">
-          <div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-muted);">Đang tải ảnh từ Eagle DAM...</div>
+          <div style="grid-column:1/-1;text-align:center;padding:40px;color:var(--text-muted);">Đang tải tư liệu từ Eagle DAM...</div>
         </div>
       </div>
     </div>
@@ -1251,12 +1250,12 @@
 
   <div id="toast"></div>
 
-  <script src="/static/js/core_content.js?v=5.2"></script>
-  <script src="/static/js/studio.js?v=5.2"></script>
-  <script src="/static/js/review.js?v=5.2"></script>
-  <script src="/static/js/operation.js?v=5.2"></script>
-  <script src="/static/js/dev.js?v=5.2"></script>
-  <script src="/static/js/admin.js?v=5.2"></script>
-  <script src="/static/js/notes.js?v=5.2"></script>
+  <script src="/static/js/core_content.js?v=5.3"></script>
+  <script src="/static/js/studio.js?v=5.3"></script>
+  <script src="/static/js/review.js?v=5.3"></script>
+  <script src="/static/js/operation.js?v=5.3"></script>
+  <script src="/static/js/dev.js?v=5.3"></script>
+  <script src="/static/js/admin.js?v=5.3"></script>
+  <script src="/static/js/notes.js?v=5.3"></script>
 </body>
 </html>

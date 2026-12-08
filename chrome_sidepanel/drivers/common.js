@@ -96,12 +96,24 @@
       let loadedCount = 0;
       const fetchOpts = authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {};
       for (const mf of filesToLoad) {
-        if (!mf.url) continue;
-        const resp = await fetch(mf.url, fetchOpts);
+        let resp = null;
+        // Local-first Eagle SSD load (zero LAN bandwidth for heavy MP4/MOV videos!)
+        if (mf.local_eagle_url) {
+          try {
+            const locResp = await fetch(mf.local_eagle_url);
+            if (locResp && locResp.ok) resp = locResp;
+          } catch (_) {}
+        }
+        if (!resp) {
+          if (!mf.url) throw new Error(`Không tìm thấy file Eagle cục bộ (${mf.filename || mf.eagle_id || "media"}) trên máy này`);
+          resp = await fetch(mf.url, fetchOpts);
+        }
         if (!resp.ok) throw new Error(`Không tải được media (${resp.status})`);
         const blob = await resp.blob();
-        const fname = mf.filename || "media.jpg";
-        dt.items.add(new File([blob], fname, { type: blob.type || "image/jpeg" }));
+        const fname = mf.filename || (mf.type === "video" ? "video.mp4" : "media.jpg");
+        const ext = (fname.split(".").pop() || "").toLowerCase();
+        const fallbackMime = ext === "mp4" ? "video/mp4" : (ext === "mov" ? "video/quicktime" : (ext === "webm" ? "video/webm" : "image/jpeg"));
+        dt.items.add(new File([blob], fname, { type: blob.type || fallbackMime }));
         loadedCount++;
       }
       const fileInput = (customSelector && document.querySelector(customSelector))

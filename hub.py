@@ -946,6 +946,50 @@ def resolve_eagle_file(library_path: Path, item: dict[str, Any]) -> Path | None:
     return None
 
 
+def resolve_eagle_thumb(library_path: Path, item: dict[str, Any]) -> Path | None:
+    info_dir = library_path / "images" / f"{item['id']}.info"
+    if not info_dir.is_dir():
+        return None
+    exact = info_dir / f"{item.get('name', '')}_thumbnail.png"
+    if exact.is_file():
+        return exact
+    for candidate in info_dir.glob("*_thumbnail.png"):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _format_eagle_item_meta(lib_path: Path, it: dict[str, Any]) -> dict[str, Any]:
+    ext = str(it.get("ext") or "").lower().lstrip(".")
+    is_vid = ext in {"mp4", "mov", "webm", "m4v"}
+    file_path = resolve_eagle_file(lib_path, it)
+    thumb_path = resolve_eagle_thumb(lib_path, it)
+    return {
+        "eagle_id": it["id"],
+        "eagle_link": f"eagle://item/{it['id']}",
+        "name": it.get("name", ""),
+        "ext": ext,
+        "type": "video" if is_vid else "image",
+        "duration": float(it.get("duration") or 0),
+        "size": int(it.get("size") or 0),
+        "tags": it.get("tags") or [],
+        "annotation": it.get("annotation", ""),
+        "file_path": str(file_path) if file_path else "",
+        "thumb_path": str(thumb_path) if thumb_path else "",
+    }
+
+
+def eagle_item_info(eagle_id: str, base_url: str = EAGLE_BASE_URL) -> dict[str, Any]:
+    clean_id = eagle_id.strip()
+    if "eagle://item/" in clean_id:
+        clean_id = clean_id.split("eagle://item/", 1)[1].split("?")[0].split("/")[0].strip()
+    lib_path = eagle_library_path(base_url=base_url)
+    it = eagle_request(f"/api/item/info?id={urllib.parse.quote(clean_id)}", base_url=base_url) or {}
+    if not it or not it.get("id"):
+        raise KeyError(f"Không tìm thấy Eagle ID '{clean_id}'")
+    return _format_eagle_item_meta(lib_path, it)
+
+
 def eagle_fetch_unused(tag: str = "", limit: int = 20, exclude_tag: str = POSTED_TAG, base_url: str = EAGLE_BASE_URL) -> list[dict[str, Any]]:
     lib_path = eagle_library_path(base_url=base_url)
     params: dict[str, Any] = {"limit": limit * 2}
@@ -957,15 +1001,7 @@ def eagle_fetch_unused(tag: str = "", limit: int = 20, exclude_tag: str = POSTED
         tags = it.get("tags") or []
         if exclude_tag and exclude_tag in tags:
             continue
-        file_path = resolve_eagle_file(lib_path, it)
-        results.append({
-            "eagle_id": it["id"],
-            "name": it.get("name", ""),
-            "ext": it.get("ext", ""),
-            "tags": tags,
-            "annotation": it.get("annotation", ""),
-            "file_path": str(file_path) if file_path else "",
-        })
+        results.append(_format_eagle_item_meta(lib_path, it))
         if len(results) >= limit:
             break
     return results

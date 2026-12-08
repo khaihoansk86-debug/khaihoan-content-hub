@@ -361,11 +361,177 @@ def build_http_json(data, status="200 OK"):
         f"Content-Type: application/json; charset=utf-8\r\n"
         f"Content-Length: {len(body)}\r\n"
         f"Access-Control-Allow-Origin: *\r\n"
+        f"Access-Control-Allow-Private-Network: true\r\n"
         f"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
         f"Access-Control-Allow-Headers: *\r\n"
         f"Connection: close\r\n\r\n"
     ).encode("utf-8")
     return headers + body
+
+
+EAGLE_LOCAL_API = "http://127.0.0.1:41595"
+EAGLE_MIME_MAP = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".m4v": "video/x-m4v",
+}
+
+
+def _eagle_local_req(path: str):
+    with urllib.request.urlopen(f"{EAGLE_LOCAL_API}{path}", timeout=3.0) as r:
+        data = json.loads(r.read().decode("utf-8", errors="ignore"))
+    if data.get("status") != "success":
+        raise RuntimeError(f"Eagle error: {data}")
+    return data.get("data")
+
+
+def _eagle_local_lib_dir() -> str:
+    data = _eagle_local_req("/api/library/info") or {}
+    lib = data.get("library") or {}
+    return str(lib.get("path") or "")
+
+
+def _eagle_resolve_paths(lib_dir: str, it: dict) -> tuple[str, str]:
+    info_dir = os.path.join(lib_dir, "images", f"{it['id']}.info")
+    if not os.path.isdir(info_dir):
+        return "", ""
+    ext = str(it.get("ext") or "").lower().lstrip(".")
+    name = str(it.get("name") or "")
+    main_fp = os.path.join(info_dir, f"{name}.{ext}") if ext else ""
+    thumb_fp = os.path.join(info_dir, f"{name}_thumbnail.png")
+    if not (main_fp and os.path.isfile(main_fp)):
+        main_fp = ""
+        for fn in os.listdir(info_dir):
+            if fn == "metadata.json" or fn.endswith("_thumbnail.png"):
+                continue
+            cand = os.path.join(info_dir, fn)
+            if os.path.isfile(cand) and (not ext or fn.lower().endswith(f".{ext}")):
+                main_fp = cand
+                break
+    if not os.path.isfile(thumb_fp):
+        thumb_fp = ""
+        for fn in os.listdir(info_dir):
+            if fn.endswith("_thumbnail.png"):
+                cand = os.path.join(info_dir, fn)
+                if os.path.isfile(cand):
+                    thumb_fp = cand
+                    break
+    return main_fp, thumb_fp
+
+
+def _eagle_format_local_item(lib_dir: str, it: dict) -> dict:
+    ext = str(it.get("ext") or "").lower().lstrip(".")
+    is_vid = ext in {"mp4", "mov", "webm", "m4v"}
+    main_fp, thumb_fp = _eagle_resolve_paths(lib_dir, it)
+    return {
+        "eagle_id": it["id"],
+        "eagle_link": f"eagle://item/{it['id']}",
+        "name": it.get("name") or "",
+        "ext": ext,
+        "type": "video" if is_vid else "image",
+        "duration": float(it.get("duration") or 0),
+        "size": int(it.get("size") or (os.path.getsize(main_fp) if main_fp and os.path.isfile(main_fp) else 0)),
+        "tags": it.get("tags") or [],
+        "file_path": main_fp,
+        "has_thumb": bool(thumb_fp or (not is_vid and main_fp)),
+        "source": "eagle_local",
+    }
+
+
+def local_eagle_list(tag: str = "", limit: int = 40) -> dict:
+    lib_dir = _eagle_local_lib_dir()
+    params = {"limit": max(1, min(limit * 2, 120))}
+    if tag:
+        params["tags"] = tag
+    items = _eagle_local_req(f"/api/item/list?{urllib.parse.urlencode(params)}") or []
+    out = []
+    for it in items:
+        tags = it.get("tags") or []
+        if "Da_Dang" in tags:
+            continue
+        out.append(_eagle_format_local_item(lib_dir, it))
+        if len(out) >= limit:
+            break
+    return {"ok": True, "source": "eagle_local", "items": out}
+
+
+def local_eagle_info(raw_id: str) -> dict:
+    clean = (raw_id or "").strip()
+    if "eagle://item/" in clean:
+        clean = clean.split("eagle://item/", 1)[1].split("?")[0].split("/")[0].strip()
+    lib_dir = _eagle_local_lib_dir()
+    it = _eagle_local_req(f"/api/item/info?id={urllib.parse.quote(clean)}") or {}
+    if not it or not it.get("id"):
+        raise KeyError(f"Không tìm thấy Eagle ID '{clean}'")
+    return {"ok": True, "source": "eagle_local", "item": _eagle_format_local_item(lib_dir, it)}
+
+
+def local_eagle_get_path(raw_id: str, want_thumb: bool = False) -> str:
+    clean = (raw_id or "").strip()
+    if "eagle://item/" in clean:
+        clean = clean.split("eagle://item/", 1)[1].split("?")[0].split("/")[0].strip()
+    lib_dir = _eagle_local_lib_dir()
+    it = _eagle_local_req(f"/api/item/info?id={urllib.parse.quote(clean)}") or {}
+    if not it or not it.get("id"):
+        return ""
+    main_fp, thumb_fp = _eagle_resolve_paths(lib_dir, it)
+    if want_thumb:
+        return thumb_fp or main_fp
+    return main_fp
+
+
+async def stream_local_binary(client_writer: asyncio.StreamWriter, file_path: str, range_hdr: str = "") -> None:
+    if not file_path or not os.path.isfile(file_path):
+        client_writer.write(build_http_json({"error": "file not found"}, "404 Not Found"))
+        await client_writer.drain()
+        return
+    ext = os.path.splitext(file_path)[1].lower()
+    mime = EAGLE_MIME_MAP.get(ext, "application/octet-stream")
+    total = os.path.getsize(file_path)
+    start, end = 0, total - 1
+    status = "200 OK"
+    extra_hdr = ""
+    if range_hdr and range_hdr.startswith("bytes="):
+        m = re.match(r"bytes=(\d*)-(\d*)", range_hdr.strip())
+        if m:
+            if m.group(1):
+                start = int(m.group(1))
+            if m.group(2):
+                end = min(total - 1, int(m.group(2)))
+            if 0 <= start <= end < total:
+                status = "206 Partial Content"
+                extra_hdr = f"Content-Range: bytes {start}-{end}/{total}\r\n"
+    length = max(0, end - start + 1)
+    hdr = (
+        f"HTTP/1.1 {status}\r\n"
+        f"Content-Type: {mime}\r\n"
+        f"Content-Length: {length}\r\n"
+        f"Accept-Ranges: bytes\r\n"
+        f"{extra_hdr}"
+        f"Access-Control-Allow-Origin: *\r\n"
+        f"Access-Control-Allow-Private-Network: true\r\n"
+        f"Access-Control-Allow-Methods: GET, OPTIONS\r\n"
+        f"Access-Control-Allow-Headers: *\r\n"
+        f"Connection: close\r\n\r\n"
+    ).encode("utf-8")
+    client_writer.write(hdr)
+    await client_writer.drain()
+    with open(file_path, "rb") as f:
+        f.seek(start)
+        rem = length
+        while rem > 0:
+            chunk = f.read(min(131072, rem))
+            if not chunk:
+                break
+            client_writer.write(chunk)
+            await client_writer.drain()
+            rem -= len(chunk)
 
 
 async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -419,6 +585,31 @@ async def handle_client(
                 elif parsed.path == "/_local/open-profile":
                     pdir = (qs.get("dir") or [""])[0]
                     client_writer.write(build_http_json(open_chrome_profile(pdir)))
+                elif parsed.path == "/_local/eagle/list":
+                    tag = (qs.get("tag") or [""])[0]
+                    lim = int((qs.get("limit") or ["40"])[0] or 40)
+                    try:
+                        res = await asyncio.to_thread(local_eagle_list, tag, lim)
+                        client_writer.write(build_http_json(res))
+                    except Exception as exc:
+                        client_writer.write(build_http_json({"ok": False, "error": str(exc)}, "400 Bad Request"))
+                elif parsed.path == "/_local/eagle/info":
+                    eid = (qs.get("id") or [""])[0]
+                    try:
+                        res = await asyncio.to_thread(local_eagle_info, eid)
+                        client_writer.write(build_http_json(res))
+                    except Exception as exc:
+                        client_writer.write(build_http_json({"ok": False, "error": str(exc)}, "404 Not Found"))
+                elif parsed.path in ("/_local/eagle/thumb", "/_local/eagle/file"):
+                    eid = (qs.get("id") or [""])[0]
+                    range_hdr = ""
+                    for hln in first_chunk.decode("utf-8", errors="ignore").split("\r\n")[1:]:
+                        if hln.lower().startswith("range:"):
+                            range_hdr = hln.split(":", 1)[1].strip()
+                            break
+                    fp = await asyncio.to_thread(local_eagle_get_path, eid, parsed.path.endswith("/thumb"))
+                    await stream_local_binary(client_writer, fp, range_hdr)
+                    return
                 else:
                     client_writer.write(build_http_json({"error": "not found"}, "404 Not Found"))
             await client_writer.drain()
@@ -585,6 +776,31 @@ async def handle_local_api(
                     save_target(found_ip, tp)
                     replica.set_meta("server_online", "1")
                 client_writer.write(build_http_json({"ok": bool(found_ip), "found_host": found_ip, "port": tp}))
+            elif parsed.path == "/_local/eagle/list":
+                tag = (qs.get("tag") or [""])[0]
+                lim = int((qs.get("limit") or ["40"])[0] or 40)
+                try:
+                    res = await asyncio.to_thread(local_eagle_list, tag, lim)
+                    client_writer.write(build_http_json(res))
+                except Exception as exc:
+                    client_writer.write(build_http_json({"ok": False, "error": str(exc)}, "400 Bad Request"))
+            elif parsed.path == "/_local/eagle/info":
+                eid = (qs.get("id") or [""])[0]
+                try:
+                    res = await asyncio.to_thread(local_eagle_info, eid)
+                    client_writer.write(build_http_json(res))
+                except Exception as exc:
+                    client_writer.write(build_http_json({"ok": False, "error": str(exc)}, "404 Not Found"))
+            elif parsed.path in ("/_local/eagle/thumb", "/_local/eagle/file"):
+                eid = (qs.get("id") or [""])[0]
+                range_hdr = ""
+                for hln in lines[1:]:
+                    if hln.lower().startswith("range:"):
+                        range_hdr = hln.split(":", 1)[1].strip()
+                        break
+                fp = await asyncio.to_thread(local_eagle_get_path, eid, parsed.path.endswith("/thumb"))
+                await stream_local_binary(client_writer, fp, range_hdr)
+                return
             else:
                 client_writer.write(build_http_json({"error": "not found"}, "404 Not Found"))
         await client_writer.drain()

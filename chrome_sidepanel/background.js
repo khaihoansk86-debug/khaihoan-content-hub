@@ -539,12 +539,27 @@ async function executeRemoteCommand(cmd, cfg) {
       const post = (st.all_posts || []).find(p => p.id === payload.post_id);
       if (!post) throw new Error(`Không tìm thấy bài viết ${payload.post_id}`);
       caption = post.caption || "";
-      media_files = (post.media || []).map(m => ({
-        url: m.url?.startsWith("http") ? m.url : (base + (m.url || "")),
-        filename: m.filename || "media.jpg",
-      }));
-      if (!media_files.length && post.image_path) {
-        media_files = [{ url: `${base}/api/image?path=${encodeURIComponent(post.image_path)}`, filename: "photo.jpg" }];
+      media_files = (post.media || []).map(m => {
+        const rawUrl = m.url || (m.path ? `/api/image?path=${encodeURIComponent(m.path)}` : "");
+        const remoteUrl = rawUrl ? (rawUrl.startsWith("http") ? rawUrl : (base + rawUrl)) : "";
+        const localEagleUrl = m.eagle_id
+          ? `http://127.0.0.1:8897/_local/eagle/file?id=${encodeURIComponent(m.eagle_id)}`
+          : "";
+        return {
+          url: remoteUrl,
+          local_eagle_url: localEagleUrl,
+          eagle_id: m.eagle_id || "",
+          type: m.type || "image",
+          filename: m.filename || (m.type === "video" ? "video.mp4" : "media.jpg"),
+        };
+      });
+      if (!media_files.length && (post.eagle_id || post.image_path)) {
+        media_files = [{
+          url: post.image_path ? `${base}/api/image?path=${encodeURIComponent(post.image_path)}` : "",
+          local_eagle_url: post.eagle_id ? `http://127.0.0.1:8897/_local/eagle/file?id=${encodeURIComponent(post.eagle_id)}` : "",
+          eagle_id: post.eagle_id || "",
+          filename: "photo.jpg",
+        }];
       }
     }
     const msgAction = action === "run_platform_script" ? "RUN_PLATFORM_SCRIPT" : "INJECT_POST";

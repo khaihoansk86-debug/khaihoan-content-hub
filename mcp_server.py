@@ -2358,9 +2358,21 @@ async def api_eagle(request):
         return err
     try:
         tag = request.query_params.get("tag", "")
-        limit = int(request.query_params.get("limit", 20))
+        limit = int(request.query_params.get("limit", 40))
         items = await asyncio.to_thread(hub.eagle_fetch_unused, tag, limit)
-        return JSONResponse({"items": items})
+        return JSONResponse({"items": items, "source": "server"})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_eagle_info(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        eid = request.query_params.get("id", "")
+        item = await asyncio.to_thread(hub.eagle_item_info, eid)
+        return JSONResponse({"ok": True, "item": item, "source": "server"})
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -2368,7 +2380,7 @@ async def api_eagle(request):
 async def api_image(request):
     raw = request.query_params.get("path", "")
     p = Path(raw)
-    if raw and p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".mp4", ".mov", ".webm"}:
+    if raw and p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".mp4", ".mov", ".webm", ".m4v"}:
         return FileResponse(str(p))
     return JSONResponse({"error": "Không tìm thấy file ảnh"}, status_code=404)
 
@@ -2592,6 +2604,7 @@ routes = [
     Route("/api/knowledge", api_knowledge_upsert, methods=["POST"]),
     Route("/api/knowledge/{kid}", api_knowledge_delete, methods=["DELETE"]),
     Route("/api/eagle", api_eagle, methods=["GET"]),
+    Route("/api/eagle/info", api_eagle_info, methods=["GET"]),
     Route("/api/image", api_image, methods=["GET"]),
 ]
 
