@@ -363,7 +363,7 @@ def can_access_profile(user: dict[str, Any], profile_id: str) -> bool:
 
 
 def can_approve_posts(user: dict[str, Any]) -> bool:
-    return user["role"] in ("admin", "manager")
+    return user["role"] in ("admin", "manager", "content")
 
 
 def can_manage_users(user: dict[str, Any]) -> bool:
@@ -386,8 +386,8 @@ def can_edit_post_status(user: dict[str, Any], new_status: str) -> bool:
     if user["role"] in ("admin", "manager"):
         return True
     if user["role"] == "content":
-        # Content staff can draft & submit for review, cannot self-approve
-        return new_status in ("idea", "draft", "review")
+        # Content staff owns AI review/approval & Chrome publishing on assigned projects
+        return new_status in ("idea", "draft", "review", "approved", "filled", "posted")
     if user["role"] == "editor":
         return new_status in ("idea", "draft", "review")
     if user["role"] == "ads":

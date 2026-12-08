@@ -298,6 +298,24 @@ def get_db(db_path: Path = DB_PATH):
             status TEXT DEFAULT 'open',
             created_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS channel_metrics_daily (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            snapshot_date TEXT NOT NULL,
+            profile_id TEXT NOT NULL,
+            channel_id TEXT NOT NULL,
+            channel_name TEXT DEFAULT '',
+            platform TEXT NOT NULL,
+            device_id TEXT DEFAULT '',
+            followers INTEGER NOT NULL DEFAULT 0,
+            views INTEGER NOT NULL DEFAULT 0,
+            likes INTEGER NOT NULL DEFAULT 0,
+            posts_count INTEGER NOT NULL DEFAULT 0,
+            engagement INTEGER NOT NULL DEFAULT 0,
+            extra_json TEXT DEFAULT '{}',
+            updated_at TEXT NOT NULL,
+            UNIQUE(snapshot_date, profile_id, channel_id)
+        );
         """
     )
     # Lightweight schema migrations for existing databases
@@ -316,6 +334,9 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE posts ADD COLUMN angle_note TEXT DEFAULT ''",
         "ALTER TABLE posts ADD COLUMN revisions_json TEXT DEFAULT '[]'",
         "ALTER TABLE posts ADD COLUMN ref_code TEXT DEFAULT ''",
+        "ALTER TABLE posts ADD COLUMN cluster_id TEXT DEFAULT ''",
+        "ALTER TABLE posts ADD COLUMN cluster_topic TEXT DEFAULT ''",
+        "ALTER TABLE posts ADD COLUMN platform_meta_json TEXT DEFAULT '{}'",
         "ALTER TABLE profiles ADD COLUMN channels_json TEXT DEFAULT '[]'",
         "ALTER TABLE profiles ADD COLUMN owner_user_ids_json TEXT DEFAULT '[]'",
         "ALTER TABLE profiles ADD COLUMN code_prefix TEXT DEFAULT ''",
@@ -589,6 +610,10 @@ def upsert_profile(
                     "name": cname,
                     "url": str(ch.get("url", "")).strip() or PLATFORMS[plat]["composer_url"],
                     "active": bool(ch.get("active", True)),
+                    "persona": str(ch.get("persona", "")).strip(),
+                    "device_id": str(ch.get("device_id", "")).strip(),
+                    "chrome_profile_dir": str(ch.get("chrome_profile_dir", "")).strip(),
+                    "asset_id": str(ch.get("asset_id", "")).strip(),
                 })
                 final_accounts[plat] = cname
             final_channels = clean_channels
@@ -694,6 +719,7 @@ def delete_profile(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
             raise KeyError(f"Không tìm thấy dự án '{pid}'")
         db.execute("DELETE FROM post_comments WHERE post_id IN (SELECT id FROM posts WHERE profile_id=?)", (pid,))
         deleted_posts = db.execute("DELETE FROM posts WHERE profile_id=?", (pid,)).rowcount
+        db.execute("DELETE FROM channel_metrics_daily WHERE profile_id=?", (pid,))
         try:
             db.execute("DELETE FROM workspace_notes WHERE scope='shop' AND profile_id=?", (pid,))
         except sqlite3.OperationalError:
@@ -837,25 +863,24 @@ def dispatch_anti_task(
         if not post_id:
             raise ValueError("Thiếu post_id để đẩy sang Chrome.")
         post = get_post(post_id, db_path)
-        target_dev = device_id.strip()
-        if not target_dev:
-            devs = list_device_bindings(profile_id=post["profile_id"], db_path=db_path)
-            online = [d for d in devs if d.get("is_online")]
-            if not online:
-                all_online = [d for d in list_device_bindings(db_path=db_path) if d.get("is_online")]
-                online = all_online
-            if not online:
-                raise ValueError("Hiện không có Chrome Profile nào đang Online để nhận bài. Hãy mở Chrome có gắn Extension trước.")
-            target_dev = online[0]["device_id"]
+        target_dev = resolve_target_device_for_post(post, explicit_device_id=device_id, db_path=db_path)
         cmd = enqueue_ext_command(
             action="inject_post",
-            payload={"post_id": post_id},
+            payload={"post_id": post["id"]},
             device_id=target_dev,
             profile_id=post["profile_id"],
             created_by=actor_name,
             db_path=db_path,
         )
         return {"ok": True, "mode": mode, "command": cmd, "device_id": target_dev}
+
+    if mode == "batch_push_chrome":
+        return batch_push_posts_to_chrome(
+            profile_id=profile_id,
+            post_ids=post_ids,
+            actor_name=actor_name,
+            db_path=db_path,
+        )
 
     raise ValueError(f"Chế độ điều khiển Anti '{mode}' không hợp lệ.")
 
@@ -1057,6 +1082,23 @@ def _hydrate_post(row: sqlite3.Row) -> dict[str, Any]:
     except Exception:
         revs = []
     d["ref_code"] = (d.get("ref_code") or "").strip().upper()
+    d["cluster_id"] = (d.get("cluster_id") or "").strip()
+    d["cluster_topic"] = (d.get("cluster_topic") or "").strip()
+    raw_pmeta = d.pop("platform_meta_json", "{}") or "{}"
+    try:
+        pmeta = json.loads(raw_pmeta)
+        if not isinstance(pmeta, dict):
+            pmeta = {}
+    except Exception:
+        pmeta = {}
+    t_parts = pmeta.get("thread_parts")
+    s_notes = pmeta.get("slide_notes")
+    d["platform_meta"] = {
+        "thread_parts": [str(x) for x in t_parts if str(x).strip()] if isinstance(t_parts, list) else [],
+        "first_comment": str(pmeta.get("first_comment") or ""),
+        "video_script": str(pmeta.get("video_script") or ""),
+        "slide_notes": [str(x) for x in s_notes] if isinstance(s_notes, list) else [],
+    }
     d["revisions"] = revs
     return d
 
@@ -1125,6 +1167,21 @@ def _append_revision(prev_row: sqlite3.Row | None, new_caption: str) -> str | No
     return json.dumps(revs[:8], ensure_ascii=False)
 
 
+def _normalize_platform_meta(raw: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, Any] = {}
+    if isinstance(raw.get("thread_parts"), list):
+        out["thread_parts"] = [str(x) for x in raw["thread_parts"] if str(x).strip()]
+    if "first_comment" in raw:
+        out["first_comment"] = str(raw.get("first_comment") or "").strip()
+    if "video_script" in raw:
+        out["video_script"] = str(raw.get("video_script") or "").strip()
+    if isinstance(raw.get("slide_notes"), list):
+        out["slide_notes"] = [str(x) for x in raw["slide_notes"]]
+    return out
+
+
 def upsert_post(
     profile_id: str,
     platform_name: str,
@@ -1145,6 +1202,9 @@ def upsert_post(
     next_actor: str = "",
     handoff_note: str = "",
     angle_note: str = "",
+    cluster_id: str = "",
+    cluster_topic: str = "",
+    platform_meta: dict[str, Any] | None = None,
     post_id: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
@@ -1162,19 +1222,24 @@ def upsert_post(
     actor_val = next_actor if next_actor in VALID_NEXT_ACTORS else ("done" if status == "posted" else "human")
     media_list = media if isinstance(media, list) else []
     if media_list and not image_path:
-        image_path = media_list[0].get("path", "") or media_list[0].get("url", "")
+        image_path = media_list[0].get("thumb_url", "") or media_list[0].get("path", "") or media_list[0].get("url", "")
     media_json = json.dumps(media_list, ensure_ascii=False)
     with get_db(db_path) as db:
         resolved_existing = _resolve_post_id(db, post_id) if post_id else ""
         pid = resolved_existing or f"post_{int(time.time() * 1000)}_{random.randint(100, 999)}"
-        prev_row = db.execute("SELECT caption, angle_note, owner_agent, revisions_json, ref_code FROM posts WHERE id=?", (pid,)).fetchone() if post_id else None
+        prev_row = db.execute("SELECT caption, angle_note, owner_agent, revisions_json, ref_code, cluster_id, cluster_topic, platform_meta_json FROM posts WHERE id=?", (pid,)).fetchone() if post_id else None
         ref_code_val = (prev_row["ref_code"] if prev_row and (prev_row["ref_code"] or "").strip() else _next_ref_code(db, profile_id))
+        final_cluster_id = cluster_id.strip() if cluster_id else ((prev_row["cluster_id"] or "") if prev_row else "")
+        final_cluster_topic = cluster_topic.strip() if cluster_topic else ((prev_row["cluster_topic"] or "") if prev_row else "")
+        prev_pmeta = json.loads((prev_row["platform_meta_json"] or "{}") if prev_row else "{}")
+        merged_pmeta = {**prev_pmeta, **_normalize_platform_meta(platform_meta)} if platform_meta is not None else prev_pmeta
+        pmeta_json = json.dumps(merged_pmeta, ensure_ascii=False)
         new_revs_json = _append_revision(prev_row, caption)
         revs_sql_val = new_revs_json if new_revs_json is not None else (prev_row["revisions_json"] if prev_row else "[]")
         db.execute(
             """
-            INSERT INTO posts(id, ref_code, profile_id, platform, channel_id, title, caption, pillar, post_format, eagle_id, image_path, media_json, scheduled_date, scheduled_time, status, owner_agent, assignee_id, notes, next_actor, handoff_note, angle_note, revisions_json, deleted_at, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)
+            INSERT INTO posts(id, ref_code, profile_id, platform, channel_id, title, caption, pillar, post_format, eagle_id, image_path, media_json, scheduled_date, scheduled_time, status, owner_agent, assignee_id, notes, next_actor, handoff_note, angle_note, cluster_id, cluster_topic, platform_meta_json, revisions_json, deleted_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)
             ON CONFLICT(id) DO UPDATE SET
                 profile_id=excluded.profile_id,
                 platform=excluded.platform,
@@ -1195,10 +1260,13 @@ def upsert_post(
                 next_actor=excluded.next_actor,
                 handoff_note=excluded.handoff_note,
                 angle_note=excluded.angle_note,
+                cluster_id=excluded.cluster_id,
+                cluster_topic=excluded.cluster_topic,
+                platform_meta_json=excluded.platform_meta_json,
                 revisions_json=excluded.revisions_json,
                 updated_at=excluded.updated_at
             """,
-            (pid, ref_code_val, profile_id, platform_name, channel_id, title, caption, pillar_val, fmt_val, eagle_id, image_path, media_json, sdate, scheduled_time, status, owner_agent, assignee_id, notes, actor_val, handoff_note, angle_note, revs_sql_val, _now()),
+            (pid, ref_code_val, profile_id, platform_name, channel_id, title, caption, pillar_val, fmt_val, eagle_id, image_path, media_json, sdate, scheduled_time, status, owner_agent, assignee_id, notes, actor_val, handoff_note, angle_note, final_cluster_id, final_cluster_topic, pmeta_json, revs_sql_val, _now()),
         )
         row = db.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone()
     return _hydrate_post(row)
@@ -1212,8 +1280,14 @@ def update_post(post_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -
         "scheduled_date", "scheduled_time", "status", "owner_agent", "assignee_id",
         "post_url", "notes", "platform", "profile_id", "channel_id",
         "ops_handoff", "ops_status", "ops_notes", "next_actor", "handoff_note", "angle_note",
+        "cluster_id", "cluster_topic",
     }
     updates = {k: v for k, v in fields.items() if k in allowed}
+    if "platform_meta" in fields and isinstance(fields["platform_meta"], dict):
+        with get_db(db_path) as _db:
+            prow = _db.execute("SELECT platform_meta_json FROM posts WHERE id=?", (post_id,)).fetchone()
+        prev_pm = json.loads((prow["platform_meta_json"] or "{}") if prow else "{}")
+        updates["platform_meta_json"] = json.dumps({**prev_pm, **_normalize_platform_meta(fields["platform_meta"])}, ensure_ascii=False)
     if "caption" in updates:
         with get_db(db_path) as _db:
             prev_row = _db.execute("SELECT caption, angle_note, owner_agent, revisions_json FROM posts WHERE id=?", (post_id,)).fetchone()
@@ -1252,8 +1326,8 @@ def update_post(post_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -
     return _hydrate_post(row)
 
 
-def batch_approve_posts(date_str: str = "", profile_id: str = "", only_review: bool = True, db_path: Path = DB_PATH) -> dict[str, Any]:
-    """Approve posts in 1 click."""
+def batch_approve_posts(date_str: str = "", profile_id: str = "", cluster_id: str = "", only_review: bool = True, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Approve posts in 1 click (by date, profile, or entire topic cluster)."""
     clauses = ["COALESCE(deleted_at, '') = ''"]
     clauses.append("status = 'review'" if only_review else "status IN ('review', 'draft', 'idea')")
     params = []
@@ -1265,11 +1339,14 @@ def batch_approve_posts(date_str: str = "", profile_id: str = "", only_review: b
             profile_id = _resolve_profile_id(_db, profile_id)
         clauses.append("profile_id = ?")
         params.append(profile_id)
+    if cluster_id:
+        clauses.append("cluster_id = ?")
+        params.append(cluster_id.strip())
     where = "WHERE " + " AND ".join(clauses)
     with get_db(db_path) as db:
         cur = db.execute(f"UPDATE posts SET status='approved', updated_at=? {where}", [_now(), *params])
         count = cur.rowcount
-    return {"approved_count": count, "date": date_str, "profile_id": profile_id}
+    return {"approved_count": count, "date": date_str, "profile_id": profile_id, "cluster_id": cluster_id}
 
 
 def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "", target_profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
@@ -2398,6 +2475,11 @@ def sync_device_binding(
                 now,
             ),
         )
+        if tel_changed and merged_metrics:
+            try:
+                _auto_ingest_device_channel_metrics(db, final_profile, did, merged_metrics, final_channels, merged_accs)
+            except Exception:
+                pass
         # Auto-register all other Chrome Profiles discovered on the same machine (as Offline until opened)
         # so Admin immediately sees the full Machine -> Profiles roster across 20+ machines.
         if isinstance(machine_profiles, list):
@@ -2888,6 +2970,9 @@ def batch_create_posts(
             next_actor=it.get("next_actor", ""),
             handoff_note=it.get("handoff_note", ""),
             angle_note=it.get("angle_note", ""),
+            cluster_id=it.get("cluster_id", ""),
+            cluster_topic=it.get("cluster_topic", ""),
+            platform_meta=it.get("platform_meta"),
             db_path=db_path,
         )
         created.append(res)
@@ -2981,15 +3066,34 @@ def get_post_context(post_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
     knowledge = list_knowledge(db_path=db_path)
     audit = audit_post_content(post.get("caption", ""), post["platform"], db_path=db_path)
     ch_info = next((c for c in prof.get("channels", []) if c.get("id") == post.get("channel_id")), None)
+    cluster_siblings: list[dict[str, Any]] = []
+    latest_metrics: dict[str, Any] | None = None
+    with get_db(db_path) as conn:
+        if post.get("cluster_id"):
+            sib_rows = conn.execute(
+                "SELECT id, platform, channel_id, title, angle_note, status FROM posts WHERE cluster_id=? AND id<>? AND deleted_at='' ORDER BY id ASC",
+                (post["cluster_id"], post["id"]),
+            ).fetchall()
+            cluster_siblings = [dict(r) for r in sib_rows]
+        if post.get("channel_id"):
+            m_row = conn.execute(
+                "SELECT snapshot_date, followers, views, likes, posts_count, engagement, device_id FROM channel_metrics_daily WHERE profile_id=? AND channel_id=? ORDER BY snapshot_date DESC LIMIT 1",
+                (post["profile_id"], post["channel_id"]),
+            ).fetchone()
+            if m_row:
+                latest_metrics = dict(m_row)
     return {
         "post": post,
         "profile": {
             "id": prof["id"],
             "name": prof["name"],
             "brand_voice_baseline": prof.get("brand_voice", ""),
+            "channel_persona": (ch_info or {}).get("persona", ""),
             "eagle_tag": prof.get("eagle_tag", ""),
             "channel": ch_info,
+            "channel_latest_metrics": latest_metrics,
         },
+        "cluster_siblings": cluster_siblings,
         "comments_history": comments,
         "revisions_history": post.get("revisions", []),
         "platform_skills": plat_skills,
@@ -2999,8 +3103,9 @@ def get_post_context(post_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
         "creative_priority_rule": (
             "THỨ TỰ ƯU TIÊN KHI SỬA BÀI (KHÔNG GÒ BÓ SÁNG TẠO): "
             "(1) Yêu cầu mới nhất trong chat của Sếp + `post.angle_note` + `comments_history` là CAO NHẤT — tự do đổi Tone/Công thức/Angle theo ý Sếp và tránh lặp lỗi ở `revisions_history`; "
-            "(2) Giữ lan can kỹ thuật nền tảng (`platform_skills.rules` & từ cấm E-E-A-T trong `knowledge_vault`); "
-            "(3) `brand_voice_baseline` & `platform_skills.template` chỉ là tham khảo mặc định khi Sếp không yêu cầu đổi."
+            "(2) Nếu kênh có `channel_persona` hoặc bài nằm trong chùm `cluster_siblings`, BẮT BUỘC viết đúng vai diễn riêng của kênh và KHÔNG lặp cấu trúc câu với các bài anh em trong chùm; "
+            "(3) Với Threads dùng `platform_meta.thread_parts` cho chuỗi Tầng 2-3; với Facebook bỏ link vào `platform_meta.first_comment`; với TikTok tách `platform_meta.video_script` khỏi `caption`; "
+            "(4) Giữ lan can kỹ thuật nền tảng (`platform_skills.rules` & từ cấm E-E-A-T trong `knowledge_vault`)."
         ),
     }
 
@@ -3293,6 +3398,9 @@ def handoff_work(
     angle_note: str = "",
     notes: str = "",
     media: list[dict[str, Any]] | None = None,
+    platform_meta: dict[str, Any] | None = None,
+    cluster_id: str = "",
+    cluster_topic: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     if next_actor not in VALID_NEXT_ACTORS:
@@ -3312,7 +3420,573 @@ def handoff_work(
         fields["notes"] = notes
     if media is not None:
         fields["media"] = media
+    if platform_meta is not None:
+        fields["platform_meta"] = platform_meta
+    if cluster_id:
+        fields["cluster_id"] = cluster_id
+    if cluster_topic:
+        fields["cluster_topic"] = cluster_topic
     return update_post(post_id, fields, db_path=db_path)
+
+
+# ---------------------------------------------------------------------------
+# Multi-Platform Scaling: Channel -> Chrome Routing, Topic Clusters & Daily Metrics
+# ---------------------------------------------------------------------------
+
+def _match_channel_to_device(ch: dict[str, Any] | None, devices: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not ch or not devices:
+        return None
+    # 1. Explicit device_id on channel
+    explicit_did = str(ch.get("device_id") or "").strip()
+    if explicit_did:
+        online_hit = next((d for d in devices if d["device_id"] == explicit_did and d.get("is_online")), None)
+        if online_hit:
+            return online_hit
+        any_hit = next((d for d in devices if d["device_id"] == explicit_did), None)
+        if any_hit and any_hit.get("is_online"):
+            return any_hit
+
+    # 2. Explicit chrome_profile_dir on channel
+    cdir = str(ch.get("chrome_profile_dir") or "").strip()
+    if cdir:
+        cdir_hit = next((d for d in devices if d.get("is_online") and d.get("chrome_profile_dir") == cdir), None)
+        if cdir_hit:
+            return cdir_hit
+
+    # 3. Auto-match by handle / URL / name in device's discovered channels or accounts
+    plat = str(ch.get("platform") or "").lower()
+    ch_name = str(ch.get("name") or "").strip().lower()
+    ch_url = str(ch.get("url") or "").strip().lower().rstrip("/")
+    ch_handle = ch_name.lstrip("@")
+    if "@" in ch_url:
+        ch_handle = ch_url.split("@", 1)[1].split("/")[0].split("?")[0].lower()
+
+    for d in [x for x in devices if x.get("is_online")]:
+        for dch in (d.get("channels") or []):
+            if str(dch.get("platform") or "").lower() != plat:
+                continue
+            dn = str(dch.get("name") or "").strip().lower()
+            du = str(dch.get("url") or "").strip().lower().rstrip("/")
+            if (ch_url and du and ch_url == du) or (ch_handle and (dn.lstrip("@") == ch_handle or f"@{ch_handle}" in du)) or (ch_name and dn == ch_name):
+                return d
+        d_acc = str((d.get("accounts") or {}).get(plat) or "").strip().lower()
+        if d_acc and (d_acc.lstrip("@") == ch_handle or d_acc == ch_name):
+            return d
+    return None
+
+
+def resolve_target_device_for_post(post: dict[str, Any], explicit_device_id: str = "", db_path: Path = DB_PATH) -> str:
+    if explicit_device_id and explicit_device_id.strip():
+        return explicit_device_id.strip()
+    prof = get_profile(post["profile_id"], db_path=db_path)
+    ch = next((c for c in (prof.get("channels") or []) if c.get("id") == post.get("channel_id")), None)
+    all_devs = list_device_bindings(db_path=db_path)
+    prof_devs = [d for d in all_devs if d.get("profile_id") == post["profile_id"]]
+
+    matched = _match_channel_to_device(ch, prof_devs) or _match_channel_to_device(ch, all_devs)
+    if matched:
+        return matched["device_id"]
+
+    online_prof = [d for d in prof_devs if d.get("is_online")]
+    if online_prof:
+        return online_prof[0]["device_id"]
+    online_any = [d for d in all_devs if d.get("is_online")]
+    if online_any:
+        return online_any[0]["device_id"]
+    raise ValueError("Hiện không có Chrome Profile nào đang Online để nhận bài. Hãy mở Chrome có gắn Extension trước.")
+
+
+def batch_push_posts_to_chrome(
+    profile_id: str = "",
+    date_str: str = "",
+    cluster_id: str = "",
+    post_ids: list[str] | None = None,
+    actor_name: str = "Content",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Route all approved posts for a shift/date/cluster simultaneously to each channel's exact Chrome Profile."""
+    if post_ids:
+        candidates = [get_post(pid, db_path=db_path) for pid in post_ids if str(pid).strip()]
+    else:
+        candidates = list_posts(date_str=date_str, profile_id=profile_id, status="approved", db_path=db_path)
+        if cluster_id:
+            candidates = [p for p in candidates if p.get("cluster_id") == cluster_id.strip()]
+    if not candidates:
+        return {"ok": True, "queued_count": 0, "queued": [], "skipped": []}
+
+    queued = []
+    skipped = []
+    for p in candidates:
+        try:
+            dev_id = resolve_target_device_for_post(p, db_path=db_path)
+            cmd = enqueue_ext_command(
+                action="inject_post",
+                payload={"post_id": p["id"]},
+                device_id=dev_id,
+                profile_id=p["profile_id"],
+                created_by=actor_name,
+                db_path=db_path,
+            )
+            update_post(p["id"], {"status": "filled"}, db_path=db_path)
+            queued.append({"post_id": p["id"], "ref_code": p.get("ref_code", ""), "platform": p["platform"], "channel_id": p.get("channel_id", ""), "device_id": dev_id, "command_id": cmd["id"]})
+        except Exception as exc:
+            skipped.append({"post_id": p["id"], "ref_code": p.get("ref_code", ""), "error": str(exc)})
+    return {"ok": True, "queued_count": len(queued), "queued": queued, "skipped": skipped}
+
+
+def _next_cluster_id(conn: sqlite3.Connection, profile_id: str) -> str:
+    prefix = _ensure_profile_prefix(conn, profile_id)
+    rows = conn.execute("SELECT DISTINCT cluster_id FROM posts WHERE profile_id=? AND COALESCE(cluster_id, '') != ''", (profile_id,)).fetchall()
+    max_num = 0
+    tag = f"{prefix}-C"
+    for r in rows:
+        cid = (r["cluster_id"] or "").strip().upper()
+        if cid.startswith(tag) and cid[len(tag):].isdigit():
+            max_num = max(max_num, int(cid[len(tag):]))
+    return f"{prefix}-C{max_num + 1:02d}"
+
+
+def spawn_topic_cluster(
+    profile_id: str,
+    cluster_topic: str = "",
+    variants: list[dict[str, Any]] | None = None,
+    scheduled_date: str = "",
+    pillar: str = "knowledge",
+    shared_media: list[dict[str, Any]] | None = None,
+    eagle_id: str = "",
+    status: str = "draft",
+    owner_agent: str = "anti",
+    next_actor: str = "anti",
+    assignee_id: str = "",
+    platforms: list[str] | None = None,
+    channel_ids: list[str] | None = None,
+    topic: str = "",
+    cluster_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """One-seed multi-channel spawner: either accepts explicit AI variants or auto-expands across all active Pages with per-channel Persona & native structures."""
+    prof = get_profile(profile_id, db_path=db_path)
+    pid = prof["id"]
+    seed_topic = (cluster_topic or topic or "").strip()
+    if not seed_topic:
+        raise ValueError("Chủ đề hạt giống (topic / cluster_topic) không được rỗng.")
+    active_chs = [c for c in (prof.get("channels") or []) if c.get("active", True)]
+    if platforms:
+        plat_set = {str(p).lower() for p in platforms}
+        active_chs = [c for c in active_chs if c.get("platform") in plat_set]
+    if channel_ids:
+        cid_set = {str(cid) for cid in channel_ids}
+        active_chs = [c for c in active_chs if c.get("id") in cid_set]
+
+    resolved_variants: list[dict[str, Any]] = []
+    if isinstance(variants, list) and variants:
+        resolved_variants = list(variants)
+    else:
+        target_chs = active_chs if active_chs else [{"id": "", "platform": "fb", "name": prof["name"], "persona": ""}]
+        for ch in target_chs:
+            pl = str(ch.get("platform") or "fb").lower()
+            persona = str(ch.get("persona") or "").strip()
+            angle_parts = [f"Chùm chủ đề: {seed_topic}"]
+            if persona:
+                angle_parts.append(f"Vai diễn kênh ({ch.get('name', pl)}): {persona}")
+            else:
+                angle_parts.append(f"Biến thể riêng cho kênh {ch.get('name', pl)} (không trùng câu chữ kênh khác)")
+            default_meta: dict[str, Any] = {}
+            if pl == "threads":
+                default_meta = {"thread_parts": ["", ""]}
+            elif pl == "fb":
+                default_meta = {"first_comment": ""}
+            elif pl == "tiktok":
+                default_meta = {"video_script": ""}
+            elif pl == "ig":
+                default_meta = {"slide_notes": [""]}
+            resolved_variants.append({
+                "platform": pl,
+                "channel_id": ch.get("id", ""),
+                "title": f"[{ch.get('name') or pl.upper()}] {seed_topic}",
+                "caption": "",
+                "angle_note": " · ".join(angle_parts),
+                "platform_meta": default_meta,
+            })
+
+    with get_db(db_path) as db:
+        cid = cluster_id.strip().upper() if cluster_id and cluster_id.strip() else _next_cluster_id(db, pid)
+    sdate = scheduled_date or dt.date.today().isoformat()
+    created = []
+    for idx, v in enumerate(resolved_variants):
+        plat = str(v.get("platform") or "fb").lower()
+        ch_id = str(v.get("channel_id") or "").strip()
+        if not ch_id and v.get("channel_name"):
+            needle = str(v["channel_name"]).strip().lower().lstrip("@")
+            hit = next((c for c in (prof.get("channels") or []) if c.get("platform") == plat and needle in str(c.get("name") or "").lower()), None)
+            if hit:
+                ch_id = hit["id"]
+        v_media = v.get("media") if isinstance(v.get("media"), list) else (shared_media or [])
+        pmeta = _normalize_platform_meta(v.get("platform_meta") if isinstance(v.get("platform_meta"), dict) else {
+            "thread_parts": v.get("thread_parts") if isinstance(v.get("thread_parts"), list) else [],
+            "first_comment": v.get("first_comment", ""),
+            "video_script": v.get("video_script", ""),
+            "slide_notes": v.get("slide_notes") if isinstance(v.get("slide_notes"), list) else [],
+        })
+        mins = 8 * 60 + 30 + (idx * 25) % (12 * 60)
+        default_time = f"{mins // 60:02d}:{mins % 60:02d}"
+        post = upsert_post(
+            profile_id=pid,
+            platform_name=plat,
+            channel_id=ch_id,
+            title=str(v.get("title") or seed_topic),
+            caption=str(v.get("caption") or ""),
+            pillar=str(v.get("pillar") or pillar),
+            post_format=str(v.get("post_format") or ("video_reels" if any(m.get("type") == "video" for m in v_media) else ("carousel" if len(v_media) > 1 else ("single_image" if v_media else ("video_reels" if plat == "tiktok" else "text_only"))))),
+            eagle_id=str(v.get("eagle_id") or eagle_id),
+            media=v_media,
+            scheduled_date=str(v.get("scheduled_date") or sdate),
+            scheduled_time=str(v.get("scheduled_time") or default_time),
+            status=str(v.get("status") or status),
+            owner_agent=owner_agent,
+            assignee_id=assignee_id,
+            next_actor=str(v.get("next_actor") or next_actor),
+            handoff_note=str(v.get("handoff_note") or f"Chùm #{cid}: {seed_topic}"),
+            angle_note=str(v.get("angle_note") or ""),
+            cluster_id=cid,
+            cluster_topic=seed_topic,
+            platform_meta=pmeta,
+            db_path=db_path,
+        )
+        created.append(post)
+    post_agent_message(
+        sender=owner_agent or "human",
+        recipient="anti",
+        topic="spawn_cluster",
+        content=f"🧬 Chùm chủ đề #{cid} ({len(created)} bài) cho '{prof['name']}': {seed_topic}",
+        db_path=db_path,
+    )
+    return {"ok": True, "profile_id": pid, "cluster_id": cid, "cluster_topic": seed_topic, "created_count": len(created), "posts": created}
+
+
+def _match_metric_entry_to_channel(plat: str, raw_name: str, raw_url: str, channels: list[dict[str, Any]]) -> tuple[str, str]:
+    plat_chs = [c for c in channels if c.get("platform") == plat and c.get("active", True)]
+    clean_name = (raw_name or "").strip()
+    clean_url = (raw_url or "").strip().lower().rstrip("/")
+    handle = clean_name.lower().lstrip("@")
+    if "@" in clean_url:
+        handle = clean_url.split("@", 1)[1].split("/")[0].split("?")[0].lower()
+
+    for c in plat_chs:
+        cn = str(c.get("name") or "").strip()
+        cu = str(c.get("url") or "").strip().lower().rstrip("/")
+        if (clean_url and cu and clean_url == cu) or (handle and (cn.lower().lstrip("@") == handle or f"@{handle}" in cu)) or (clean_name and cn.lower() == clean_name.lower()):
+            return c["id"], cn
+    if len(plat_chs) == 1:
+        return plat_chs[0]["id"], plat_chs[0].get("name") or clean_name
+    fallback_id = f"auto_{plat}_{re.sub(r'[^a-z0-9]+', '_', (handle or clean_name or plat).lower()).strip('_')[:32]}" if 're' in globals() else f"auto_{plat}_{plat}"
+    import re as _re
+    fallback_id = f"auto_{plat}_{_re.sub(r'[^a-z0-9]+', '_', (handle or clean_name or plat).lower()).strip('_')[:32]}"
+    return fallback_id, clean_name or PLATFORMS.get(plat, {}).get("label", plat.upper())
+
+
+def _upsert_daily_metric_row(
+    conn: sqlite3.Connection,
+    snapshot_date: str,
+    profile_id: str,
+    channel_id: str,
+    channel_name: str,
+    platform_name: str,
+    device_id: str,
+    followers: int,
+    views: int,
+    likes: int,
+    posts_count: int = 0,
+    engagement: int = 0,
+    extra: dict[str, Any] | None = None,
+) -> None:
+    if followers <= 0 and views <= 0 and likes <= 0 and posts_count <= 0 and engagement <= 0:
+        return
+    now = _now()
+    prev = conn.execute(
+        "SELECT followers, views, likes, posts_count, engagement FROM channel_metrics_daily WHERE snapshot_date=? AND profile_id=? AND channel_id=?",
+        (snapshot_date, profile_id, channel_id),
+    ).fetchone()
+    f_val = followers if followers > 0 else (int(prev["followers"]) if prev else 0)
+    v_val = views if views > 0 else (int(prev["views"]) if prev else 0)
+    l_val = likes if likes > 0 else (int(prev["likes"]) if prev else 0)
+    p_val = posts_count if posts_count > 0 else (int(prev["posts_count"]) if prev else 0)
+    e_val = engagement if engagement > 0 else (int(prev["engagement"]) if prev else 0)
+    conn.execute(
+        """
+        INSERT INTO channel_metrics_daily(snapshot_date, profile_id, channel_id, channel_name, platform, device_id, followers, views, likes, posts_count, engagement, extra_json, updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(snapshot_date, profile_id, channel_id) DO UPDATE SET
+            channel_name=excluded.channel_name,
+            platform=excluded.platform,
+            device_id=CASE WHEN excluded.device_id != '' THEN excluded.device_id ELSE channel_metrics_daily.device_id END,
+            followers=excluded.followers,
+            views=excluded.views,
+            likes=excluded.likes,
+            posts_count=excluded.posts_count,
+            engagement=excluded.engagement,
+            extra_json=excluded.extra_json,
+            updated_at=excluded.updated_at
+        """,
+        (snapshot_date, profile_id, channel_id, channel_name, platform_name, device_id, f_val, v_val, l_val, p_val, e_val, json.dumps(extra or {}, ensure_ascii=False), now),
+    )
+
+
+def _auto_ingest_device_channel_metrics(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    device_id: str,
+    metrics: dict[str, Any],
+    device_channels: list[dict[str, Any]] | None = None,
+    device_accounts: dict[str, str] | None = None,
+) -> None:
+    target_pid = (profile_id or "").strip()
+    if not target_pid:
+        first_p = conn.execute("SELECT id FROM profiles ORDER BY id LIMIT 1").fetchone()
+        if not first_p:
+            return
+        target_pid = first_p["id"]
+    prow = conn.execute("SELECT channels_json FROM profiles WHERE id=?", (target_pid,)).fetchone()
+    if not prow:
+        return
+    try:
+        prof_channels = json.loads(prow["channels_json"] or "[]")
+    except Exception:
+        prof_channels = []
+    today_str = dt.date.today().isoformat()
+
+    # 1. Explicit per-channel metrics list if extension sent metrics["channel_metrics"]
+    ch_list = metrics.get("channel_metrics") if isinstance(metrics.get("channel_metrics"), list) else []
+    for cm in ch_list:
+        if not isinstance(cm, dict):
+            continue
+        pl = _norm_telemetry_platform(cm.get("platform") or "")
+        if not pl:
+            continue
+        if isinstance(cm.get("pages"), list) and cm["pages"]:
+            for pg in cm["pages"]:
+                if not isinstance(pg, dict):
+                    continue
+                pg_cid, pg_cname = _match_metric_entry_to_channel(pl, str(pg.get("name") or ""), str(pg.get("url") or ""), prof_channels)
+                _upsert_daily_metric_row(
+                    conn, today_str, target_pid, pg_cid, pg_cname, pl, device_id,
+                    int(pg.get("followers") or 0), int(pg.get("views") or 0), int(pg.get("likes") or 0),
+                )
+        cm_name = str(cm.get("name") or cm.get("account_name") or "").strip()
+        cm_flw, cm_vws, cm_lks = int(cm.get("followers") or 0), int(cm.get("views") or 0), int(cm.get("likes") or 0)
+        if (cm_name or not cm.get("pages")) and (cm_flw > 0 or cm_vws > 0 or cm_lks > 0):
+            cid, cname = _match_metric_entry_to_channel(pl, cm_name, str(cm.get("url") or ""), prof_channels)
+            _upsert_daily_metric_row(
+                conn, today_str, target_pid, cid, cname, pl, device_id,
+                cm_flw, cm_vws, cm_lks,
+                int(cm.get("posts_count") or 0), int(cm.get("engagement") or 0),
+            )
+
+    # 2. Platform-keyed metrics from extension drivers (fb, threads, tiktok, ig)
+    for k, m in metrics.items():
+        pl = _norm_telemetry_platform(k)
+        if not pl or not isinstance(m, dict):
+            continue
+        if isinstance(m.get("pages"), list) and m["pages"]:
+            for pg in m["pages"]:
+                if not isinstance(pg, dict):
+                    continue
+                cid, cname = _match_metric_entry_to_channel(pl, str(pg.get("name") or ""), str(pg.get("url") or ""), prof_channels)
+                _upsert_daily_metric_row(
+                    conn, today_str, target_pid, cid, cname, pl, device_id,
+                    int(pg.get("followers") or 0), int(pg.get("views") or 0), int(pg.get("likes") or 0),
+                )
+        acc_name = str(m.get("account_name") or (device_accounts or {}).get(pl) or "").strip()
+        acc_url = str(m.get("url") or "").strip()
+        flw, vws, lks = int(m.get("followers") or 0), int(m.get("views") or 0), int(m.get("likes") or 0)
+        if flw > 0 or vws > 0 or lks > 0:
+            cid, cname = _match_metric_entry_to_channel(pl, acc_name, acc_url, prof_channels)
+            _upsert_daily_metric_row(conn, today_str, target_pid, cid, cname, pl, device_id, flw, vws, lks)
+
+
+def record_channel_metrics_snapshot(
+    profile_id: str,
+    items: list[dict[str, Any]],
+    snapshot_date: str = "",
+    device_id: str = "",
+    source: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    prof = get_profile(profile_id, db_path=db_path)
+    pid = prof["id"]
+    sdate = (snapshot_date or "").strip() or dt.date.today().isoformat()
+    prof_channels = prof.get("channels") or []
+    recorded = 0
+    with get_db(db_path) as db:
+        for it in (items or []):
+            if not isinstance(it, dict):
+                continue
+            cid = str(it.get("channel_id") or "").strip()
+            cname = str(it.get("channel_name") or it.get("name") or "").strip()
+            matched = next((c for c in prof_channels if c.get("id") == cid), None) if cid else None
+            pl = str(it.get("platform") or (matched.get("platform") if matched else "fb")).lower()
+            if pl not in PLATFORMS:
+                continue
+            if cid:
+                if matched and not cname:
+                    cname = matched.get("name", "")
+            else:
+                cid, cname = _match_metric_entry_to_channel(pl, cname, str(it.get("url") or ""), prof_channels)
+            _upsert_daily_metric_row(
+                db, sdate, pid, cid, cname or cid, pl, str(it.get("device_id") or device_id),
+                int(it.get("followers") or 0), int(it.get("views") or 0), int(it.get("likes") or 0),
+                int(it.get("posts_count") or 0), int(it.get("engagement") or 0),
+                extra={"source": source} if source else None,
+            )
+            recorded += 1
+    return {"ok": True, "profile_id": pid, "snapshot_date": sdate, "recorded_count": recorded}
+
+
+def get_channel_metrics_dashboard(profile_id: str = "", days: int = 14, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Daily Channel Performance & Growth Dashboard for Content team and Anti AI daily review."""
+    days = max(3, min(int(days or 14), 90))
+    today = dt.date.today()
+    today_str = today.isoformat()
+    start_str = (today - dt.timedelta(days=days)).isoformat()
+    d7_str = (today - dt.timedelta(days=7)).isoformat()
+
+    profiles = list_profiles(db_path=db_path)
+    if profile_id and profile_id.strip():
+        resolved_pid = get_profile(profile_id, db_path=db_path)["id"]
+        profiles = [p for p in profiles if p["id"] == resolved_pid]
+
+    devices = list_device_bindings(db_path=db_path)
+    with get_db(db_path) as db:
+        if len(profiles) == 1:
+            m_rows = db.execute(
+                "SELECT * FROM channel_metrics_daily WHERE profile_id=? AND snapshot_date >= ? ORDER BY snapshot_date ASC",
+                (profiles[0]["id"], start_str),
+            ).fetchall()
+            p_rows = db.execute(
+                "SELECT profile_id, channel_id, platform, status, scheduled_date FROM posts WHERE profile_id=? AND COALESCE(deleted_at, '') = '' AND scheduled_date >= ?",
+                (profiles[0]["id"], d7_str),
+            ).fetchall()
+        else:
+            m_rows = db.execute(
+                "SELECT * FROM channel_metrics_daily WHERE snapshot_date >= ? ORDER BY snapshot_date ASC",
+                (start_str,),
+            ).fetchall()
+            p_rows = db.execute(
+                "SELECT profile_id, channel_id, platform, status, scheduled_date FROM posts WHERE COALESCE(deleted_at, '') = '' AND scheduled_date >= ?",
+                (d7_str,),
+            ).fetchall()
+
+    by_key: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for r in m_rows:
+        d = dict(r)
+        by_key.setdefault((d["profile_id"], d["channel_id"]), []).append(d)
+
+    channel_cards = []
+    tot_followers = 0
+    tot_views = 0
+    tot_likes = 0
+    tot_delta_flw_7d = 0
+    tot_delta_views_7d = 0
+
+    for pr in profiles:
+        pid = pr["id"]
+        chs = [c for c in (pr.get("channels") or []) if c.get("active", True)]
+        prof_devs = [d for d in devices if d.get("profile_id") == pid]
+        seen_cids = set()
+        for ch in chs:
+            cid = ch["id"]
+            seen_cids.add(cid)
+            series = by_key.get((pid, cid), [])
+            latest = series[-1] if series else None
+            prev_1d = series[-2] if len(series) >= 2 else None
+            base_7d = next((s for s in series if s["snapshot_date"] >= d7_str), series[0] if series else None)
+
+            flw = int(latest["followers"]) if latest else 0
+            vws = int(latest["views"]) if latest else 0
+            lks = int(latest["likes"]) if latest else 0
+            d1_flw = (flw - int(prev_1d["followers"])) if (latest and prev_1d) else 0
+            d1_vws = (vws - int(prev_1d["views"])) if (latest and prev_1d) else 0
+            d7_flw = (flw - int(base_7d["followers"])) if (latest and base_7d and base_7d is not latest) else d1_flw
+            d7_vws = (vws - int(base_7d["views"])) if (latest and base_7d and base_7d is not latest) else d1_vws
+
+            same_plat_cnt = sum(1 for x in chs if x.get("platform") == ch.get("platform"))
+            ch_posts_7d = [
+                p for p in p_rows
+                if p["profile_id"] == pid and p["scheduled_date"] <= today_str and (
+                    p["channel_id"] == cid or (same_plat_cnt == 1 and not p["channel_id"] and p["platform"] == ch["platform"])
+                )
+            ]
+            posted_7d = sum(1 for p in ch_posts_7d if p["status"] == "posted")
+            planned_7d = len(ch_posts_7d)
+
+            matched_dev = _match_channel_to_device(ch, prof_devs) or _match_channel_to_device(ch, devices)
+            if not latest:
+                health = "no_data"
+            elif d7_flw > 0 or d7_vws > 0:
+                health = "growing"
+            elif posted_7d == 0 and planned_7d == 0:
+                health = "under_posting"
+            else:
+                health = "steady"
+
+            tot_followers += flw
+            tot_views += vws
+            tot_likes += lks
+            tot_delta_flw_7d += d7_flw
+            tot_delta_views_7d += d7_vws
+
+            channel_cards.append({
+                "profile_id": pid,
+                "profile_name": pr["name"],
+                "channel_id": cid,
+                "channel_name": ch.get("name", ""),
+                "platform": ch.get("platform", "fb"),
+                "url": ch.get("url", ""),
+                "persona": ch.get("persona", ""),
+                "device_id": ch.get("device_id", "") or (matched_dev["device_id"] if matched_dev else (latest["device_id"] if latest else "")),
+                "configured_device_id": ch.get("device_id", ""),
+                "matched_device_id": matched_dev["device_id"] if matched_dev else (latest["device_id"] if latest else ""),
+                "matched_chrome_label": f"{matched_dev.get('machine_name') or ''} · {matched_dev.get('chrome_profile_name') or matched_dev.get('chrome_profile_dir') or ''}".strip(" ·") if matched_dev else "",
+                "is_chrome_online": bool(matched_dev and matched_dev.get("is_online")),
+                "has_metrics": bool(latest),
+                "followers": flw,
+                "views": vws,
+                "likes": lks,
+                "delta_1d_followers": d1_flw,
+                "delta_1d_views": d1_vws,
+                "delta_7d_followers": d7_flw,
+                "delta_7d_views": d7_vws,
+                "delta_1d": {"followers": d1_flw, "views": d1_vws},
+                "delta_7d": {"followers": d7_flw, "views": d7_vws},
+                "posts_7d": posted_7d if posted_7d > 0 else planned_7d,
+                "posted_7d": posted_7d,
+                "planned_7d": planned_7d,
+                "health": health,
+                "latest_date": latest["snapshot_date"] if latest else "",
+                "last_snapshot_date": latest["snapshot_date"] if latest else "",
+                "updated_at": latest["updated_at"] if latest else "",
+                "history": [
+                    {"date": s["snapshot_date"], "followers": int(s["followers"]), "views": int(s["views"]), "likes": int(s["likes"])}
+                    for s in series[-days:]
+                ],
+            })
+
+    return {
+        "generated_at": _now(),
+        "days": days,
+        "summary": {
+            "channels_total": len(channel_cards),
+            "channels_with_data": sum(1 for c in channel_cards if c["last_snapshot_date"]),
+            "channels_growing": sum(1 for c in channel_cards if c["health"] == "growing"),
+            "channels_under_posting": sum(1 for c in channel_cards if c["health"] == "under_posting"),
+            "total_followers": tot_followers,
+            "total_views": tot_views,
+            "total_likes": tot_likes,
+            "delta_7d_followers": tot_delta_flw_7d,
+            "delta_7d_views": tot_delta_views_7d,
+        },
+        "channels": channel_cards,
+    }
 
 
 def get_workbench_snapshot(actor: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:

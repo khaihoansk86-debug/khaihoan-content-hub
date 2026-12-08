@@ -133,7 +133,7 @@
             const files = Array.isArray(step.media_files ?? payload.media_files) ? (step.media_files ?? payload.media_files) : [];
             const cap = step.caption ?? payload.caption ?? "";
             const r = driver?.injectPost
-              ? await driver.injectPost({ caption: cap, media_files: files, auth_token: payload.auth_token })
+              ? await driver.injectPost({ caption: cap, media_files: files, auth_token: payload.auth_token, platform_meta: step.platform_meta || payload.platform_meta || {} })
               : { notes: [...(await C.injectMediaFiles(files, payload.auth_token)), ...(await C.injectCaptionText(cap))] };
             notes.push(...(r.notes || []));
             stepsCompleted++;
@@ -142,7 +142,7 @@
 
         if (!steps.length && (payload.caption || (Array.isArray(payload.media_files) && payload.media_files.length))) {
           const r = driver?.injectPost
-            ? await driver.injectPost({ caption: payload.caption || "", media_files: payload.media_files || [], auth_token: payload.auth_token })
+            ? await driver.injectPost({ caption: payload.caption || "", media_files: payload.media_files || [], auth_token: payload.auth_token, platform_meta: payload.platform_meta || {} })
             : { notes: [...(await C.injectMediaFiles(payload.media_files || [], payload.auth_token)), ...(await C.injectCaptionText(payload.caption || ""))] };
           notes.push(...(r.notes || []));
           stepsCompleted++;
@@ -169,7 +169,7 @@
         ? payload.media_files
         : (payload.image_url ? [{ url: payload.image_url, filename: payload.filename || "photo.jpg" }] : []);
       const run = driver?.injectPost
-        ? driver.injectPost({ caption: payload.caption || "", media_files: files, auth_token: payload.auth_token })
+        ? driver.injectPost({ caption: payload.caption || "", media_files: files, auth_token: payload.auth_token, platform_meta: payload.platform_meta || {} })
         : (async () => {
             const mNotes = await C.injectMediaFiles(files, payload.auth_token);
             const cNotes = await C.injectCaptionText(payload.caption || "");

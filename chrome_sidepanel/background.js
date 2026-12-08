@@ -128,6 +128,8 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
     const tabs = await chrome.tabs.query({ url: SOCIAL_PATTERNS });
     const accounts = {};
     const account_urls = {};
+    const passiveMetrics = {};
+    const passiveChannelMetrics = [];
     let activePlatform = "";
     let activeUrl = "";
     let okCount = 0;
@@ -149,6 +151,13 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
         if (resp.account_name) {
           accounts[resp.platform] = resp.account_name;
           account_urls[resp.platform] = resp.url || tab.url || "";
+        }
+        if (!extraTelemetry) {
+          const met = await sendTabMessage(tab.id, { action: "SCRAPE_METRICS" }).catch(() => null);
+          if (met?.platform && (Number(met.followers || 0) > 0 || Number(met.views || 0) > 0 || Number(met.likes || 0) > 0 || (Array.isArray(met.pages) && met.pages.some(pg => Number(pg.followers || 0) > 0 || Number(pg.likes || 0) > 0)))) {
+            passiveMetrics[met.platform] = met;
+            passiveChannelMetrics.push(met);
+          }
         }
       } else if (resp.auth_state === "checkpoint") {
         hasCheckpoint = true;
@@ -200,6 +209,7 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
       active_url: activeUrl,
       auth_state: worstAuthState,
       last_action: lastAction,
+      ...(passiveChannelMetrics.length && !extraTelemetry ? { metrics: { ...passiveMetrics, channel_metrics: passiveChannelMetrics } } : {}),
       ...(extraTelemetry || {}),
     };
     try {
@@ -368,6 +378,7 @@ async function scrapeNotificationsAndData(cfg, opts = {}) {
   try {
     // 1. Scrape already open social tabs first (zero disruption)
     const covered = new Set();
+    const channelMetricsList = [];
     for (const tab of openTabs) {
       const notif = await sendTabMessage(tab.id, { action: "SCRAPE_NOTIFICATIONS" }).catch(() => null);
       const met = await sendTabMessage(tab.id, { action: "SCRAPE_METRICS" }).catch(() => null);
@@ -379,6 +390,7 @@ async function scrapeNotificationsAndData(cfg, opts = {}) {
       }
       if (met?.platform) {
         metrics[met.platform] = met;
+        channelMetricsList.push(met);
       }
     }
 
@@ -388,6 +400,7 @@ async function scrapeNotificationsAndData(cfg, opts = {}) {
         { key: "fb", url: "https://www.facebook.com/pages/?category=your_pages" },
         { key: "threads", url: "https://www.threads.com/activity" },
         { key: "tiktok", url: "https://www.tiktok.com/" },
+        { key: "ig", url: "https://www.instagram.com/" },
       ].filter(t => !covered.has(t.key));
 
       for (const t of checkUrls) {
@@ -407,9 +420,13 @@ async function scrapeNotificationsAndData(cfg, opts = {}) {
           }
           if (met?.platform) {
             metrics[met.platform] = met;
+            channelMetricsList.push(met);
           }
         }
       }
+    }
+    if (channelMetricsList.length) {
+      metrics.channel_metrics = channelMetricsList;
     }
   } finally {
     for (const t of tempTabs) {
@@ -531,6 +548,9 @@ async function executeRemoteCommand(cmd, cfg) {
   if (action === "inject_post" || action === "run_platform_script") {
     let caption = payload.caption || "";
     let media_files = payload.media_files || [];
+    let platform_meta = payload.platform_meta || {};
+    let postPlatform = payload.platform || "";
+    let channelAssetId = payload.asset_id || "";
     if (payload.post_id && !caption && !media_files.length) {
       const r = await fetch(`${base}/api/state`, {
         headers: { "Authorization": `Bearer ${cfg.auth_token}` },
@@ -539,6 +559,11 @@ async function executeRemoteCommand(cmd, cfg) {
       const post = (st.all_posts || []).find(p => p.id === payload.post_id);
       if (!post) throw new Error(`Không tìm thấy bài viết ${payload.post_id}`);
       caption = post.caption || "";
+      platform_meta = post.platform_meta || platform_meta || {};
+      postPlatform = post.platform || postPlatform;
+      const prof = (st.profiles || []).find(pr => pr.id === post.profile_id);
+      const ch = (prof?.channels || []).find(c => c.id === post.channel_id);
+      if (ch?.asset_id) channelAssetId = ch.asset_id;
       media_files = (post.media || []).map(m => {
         const rawUrl = m.url || (m.path ? `/api/image?path=${encodeURIComponent(m.path)}` : "");
         const remoteUrl = rawUrl ? (rawUrl.startsWith("http") ? rawUrl : (base + rawUrl)) : "";
@@ -562,10 +587,27 @@ async function executeRemoteCommand(cmd, cfg) {
         }];
       }
     }
+    // Auto-open or switch to target platform composer when current tab does not match
+    if (action === "inject_post" && postPlatform && COMPOSER_URLS[postPlatform]) {
+      const curTab = await chrome.tabs.get(targetTabId).catch(() => null);
+      const curUrl = curTab?.url || "";
+      const domainMatchers = { fb: /facebook\.com/i, threads: /threads\.(net|com)/i, ig: /instagram\.com/i, tiktok: /tiktok\.com/i };
+      const re = domainMatchers[postPlatform];
+      if (!re || !re.test(curUrl)) {
+        let compUrl = COMPOSER_URLS[postPlatform];
+        if (postPlatform === "fb" && channelAssetId) {
+          compUrl = `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(channelAssetId)}`;
+        }
+        const sw = await switchOrOpenUrl(compUrl);
+        targetTabId = sw.tab_id;
+        await waitForTabComplete(targetTabId, 14000);
+        await waitMs(2200);
+      }
+    }
     const msgAction = action === "run_platform_script" ? "RUN_PLATFORM_SCRIPT" : "INJECT_POST";
     return await sendTabMessage(targetTabId, {
       action: msgAction,
-      payload: { ...payload, caption, media_files, auth_token: cfg.auth_token },
+      payload: { ...payload, caption, media_files, platform_meta, auth_token: cfg.auth_token },
     });
   }
 
@@ -746,8 +788,8 @@ chrome.alarms.onAlarm.addListener(async alarm => {
   }
   if (alarm.name === "ch_auto_scrape") {
     const cfg = await getCfg();
-    if (cfg?.auto_scrape) {
-      // Lightweight scrape on open tabs only (never opens popup tabs automatically)
+    if (cfg && cfg.auto_scrape !== false) {
+      // Lightweight scrape on open tabs only (default ON, never opens popup tabs automatically)
       scrapeNotificationsAndData(cfg, { open_background: false });
     }
   }

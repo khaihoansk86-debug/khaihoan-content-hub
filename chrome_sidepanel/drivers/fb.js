@@ -57,11 +57,15 @@
       const numericId = /^\d{8,}$/.test(segs[0]) ? segs[0] : (assetMatch ? assetMatch[1] : "");
       const notifM = blockText.match(/(\d+)\s*thông báo/i);
       const msgM = blockText.match(/(\d+)\s*tin nhắn/i);
+      const folM = blockText.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:người theo dõi|followers)/i);
+      const likM = blockText.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:lượt thích|likes)/i);
 
       pages.push({
         name: text,
         url: cleanUrl,
         asset_id: numericId,
+        followers: folM ? C.parseHumanCount(folM[1]) : 0,
+        likes: likM ? C.parseHumanCount(likM[1]) : 0,
         unread_notifications: notifM ? Number(notifM[1]) : 0,
         unread_messages: msgM ? Number(msgM[1]) : 0,
       });
@@ -117,10 +121,19 @@
     const followersM = body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:người theo dõi|followers)/i);
     const likesM = body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:lượt thích|likes)/i);
     const viewsM = body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:lượt xem|views|reach|tiếp cận)/i);
+    let pageHeading = "";
+    const pathSegs = window.location.pathname.split("/").filter(Boolean);
+    if (pathSegs.length === 1 && !["pages", "latest", "notifications", "messages", "bookmarks"].includes(pathSegs[0].toLowerCase())) {
+      const h1 = document.querySelector("h1");
+      const hText = (h1?.innerText || "").replace(/\s+/g, " ").trim();
+      if (hText && hText.length >= 2 && hText.length <= 95 && !C.isGenericName(hText)) {
+        pageHeading = hText;
+      }
+    }
     return {
       platform: "fb",
       auth_state: authState,
-      account_name: detectAccountName(authState),
+      account_name: pageHeading || detectAccountName(authState),
       url: window.location.href,
       followers: followersM ? C.parseHumanCount(followersM[1]) : 0,
       views: viewsM ? C.parseHumanCount(viewsM[1]) : 0,
@@ -130,7 +143,42 @@
     };
   }
 
-  async function injectPost({ caption, media_files, auth_token }) {
+  function showFirstCommentFloatingHelper(firstCommentText) {
+    try {
+      const old = document.getElementById("ch-first-comment-helper");
+      if (old) old.remove();
+      const bar = document.createElement("div");
+      bar.id = "ch-first-comment-helper";
+      bar.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:2147483647;background:#141824;color:#f1f5f9;border:1px solid #6366f1;border-radius:12px;padding:12px 14px;max-width:340px;box-shadow:0 12px 32px rgba(0,0,0,.45);font-family:system-ui,-apple-system,sans-serif;font-size:12.5px;line-height:1.45;";
+      const title = document.createElement("div");
+      title.style.cssText = "font-weight:700;color:#a5b4fc;margin-bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;";
+      title.innerHTML = '<span>💬 First Comment chứa Link (Chống bóp reach)</span>';
+      const closeBtn = document.createElement("button");
+      closeBtn.textContent = "✕";
+      closeBtn.style.cssText = "background:none;border:none;color:#94a3b8;cursor:pointer;font-size:13px;padding:0 4px;";
+      closeBtn.onclick = () => bar.remove();
+      title.appendChild(closeBtn);
+      const preview = document.createElement("div");
+      preview.style.cssText = "background:#0b0e17;border:1px solid rgba(255,255,255,.08);border-radius:8px;padding:7px 9px;margin-bottom:8px;max-height:76px;overflow:auto;white-space:pre-wrap;color:#cbd5e1;font-size:11.5px;";
+      preview.textContent = firstCommentText;
+      const copyBtn = document.createElement("button");
+      copyBtn.textContent = "📋 Copy lại First Comment để dán sau khi Đăng";
+      copyBtn.style.cssText = "width:100%;background:#4f46e5;color:#fff;border:none;border-radius:8px;padding:7px 10px;font-weight:600;font-size:12px;cursor:pointer;";
+      copyBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(firstCommentText);
+          copyBtn.textContent = "✓ Đã Copy! Bấm Đăng bài xong nhấn Ctrl+V vào bình luận";
+          copyBtn.style.background = "#059669";
+        } catch (_) {}
+      };
+      bar.appendChild(title);
+      bar.appendChild(preview);
+      bar.appendChild(copyBtn);
+      document.body.appendChild(bar);
+    } catch (_) {}
+  }
+
+  async function injectPost({ caption, media_files, auth_token, platform_meta }) {
     const notes = [];
     const sel = await C.getSelectors("fb");
     const boxSels = sel.textbox_selectors || [
@@ -147,7 +195,19 @@
     }
     const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input);
     const cNotes = await C.injectCaptionText(caption, boxSels);
-    return { success: true, platform: "fb", notes: [...notes, ...mNotes, ...cNotes] };
+    notes.push(...mNotes, ...cNotes);
+
+    const firstComment = String(platform_meta?.first_comment || "").trim();
+    if (firstComment) {
+      try {
+        await navigator.clipboard.writeText(firstComment);
+        notes.push("💬 Đã copy sẵn First Comment chứa Link vào Clipboard.");
+      } catch (_) {
+        notes.push("💬 Bài có First Comment chứa Link (xem hộp nổi góc phải màn hình).");
+      }
+      showFirstCommentFloatingHelper(firstComment);
+    }
+    return { success: true, platform: "fb", notes };
   }
 
   function scrapeComments(limit = 25) {

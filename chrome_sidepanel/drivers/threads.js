@@ -68,7 +68,7 @@
     };
   }
 
-  async function injectPost({ caption, media_files, auth_token }) {
+  async function injectPost({ caption, media_files, auth_token, platform_meta }) {
     const notes = [];
     const sel = await C.getSelectors("threads");
     const boxSels = sel.textbox_selectors || [
@@ -85,7 +85,37 @@
     }
     const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input);
     const cNotes = await C.injectCaptionText(caption, boxSels);
-    return { success: true, platform: "threads", notes: [...notes, ...mNotes, ...cNotes] };
+    notes.push(...mNotes, ...cNotes);
+
+    // Multi-part Thread Chain (Tầng 2, 3...)
+    const parts = Array.isArray(platform_meta?.thread_parts)
+      ? platform_meta.thread_parts.map(t => String(t || "").trim()).filter(Boolean)
+      : [];
+    for (let i = 0; i < parts.length; i++) {
+      const partText = parts[i];
+      await C.waitMs(450);
+      const addBtn = C.clickButtonByText(sel.add_thread_texts || ["add to thread", "thêm vào chuỗi", "add another", "thêm thread"]);
+      if (!addBtn) {
+        notes.push(`⚠ Không thấy nút 'Thêm vào chuỗi' cho Tầng ${i + 2} — hãy dán tay từ Content Hub.`);
+        break;
+      }
+      await C.waitMs(650);
+      const dialogRoot = document.querySelector('div[role="dialog"]') || document;
+      const allBoxes = [...dialogRoot.querySelectorAll('div[role="textbox"][contenteditable="true"], div[contenteditable="true"]')];
+      const targetBox = allBoxes[allBoxes.length - 1];
+      if (targetBox) {
+        targetBox.focus();
+        const ok = document.execCommand("insertText", false, partText);
+        if (!ok) {
+          targetBox.textContent = partText;
+          targetBox.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        notes.push(`✓ Đã nối Tầng ${i + 2} vào chuỗi Thread (${partText.length} kt).`);
+      } else {
+        notes.push(`⚠ Không tìm thấy ô nhập Tầng ${i + 2}.`);
+      }
+    }
+    return { success: true, platform: "threads", notes };
   }
 
   window.CHDrivers.threads = {

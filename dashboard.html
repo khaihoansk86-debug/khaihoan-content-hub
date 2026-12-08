@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=5.5">
+  <link rel="stylesheet" href="/static/styles.css?v=6.0">
 </head>
 <body>
 
@@ -322,6 +322,9 @@
         <div class="shop-nav-tab active" data-subtab="plan" onclick="switchShopSubTab('plan')">
           <i data-lucide="calendar"></i> Kế hoạch &amp; Giao việc Anti
         </div>
+        <div class="shop-nav-tab" data-subtab="channel_metrics" onclick="switchShopSubTab('channel_metrics')">
+          <i data-lucide="trending-up"></i> Chỉ số &amp; Tăng trưởng Page
+        </div>
         <div class="shop-nav-tab" data-subtab="shop_notes" onclick="switchShopSubTab('shop_notes')">
           <i data-lucide="notebook-pen"></i> Ghi chú &amp; Cấu trúc
         </div>
@@ -385,6 +388,7 @@
             </select>
             <select id="filterGroupBy" onchange="onFilterChanged()" class="filter-select" title="Nhóm bảng theo cột">
               <option value="">📑 Nhóm: Không</option>
+              <option value="cluster_id">🧬 Nhóm: Chùm chủ đề</option>
               <option value="status">Nhóm: Trạng thái</option>
               <option value="profile_id">Nhóm: Tiệm / Page</option>
               <option value="pillar">Nhóm: Tuyến bài</option>
@@ -505,10 +509,13 @@
             <input id="docEagleId" type="hidden">
           </div>
 
+          <!-- PLATFORM-NATIVE PRE-BLOCK (E.G. TIKTOK VIDEO SHOOTING SCRIPT, ZERO DROPDOWNS) -->
+          <div id="docPlatformPreMount" style="display:none;flex-direction:column;gap:6px;"></div>
+
           <!-- READING & CAPTION CANVAS (ZERO DROPDOWNS) -->
           <div class="editor-section">
             <div class="editor-toolbar">
-              <span>NỘI DUNG BÀI VIẾT / KỊCH BẢN</span>
+              <span id="docMainContentLabel">NỘI DUNG BÀI VIẾT / KỊCH BẢN</span>
               <div class="char-counter">
                 <span id="charCountBadge" class="char-badge">0 ký tự</span>
                 <span id="threadsLimitBadge" style="font-size:11.5px;color:var(--text-dim);"></span>
@@ -519,9 +526,12 @@
               </div>
             </div>
             <div id="docAuditStrip" class="lint-grid" style="margin-bottom:8px;"></div>
-            <textarea id="docCaption" class="notion-textarea-canvas" style="min-height:480px;" placeholder="Nội dung bài đăng hoặc kịch bản Video..."></textarea>
+            <textarea id="docCaption" class="notion-textarea-canvas" style="min-height:420px;" placeholder="Nội dung bài đăng..."></textarea>
             <div id="docPreviewBox" class="preview-box"></div>
           </div>
+
+          <!-- PLATFORM-NATIVE POST-BLOCK (THREADS CHAIN / FB FIRST COMMENT / IG SLIDE NOTES, ZERO DROPDOWNS) -->
+          <div id="docPlatformPostMount" style="display:none;flex-direction:column;gap:8px;"></div>
         </div>
 
         <!-- RIGHT COLUMN (~38%): VISUAL IMAGE / VIDEO STAGE (EAGLE LOCAL-FIRST) + COMMENTS -->
@@ -1208,12 +1218,12 @@
 
   <div id="toast"></div>
 
-  <script src="/static/js/core_content.js?v=5.5"></script>
-  <script src="/static/js/studio.js?v=5.5"></script>
-  <script src="/static/js/review.js?v=5.5"></script>
-  <script src="/static/js/operation.js?v=5.5"></script>
-  <script src="/static/js/dev.js?v=5.5"></script>
-  <script src="/static/js/admin.js?v=5.5"></script>
-  <script src="/static/js/notes.js?v=5.5"></script>
+  <script src="/static/js/core_content.js?v=6.0"></script>
+  <script src="/static/js/studio.js?v=6.0"></script>
+  <script src="/static/js/review.js?v=6.0"></script>
+  <script src="/static/js/operation.js?v=6.0"></script>
+  <script src="/static/js/dev.js?v=6.0"></script>
+  <script src="/static/js/admin.js?v=6.0"></script>
+  <script src="/static/js/notes.js?v=6.0"></script>
 </body>
 </html>

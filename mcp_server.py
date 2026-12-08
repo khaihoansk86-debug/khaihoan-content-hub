@@ -99,6 +99,7 @@ TOOLS: list[types.Tool] = [
                 "brand_voice": {"type": "string"},
                 "accounts": {"type": "object", "description": "VD: {\"fb\":\"Tên Page\",\"ig\":\"@handle\",\"threads\":\"@handle\"}"},
                 "urls": {"type": "object"},
+                "channels": {"type": "array", "items": {"type": "object"}, "description": "Danh sách kênh chi tiết {id, platform, name, url, persona, device_id, chrome_profile_dir, active}"},
             },
             "required": ["profile_id", "name", "chrome_profile_dir"],
             "additionalProperties": False,
@@ -157,11 +158,14 @@ TOOLS: list[types.Tool] = [
                 "post_id": {"type": "string"},
                 "profile_id": {"type": "string"},
                 "platform": {"type": "string", "enum": ["fb", "ig", "threads", "tiktok", "web"]},
+                "channel_id": {"type": "string", "description": "ID kênh/page cụ thể trong Dự án"},
                 "title": {"type": "string"},
                 "caption": {"type": "string"},
                 "pillar": {"type": "string", "description": "Tuyến bài: knowledge | before_after | trend | promo | lifestyle"},
+                "post_format": {"type": "string", "enum": list(hub.VALID_FORMATS)},
                 "eagle_id": {"type": "string"},
                 "image_path": {"type": "string"},
+                "media": {"type": "array", "items": {"type": "object"}},
                 "scheduled_date": {"type": "string"},
                 "scheduled_time": {"type": "string"},
                 "status": {"type": "string", "enum": list(hub.VALID_STATUSES)},
@@ -169,6 +173,12 @@ TOOLS: list[types.Tool] = [
                 "next_actor": {"type": "string", "enum": list(hub.VALID_NEXT_ACTORS), "description": "Lượt xử lý tiếp theo: human | anti | gpt | done"},
                 "handoff_note": {"type": "string", "description": "Tóm tắt ngắn việc vừa làm để bên tiếp theo đọc và làm tiếp"},
                 "angle_note": {"type": "string", "description": "Góc tiếp cận / Công thức / Tone riêng của bài này (override mặc định Page khi cần đổi hướng)"},
+                "cluster_id": {"type": "string", "description": "Mã Chùm chủ đề (vd: KH-C01) gom các biến thể đa kênh cùng 1 hạt giống nội dung"},
+                "cluster_topic": {"type": "string", "description": "Tên chủ đề gốc của chùm bài"},
+                "platform_meta": {
+                    "type": "object",
+                    "description": "Cấu trúc native từng nền tảng: {thread_parts:[...], first_comment:'...', video_script:'...', slide_notes:[...]}",
+                },
                 "notes": {"type": "string"},
             },
             "required": ["profile_id", "platform"],
@@ -197,6 +207,7 @@ TOOLS: list[types.Tool] = [
             "properties": {
                 "date": {"type": "string", "description": "YYYY-MM-DD (để trống = tất cả)"},
                 "profile_id": {"type": "string", "description": "Tiệm cần duyệt (để trống = tất cả)"},
+                "cluster_id": {"type": "string", "description": "Mã chùm chủ đề cần duyệt đồng loạt (vd: KH-C01)"},
                 "only_review": {"type": "boolean", "description": "Chỉ duyệt bài review (true) hay cả draft (false)"},
             },
             "additionalProperties": False,
@@ -444,6 +455,12 @@ TOOLS: list[types.Tool] = [
                 "title": {"type": "string"},
                 "caption": {"type": "string"},
                 "angle_note": {"type": "string"},
+                "cluster_id": {"type": "string"},
+                "cluster_topic": {"type": "string"},
+                "platform_meta": {
+                    "type": "object",
+                    "description": "Cấu trúc native: {thread_parts:[...], first_comment:'...', video_script:'...', slide_notes:[...]}",
+                },
                 "notes": {"type": "string"},
             },
             "required": ["post_id", "next_actor"],
@@ -523,6 +540,53 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_spawn_topic_cluster",
+        description=(
+            "Chống Kiệt Sức Content (1-Seed -> Đa Kênh Native): Từ 1 hạt giống chủ đề (topic), tự động sinh khung chùm bài "
+            "cho mọi Page/Kênh của Dự án (chung mã cluster_id như KH-C01), tự gán Vai diễn riêng (persona) từng kênh để không trùng giọng "
+            "khi chạy 3-4 Page cùng nền tảng, và tạo sẵn cấu trúc native (Threads chuỗi nhiều tầng, FB tách First Comment, TikTok tách Kịch bản quay & Caption, IG Slide)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "ID hoặc Mã dự án (vd: khai_hoan, #KH)"},
+                "topic": {"type": "string", "description": "Chủ đề gốc / Hạt giống nội dung của chùm bài"},
+                "scheduled_date": {"type": "string", "description": "YYYY-MM-DD (để trống = hôm nay)"},
+                "pillar": {"type": "string", "description": "knowledge | before_after | trend | promo | lifestyle"},
+                "platforms": {"type": "array", "items": {"type": "string"}, "description": "Lọc nền tảng cần sinh (để trống = mọi kênh active)"},
+                "channel_ids": {"type": "array", "items": {"type": "string"}, "description": "Lọc danh sách channel_id cụ thể (để trống = mọi kênh active)"},
+                "variants": {"type": "array", "items": {"type": "object"}, "description": "Tùy chọn: danh sách biến thể viết sẵn [{platform, channel_id, title, caption, platform_meta}]"},
+                "status": {"type": "string", "enum": list(hub.VALID_STATUSES)},
+                "owner_agent": {"type": "string"},
+                "next_actor": {"type": "string", "enum": list(hub.VALID_NEXT_ACTORS)},
+            },
+            "required": ["profile_id", "topic"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_get_channel_metrics",
+        description=(
+            "Theo dõi chỉ số & tăng trưởng hằng ngày của từng Page/Kênh (Followers, Views, Likes, tần suất bài đăng 7 ngày, "
+            "biến động 1 ngày & 7 ngày, chuỗi lịch sử 14 ngày và cảnh báo kênh chậm bài). "
+            "Có thể truyền record_items để AI hoặc hệ thống ghi nhận snapshot chỉ số mới."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "ID hoặc Mã dự án (để trống = xem tất cả dự án)"},
+                "days": {"type": "integer", "description": "Số ngày lịch sử chuỗi thời gian (mặc định 14)"},
+                "snapshot_date": {"type": "string", "description": "YYYY-MM-DD khi truyền record_items (để trống = hôm nay)"},
+                "record_items": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Tùy chọn: danh sách {channel_id, platform, channel_name, followers, views, likes, posts_count, engagement, notes} để lưu chỉ số",
+                },
+            },
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 
@@ -541,6 +605,7 @@ async def _dispatch_async(name: str, args: dict) -> object:
             brand_voice=args.get("brand_voice", ""),
             accounts=args.get("accounts"),
             urls=args.get("urls"),
+            channels=args.get("channels"),
         )
         await broadcast_event("profiles_updated", res)
         return res
@@ -559,15 +624,21 @@ async def _dispatch_async(name: str, args: dict) -> object:
             caption=args.get("caption", ""),
             title=args.get("title", ""),
             pillar=args.get("pillar", "knowledge"),
+            post_format=args.get("post_format", "single_image"),
             eagle_id=args.get("eagle_id", ""),
             image_path=args.get("image_path", ""),
+            media=args.get("media"),
             scheduled_date=args.get("scheduled_date", ""),
             scheduled_time=args.get("scheduled_time", "09:00"),
             status=args.get("status", "draft"),
             owner_agent=args.get("owner_agent", "anti"),
+            channel_id=args.get("channel_id", ""),
             next_actor=args.get("next_actor", ""),
             handoff_note=args.get("handoff_note", ""),
             angle_note=args.get("angle_note", ""),
+            cluster_id=args.get("cluster_id", ""),
+            cluster_topic=args.get("cluster_topic", ""),
+            platform_meta=args.get("platform_meta"),
             notes=args.get("notes", ""),
             post_id=args.get("post_id", ""),
         )
@@ -582,6 +653,7 @@ async def _dispatch_async(name: str, args: dict) -> object:
             date_str=args.get("date", ""),
             profile_id=args.get("profile_id", ""),
             only_review=bool(args.get("only_review", True)),
+            cluster_id=args.get("cluster_id", ""),
         )
         await broadcast_event("posts_updated", res)
         return res
@@ -730,6 +802,9 @@ async def _dispatch_async(name: str, args: dict) -> object:
             caption=args.get("caption", ""),
             angle_note=args.get("angle_note", ""),
             notes=args.get("notes", ""),
+            platform_meta=args.get("platform_meta"),
+            cluster_id=args.get("cluster_id", ""),
+            cluster_topic=args.get("cluster_topic", ""),
         )
         audit = hub.audit_post_content(res.get("caption", ""), res["platform"])
         res["audit"] = audit
@@ -737,6 +812,41 @@ async def _dispatch_async(name: str, args: dict) -> object:
             res["platform_warnings"] = audit["warnings"]
         await broadcast_event("posts_updated", res)
         return res
+    if name == "hub_spawn_topic_cluster":
+        res = hub.spawn_topic_cluster(
+            profile_id=args["profile_id"],
+            topic=args["topic"],
+            variants=args.get("variants") if isinstance(args.get("variants"), list) else None,
+            scheduled_date=args.get("scheduled_date", ""),
+            pillar=args.get("pillar", "knowledge"),
+            platforms=args.get("platforms") if isinstance(args.get("platforms"), list) else None,
+            channel_ids=args.get("channel_ids") if isinstance(args.get("channel_ids"), list) else None,
+            status=args.get("status", "draft"),
+            owner_agent=args.get("owner_agent", "anti"),
+            next_actor=args.get("next_actor", "anti"),
+        )
+        await broadcast_event("posts_updated", {"cluster_id": res["cluster_id"], "created_count": res["created_count"]})
+        return res
+    if name == "hub_get_channel_metrics":
+        rec_items = args.get("record_items")
+        recorded = None
+        if isinstance(rec_items, list) and rec_items:
+            if not args.get("profile_id"):
+                raise ValueError("Cần truyền profile_id khi ghi nhận record_items.")
+            recorded = hub.record_channel_metrics_snapshot(
+                profile_id=args["profile_id"],
+                items=rec_items,
+                snapshot_date=args.get("snapshot_date", ""),
+                source="mcp_agent",
+            )
+            await broadcast_event("devices_updated", {"metrics_recorded": recorded["recorded_count"]})
+        dash = hub.get_channel_metrics_dashboard(
+            profile_id=args.get("profile_id", ""),
+            days=int(args.get("days", 14)),
+        )
+        if recorded:
+            dash["recorded"] = recorded
+        return dash
     if name == "hub_list_connected_chromes":
         return {"devices": hub.list_device_bindings()}
     if name == "hub_get_telemetry_report":
@@ -1058,6 +1168,7 @@ async def api_state(request):
         "all_profiles_admin": all_profiles if auth.can_manage_users(user) else [],
         "devices": devices,
         "telemetry": _filter_telemetry_for_user(user, hub.get_telemetry_report()) if has_content else {},
+        "channel_metrics": _filter_channel_metrics_for_user(user, hub.get_channel_metrics_dashboard(days=14)) if has_content else {},
         "skills": hub.list_platform_skills() if has_content else [],
         "knowledge_categories": hub.list_knowledge_categories() if has_content else [],
         "knowledge": hub.list_knowledge() if has_content else [],
@@ -1080,10 +1191,17 @@ async def api_profiles(request):
     user, err = _require_user(request)
     if err:
         return err
-    if not auth.can_manage_profiles(user):
-        return JSONResponse({"error": "Bạn không có quyền thêm/sửa cấu hình Tiệm."}, status_code=403)
     try:
         body = await request.json()
+        pid = str(body.get("id") or "").strip()
+        is_mgr = auth.can_manage_profiles(user)
+        if not is_mgr:
+            known_pids = {p["id"] for p in hub.list_profiles()}
+            if not pid or pid not in known_pids or not auth.can_access_profile(user, pid):
+                return JSONResponse({"error": "Bạn không có quyền thêm/sửa cấu hình Dự án này."}, status_code=403)
+            # Non-manager Content staff cannot alter project ownership
+            body = dict(body)
+            body.pop("owner_user_ids", None)
         res = hub.upsert_profile(
             profile_id=body["id"],
             name=body["name"],
@@ -1094,9 +1212,9 @@ async def api_profiles(request):
             accounts=body.get("accounts"),
             urls=body.get("urls"),
             channels=body.get("channels"),
-            owner_user_ids=body.get("owner_user_ids"),
+            owner_user_ids=body.get("owner_user_ids") if is_mgr else None,
         )
-        if isinstance(body.get("owner_user_ids"), list):
+        if is_mgr and isinstance(body.get("owner_user_ids"), list):
             res = hub.set_profile_owners(res["id"], body["owner_user_ids"])
         hub.log_activity(user["display_name"], "upsert_profile", "profile", res["id"], f"Cập nhật dự án {res['name']}", user_id=user["id"])
         await broadcast_event("profiles_updated", res)
@@ -1252,6 +1370,9 @@ async def api_posts(request):
             next_actor=body.get("next_actor", ""),
             handoff_note=body.get("handoff_note", ""),
             angle_note=body.get("angle_note", ""),
+            cluster_id=body.get("cluster_id", ""),
+            cluster_topic=body.get("cluster_topic", ""),
+            platform_meta=body.get("platform_meta"),
             post_id=body.get("id", ""),
         )
         hub.log_activity(user["display_name"], "create_post", "post", res["id"], f"Tạo bài '{res['title'] or 'Chưa có tiêu đề'}' ({res['platform']})", user_id=user["id"])
@@ -1274,16 +1395,65 @@ async def api_posts_batch_approve(request):
     if err:
         return err
     if not auth.can_approve_posts(user):
-        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới có quyền phê duyệt bài."}, status_code=403)
+        return JSONResponse({"error": "Bạn không có quyền phê duyệt bài."}, status_code=403)
     try:
         body = await request.json() if await request.body() else {}
-        res = hub.batch_approve_posts(
-            date_str=body.get("date", ""),
-            profile_id=body.get("profile_id", ""),
-            only_review=bool(body.get("only_review", True)),
-        )
-        hub.log_activity(user["display_name"], "batch_approve", "post", body.get("profile_id", "all"), f"Duyệt nhanh {res['approved_count']} bài", user_id=user["id"])
+        req_pid = str(body.get("profile_id") or "").strip()
+        req_cluster = str(body.get("cluster_id") or "").strip()
+        if req_pid and not auth.can_access_profile(user, req_pid):
+            return JSONResponse({"error": "Bạn không có quyền duyệt bài của Dự án này."}, status_code=403)
+        if not req_pid and user["role"] not in ("admin", "manager"):
+            allowed = [p["id"] for p in hub.list_profiles() if auth.can_access_profile(user, p["id"])]
+            total = 0
+            for pid in allowed:
+                sub = hub.batch_approve_posts(
+                    date_str=body.get("date", ""),
+                    profile_id=pid,
+                    only_review=bool(body.get("only_review", True)),
+                    cluster_id=req_cluster,
+                )
+                total += sub["approved_count"]
+            res = {"approved_count": total, "date": body.get("date", ""), "profile_id": ",".join(allowed), "cluster_id": req_cluster}
+        else:
+            res = hub.batch_approve_posts(
+                date_str=body.get("date", ""),
+                profile_id=req_pid,
+                only_review=bool(body.get("only_review", True)),
+                cluster_id=req_cluster,
+            )
+        hub.log_activity(user["display_name"], "batch_approve", "post", req_pid or req_cluster or "all", f"Duyệt nhanh {res['approved_count']} bài", user_id=user["id"])
         await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_clusters_spawn(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "content"):
+        return JSONResponse({"error": "Tài khoản không có quyền điều phối Content."}, status_code=403)
+    try:
+        body = await request.json()
+        pid = str(body.get("profile_id") or "").strip()
+        if not pid or not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Bạn không có quyền tạo chùm bài trên Dự án này."}, status_code=403)
+        res = hub.spawn_topic_cluster(
+            profile_id=pid,
+            topic=str(body.get("topic") or "").strip(),
+            scheduled_date=str(body.get("scheduled_date") or ""),
+            pillar=str(body.get("pillar") or "knowledge"),
+            platforms=body.get("platforms") if isinstance(body.get("platforms"), list) else None,
+            channel_ids=body.get("channel_ids") if isinstance(body.get("channel_ids"), list) else None,
+            status=str(body.get("status") or "draft"),
+            owner_agent=str(body.get("owner_agent") or "anti"),
+            next_actor=str(body.get("next_actor") or "anti"),
+            assignee_id=user["id"],
+        )
+        hub.log_activity(user["display_name"], "spawn_cluster", "cluster", res["cluster_id"], f"Sinh chùm '{res['cluster_topic']}' ({res['created_count']} bài)", user_id=user["id"])
+        await broadcast_event("posts_updated", {"cluster_id": res["cluster_id"], "created_count": res["created_count"]})
+        await broadcast_event("message_created", {"cluster_id": res["cluster_id"]})
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -2148,6 +2318,110 @@ def _filter_telemetry_for_user(user: dict[str, Any], report: dict[str, Any]) -> 
     return {**report, "profiles": visible_profiles}
 
 
+def _filter_channel_metrics_for_user(user: dict[str, Any], dash: dict[str, Any]) -> dict[str, Any]:
+    if auth.can_manage_users(user):
+        return dash
+    visible_channels = [c for c in (dash.get("channels") or []) if auth.can_access_profile(user, c.get("profile_id", ""))]
+    summary = {
+        "total_channels": len(visible_channels),
+        "tracked_channels": sum(1 for c in visible_channels if c.get("has_metrics")),
+        "total_followers": sum(int(c.get("followers", 0)) for c in visible_channels),
+        "total_followers_delta_7d": sum(int(c.get("delta_7d", {}).get("followers", 0)) for c in visible_channels),
+        "total_views": sum(int(c.get("views", 0)) for c in visible_channels),
+        "total_views_delta_7d": sum(int(c.get("delta_7d", {}).get("views", 0)) for c in visible_channels),
+        "total_likes": sum(int(c.get("likes", 0)) for c in visible_channels),
+        "total_posts_7d": sum(int(c.get("posts_7d", 0)) for c in visible_channels),
+        "growing_channels": sum(1 for c in visible_channels if c.get("health") == "growing"),
+        "under_posting_channels": sum(1 for c in visible_channels if c.get("health") == "under_posting"),
+    }
+    return {**dash, "summary": summary, "channels": visible_channels}
+
+
+async def api_metrics_channels_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "").strip()
+    days = int(request.query_params.get("days", 14) or 14)
+    if pid and not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền xem chỉ số của Dự án này."}, status_code=403)
+    dash = hub.get_channel_metrics_dashboard(profile_id=pid, days=days)
+    return JSONResponse(_filter_channel_metrics_for_user(user, dash))
+
+
+async def api_metrics_channels_record(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        pid = str(body.get("profile_id") or "").strip()
+        if not pid or not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền cập nhật chỉ số Dự án này."}, status_code=403)
+        items = body.get("items")
+        if not isinstance(items, list) and body.get("channel_id"):
+            items = [body]
+        res = hub.record_channel_metrics_snapshot(
+            profile_id=pid,
+            items=items or [],
+            snapshot_date=str(body.get("snapshot_date") or ""),
+            source=str(body.get("source") or f"manual:{user['username']}"),
+        )
+        hub.log_activity(user["display_name"], "record_metrics", "profile", pid, f"Ghi nhận chỉ số {res['recorded_count']} kênh", user_id=user["id"])
+        await broadcast_event("devices_updated", {"metrics_recorded": res["recorded_count"], "profile_id": pid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_metrics_trigger_scrape(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        if pid and not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền quét chỉ số Dự án này."}, status_code=403)
+        open_bg = bool(body.get("open_background", True))
+        all_devs = hub.list_device_bindings()
+        target_devs = []
+        if pid:
+            prof = hub.get_profile(pid)
+            routed_ids = {str(ch.get("device_id") or "") for ch in (prof.get("channels") or []) if ch.get("device_id")}
+            target_devs = [
+                d for d in all_devs
+                if d.get("is_online") and (d.get("profile_id") == pid or d.get("device_id") in routed_ids)
+            ]
+        else:
+            target_devs = [
+                d for d in all_devs
+                if d.get("is_online") and (not d.get("profile_id") or auth.can_access_profile(user, d["profile_id"]))
+            ]
+        queued = []
+        for d in target_devs:
+            cmd = hub.enqueue_ext_command(
+                action="scrape_channel_data",
+                payload={"open_background": open_bg, "profile_id": pid or d.get("profile_id", "")},
+                device_id=d["device_id"],
+                profile_id=pid or d.get("profile_id", ""),
+                created_by=user["username"],
+            )
+            queued.append({"device_id": d["device_id"], "machine_label": d.get("machine_label", ""), "command_id": cmd["id"]})
+        return JSONResponse({
+            "ok": True,
+            "queued_count": len(queued),
+            "queued": queued,
+            "note": (
+                f"Đã gửi lệnh cào chỉ số Page xuống {len(queued)} Chrome Profile đang online."
+                if queued else
+                "Chưa có Chrome Profile nào của Dự án đang mở Extension online. Hãy mở Chrome có cài Content Hub Extension."
+            ),
+        })
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 async def api_telemetry_report(request):
     user, err = _require_user(request)
     if err:
@@ -2539,6 +2813,10 @@ routes = [
     Route("/api/profiles/open", api_profile_open, methods=["POST"]),
     Route("/api/profiles/{pid}/detect", api_profile_detect, methods=["POST"]),
     Route("/api/anti/dispatch", api_anti_dispatch, methods=["POST"]),
+    Route("/api/clusters/spawn", api_clusters_spawn, methods=["POST"]),
+    Route("/api/metrics/channels", api_metrics_channels_get, methods=["GET"]),
+    Route("/api/metrics/record", api_metrics_channels_record, methods=["POST"]),
+    Route("/api/metrics/trigger-scrape", api_metrics_trigger_scrape, methods=["POST"]),
     Route("/api/posts", api_posts, methods=["POST"]),
     Route("/api/posts/batch", api_posts_batch_create, methods=["POST"]),
     Route("/api/posts/trash", api_posts_trash, methods=["GET"]),
