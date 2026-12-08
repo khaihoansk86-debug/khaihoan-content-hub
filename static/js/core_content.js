@@ -2714,6 +2714,75 @@ const $ = id => document.getElementById(id);
       copyRefCode(projRef, projRef);
     };
 
+    window.quickSetCurrentDocStatus = async newStatus => {
+      if (!ACTIVE_DOC_ID) return;
+      try {
+        $('docStatus').value = newStatus;
+        await autoSaveDoc();
+        toast(newStatus === 'approved' ? '✅ Đã duyệt bài viết!' : '↩️ Đã chuyển bài về trạng thái Cần sửa (Bản nháp)');
+        await loadData();
+        const refreshed = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
+        if (refreshed) populateSidePeek(refreshed);
+      } catch (e) { toast(e.message); }
+    };
+
+    function renderDocReadonlyInfoBar() {
+      const bar = $('docReadonlyInfoBar');
+      const extraBox = $('docReadonlyExtraNotes');
+      const pid = $('docProfile')?.value || '';
+      const prof = (STATE.profiles || []).find(x => x.id === pid);
+      const { channel_id: chId, platform: platCode } = _extractChannelAndPlatformFromSelect();
+      const ch = (prof?.channels || []).find(c => c.id === chId);
+      const plat = platCode || 'fb';
+      const st = $('docStatus')?.value || 'draft';
+      const stMeta = STATUS_MAP[st] || { label: st };
+      const pillar = $('docPillar')?.value || 'knowledge';
+      const pillarLabel = PILLAR_MAP[pillar] || 'Chuyên môn';
+      const dStr = $('docDate')?.value || '';
+      const tStr = $('docTime')?.value || '';
+      const fmtLabel = $('docAutoFormatTag')?.textContent || '📝 Chỉ chữ';
+      const assigneeId = $('docAssignee')?.value || '';
+      const assigneeUser = (STATE.users || []).find(u => u.id === assigneeId);
+      const owner = $('docOwnerAgent')?.value || 'human';
+      const sourceLabel = assigneeUser
+        ? `👤 ${assigneeUser.display_name}`
+        : (owner === 'anti' ? '🤖 Anti' : (owner === 'gpt' ? '💬 GPT' : '👤 Nhân sự'));
+
+      if ($('btnApproveDocTop')) {
+        $('btnApproveDocTop').style.display = ['approved', 'filled', 'posted'].includes(st) ? 'none' : 'inline-flex';
+      }
+      if ($('btnNeedFixDocTop')) {
+        $('btnNeedFixDocTop').style.display = ['review', 'approved'].includes(st) ? 'inline-flex' : 'none';
+      }
+
+      if (bar) {
+        const chText = ch ? _compactChannelName(ch.name, 34) : ((_PLAT_META[plat] || {}).label || plat.toUpperCase());
+        bar.innerHTML = `
+          <span class="pill status-${esc(st)}"><span class="status-dot"></span> ${esc(stMeta.label)}</span>
+          <span style="display:inline-flex;align-items:center;gap:6px;" title="${esc(ch ? ch.name : chText)}">
+            <span class="pill ${esc(plat)}">${esc(plat.toUpperCase())}</span>
+            <strong style="font-size:12.5px;color:var(--text);">${esc(chText)}</strong>
+          </span>
+          ${dStr ? `<span class="doc-auto-chip">📅 ${esc(dStr)}${tStr ? ` · ${esc(tStr)}` : ''}</span>` : ''}
+          <span class="doc-auto-chip">${esc(fmtLabel)}</span>
+          <span class="doc-auto-chip">🏛️ ${esc(pillarLabel)}</span>
+          <span class="doc-auto-chip">${esc(sourceLabel)}</span>
+        `;
+      }
+
+      if (extraBox) {
+        const angle = ($('docAngleNote')?.value || '').trim();
+        const notes = ($('docNotes')?.value || '').trim();
+        const purl = ($('docPostUrl')?.value || '').trim();
+        const lines = [];
+        if (angle) lines.push(`<div><strong style="color:#c4b5fd;">🎯 Định hướng:</strong> ${esc(angle)}</div>`);
+        if (notes) lines.push(`<div><strong style="color:#fcd34d;">📌 Ghi chú duyệt:</strong> ${esc(notes)}</div>`);
+        if (purl) lines.push(`<div><strong style="color:#6ee7b7;">🔗 Đã đăng tại:</strong> <a href="${esc(purl)}" target="_blank" style="color:#93c5fd;">${esc(purl)}</a></div>`);
+        extraBox.style.display = lines.length ? 'flex' : 'none';
+        extraBox.innerHTML = lines.join('');
+      }
+    }
+
     function updateDocStudioBadges() {
       const pid = $('docProfile')?.value || '';
       const prof = (STATE.profiles || []).find(x => x.id === pid);
@@ -2732,6 +2801,7 @@ const $ = id => document.getElementById(id);
         $('docStudioTargetBadge').textContent = targetLabel;
       }
       _syncAutoDocFormat();
+      renderDocReadonlyInfoBar();
     }
 
     function populateSidePeek(p) {
@@ -2903,6 +2973,7 @@ const $ = id => document.getElementById(id);
       if (!CURRENT_DOC_MEDIA.length) {
         if (wrap) wrap.style.display = 'none';
         _syncAutoDocFormat();
+        renderDocReadonlyInfoBar();
         if (stage) {
           stage.innerHTML = `
             <div style="padding:24px 16px;text-align:center;color:var(--text-dim);font-size:12px;line-height:1.55;">
@@ -2973,6 +3044,7 @@ const $ = id => document.getElementById(id);
         }
       }
       _syncAutoDocFormat();
+      renderDocReadonlyInfoBar();
 
       // 2. Render Thumbnail Strip (always shown when >= 1 item so user can reorder/delete or switch slides)
       if (wrap && grid) {
