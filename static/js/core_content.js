@@ -2611,13 +2611,90 @@ const $ = id => document.getElementById(id);
       ACTIVE_DOC_ID = null;
     }
 
-    function populateChannelSelect(profileId, selectedChannelId = '') {
+    function populateChannelSelect(profileId, selectedChannelId = '', currentPlat = 'fb') {
       const sel = $('docChannel');
-      if (!sel) return;
+      if (!sel) return '';
       const prof = STATE.profiles.find(x => x.id === profileId);
-      const channels = prof?.channels || [];
-      sel.innerHTML = '<option value="">-- Kênh mặc định theo Nền tảng --</option>' +
-        channels.map(c => `<option value="${esc(c.id)}" data-plat="${esc(c.platform)}" ${c.id === selectedChannelId ? 'selected' : ''}>[${c.platform.toUpperCase()}] ${esc(c.name)}</option>`).join('');
+      const channels = _sortChannelsLogical((prof?.channels || []).filter(c => c.active !== false), []);
+
+      // Auto-lock to the single channel of currentPlat if post didn't have channel_id yet
+      let targetVal = selectedChannelId || '';
+      if (!targetVal && channels.length) {
+        const samePlat = channels.filter(c => c.platform === currentPlat);
+        if (samePlat.length === 1) targetVal = samePlat[0].id;
+      }
+      if (!targetVal) {
+        targetVal = `__plat__:${currentPlat || 'fb'}`;
+      }
+
+      const chOpts = channels.map(c => {
+        const meta = _PLAT_META[c.platform] || { ico: '📱', short: c.platform.toUpperCase() };
+        const shortName = _compactChannelName(c.name, 28);
+        return `<option value="${esc(c.id)}" data-plat="${esc(c.platform)}" ${c.id === targetVal ? 'selected' : ''}>${meta.ico} ${meta.short}: ${esc(shortName)}</option>`;
+      }).join('');
+
+      const platFallbackOpts = _PLAT_ORDER.map(pl => {
+        const meta = _PLAT_META[pl];
+        const val = `__plat__:${pl}`;
+        return `<option value="${val}" data-plat="${pl}" ${val === targetVal ? 'selected' : ''}>${meta.ico} ${meta.label} (Chung)</option>`;
+      }).join('');
+
+      sel.innerHTML = (chOpts ? `<optgroup label="Page / Kênh của dự án">${chOpts}</optgroup>` : '') +
+        `<optgroup label="Theo nền tảng chung">${platFallbackOpts}</optgroup>`;
+      sel.value = targetVal;
+      return targetVal;
+    }
+
+    function _extractChannelAndPlatformFromSelect() {
+      const raw = $('docChannel')?.value || '';
+      if (raw.startsWith('__plat__:')) {
+        return { channel_id: '', platform: raw.split(':')[1] || 'fb' };
+      }
+      const pid = $('docProfile')?.value || '';
+      const prof = (STATE.profiles || []).find(x => x.id === pid);
+      const matched = (prof?.channels || []).find(c => c.id === raw);
+      const optPlat = $('docChannel')?.selectedOptions?.[0]?.dataset?.plat;
+      return {
+        channel_id: raw,
+        platform: matched?.platform || optPlat || $('docPlatform')?.value || 'fb',
+      };
+    }
+
+    function _syncAutoDocFormat() {
+      const plat = $('docPlatform')?.value || 'fb';
+      const hasVid = CURRENT_DOC_MEDIA.some(m => m.type === 'video');
+      const cnt = CURRENT_DOC_MEDIA.length;
+      let fmt = 'text_only';
+      let label = '📝 Chỉ chữ';
+      if (hasVid) {
+        fmt = 'video_reels';
+        label = cnt > 1 ? `🎬 Video (${cnt})` : '🎬 Video / Reels';
+      } else if (plat === 'web' && cnt <= 1) {
+        fmt = 'seo_article';
+        label = '🌐 Bài Web';
+      } else if (cnt > 1) {
+        fmt = 'carousel';
+        label = `🗂️ ${cnt} ảnh`;
+      } else if (cnt === 1) {
+        fmt = 'single_image';
+        label = '🖼️ 1 ảnh';
+      }
+      if ($('docFormat')) $('docFormat').value = fmt;
+      if ($('docAutoFormatTag')) $('docAutoFormatTag').textContent = label;
+
+      const srcTag = $('docAutoSourceTag');
+      const owner = $('docOwnerAgent')?.value || 'human';
+      if (srcTag) {
+        if (owner === 'anti') {
+          srcTag.style.display = 'inline-flex';
+          srcTag.textContent = '🤖 Anti';
+        } else if (owner === 'gpt') {
+          srcTag.style.display = 'inline-flex';
+          srcTag.textContent = '💬 GPT';
+        } else {
+          srcTag.style.display = 'none';
+        }
+      }
     }
 
     window.copyCurrentDocRefCode = (withTitle = false) => {
@@ -2640,35 +2717,32 @@ const $ = id => document.getElementById(id);
     function updateDocStudioBadges() {
       const pid = $('docProfile')?.value || '';
       const prof = (STATE.profiles || []).find(x => x.id === pid);
-      const chId = $('docChannel')?.value || '';
+      const { channel_id: chId, platform: platCode } = _extractChannelAndPlatformFromSelect();
       const ch = (prof?.channels || []).find(c => c.id === chId);
-      const plat = ($('docPlatform')?.value || 'fb').toUpperCase();
+      const plat = (platCode || 'fb').toUpperCase();
       const onlineDev = (STATE.devices || []).find(d => d.profile_id === pid && d.is_online);
       const curPost = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
       const postRef = _formatPostRef(curPost || {}, prof);
-      const projRef = _formatProjRef(prof);
 
       if ($('docHeaderRefPill')) $('docHeaderRefPill').textContent = postRef;
-      if ($('docRefCodeBadge')) $('docRefCodeBadge').textContent = postRef;
-      if ($('docRefHintInline')) $('docRefHintInline').textContent = postRef;
-      if ($('docProjectCodeBadge')) $('docProjectCodeBadge').textContent = `Dự án: ${projRef}`;
 
       if ($('docStudioTargetBadge')) {
-        const chName = ch ? _compactChannelName(ch.name, 28) : plat;
+        const chName = ch ? _compactChannelName(ch.name, 26) : plat;
         const targetLabel = `${prof ? prof.name : pid} → ${chName}${onlineDev ? ` · 🟢 ${getDeviceMachineName(onlineDev)}` : ''}`;
         $('docStudioTargetBadge').textContent = targetLabel;
       }
+      _syncAutoDocFormat();
     }
 
     function populateSidePeek(p) {
       $('docProfile').innerHTML = STATE.profiles.map(pr => `<option value="${esc(pr.id)}" ${pr.id === p.profile_id ? 'selected' : ''}>${esc(pr.name)}</option>`).join('');
       $('docProfile').value = p.profile_id || '';
-      populateChannelSelect(p.profile_id, p.channel_id || '');
-      if ($('docChannel')) $('docChannel').value = p.channel_id || '';
+      populateChannelSelect(p.profile_id, p.channel_id || '', p.platform || 'fb');
+      const synced = _extractChannelAndPlatformFromSelect();
+      $('docPlatform').value = synced.platform || p.platform || 'fb';
       $('docAssignee').innerHTML = '<option value="">-- Chưa phân công --</option>' + (STATE.users || []).map(u => `<option value="${esc(u.id)}" ${u.id === p.assignee_id ? 'selected' : ''}>${esc(u.display_name)} (${esc(u.role)})</option>`).join('');
       $('docAssignee').value = p.assignee_id || '';
       $('docTitle').value = p.title || '';
-      $('docPlatform').value = p.platform || 'fb';
       $('docPillar').value = p.pillar || 'knowledge';
       $('docFormat').value = p.post_format || 'single_image';
       $('docDate').value = p.scheduled_date || '';
@@ -2679,22 +2753,22 @@ const $ = id => document.getElementById(id);
       if ($('docNextActor')) $('docNextActor').value = p.next_actor || (p.status === 'posted' ? 'done' : 'human');
       if ($('docHandoffNote')) $('docHandoffNote').value = p.handoff_note || '';
       if ($('docOpsHandoff')) $('docOpsHandoff').value = p.ops_handoff || '';
-      if ($('docAntiInstruction')) $('docAntiInstruction').value = '';
       $('docCaption').value = p.caption || '';
       $('docImagePath').value = p.image_path || '';
       $('docEagleId').value = p.eagle_id || '';
       $('docNotes').value = p.notes || '';
       $('docPostUrl').value = p.post_url || '';
 
-      document.querySelectorAll('.anti-clone-plat').forEach(cb => {
-        cb.checked = cb.value !== (p.platform || 'fb') && (cb.value === 'threads' || cb.value === 'tiktok');
-      });
+      // Keep extra drawer closed by default unless there is an active review note to read
+      DOC_PROPS_COLLAPSED = !(p.notes && String(p.notes).trim());
+      if ($('docPropsGridWrap')) $('docPropsGridWrap').style.display = DOC_PROPS_COLLAPSED ? 'none' : 'grid';
+      if ($('btnToggleDocProps')) $('btnToggleDocProps').textContent = DOC_PROPS_COLLAPSED ? '⋯ Ghi chú / Mở rộng' : 'Ẩn mở rộng ▴';
 
       CURRENT_DOC_MEDIA = Array.isArray(p.media) ? [...p.media] : [];
       ACTIVE_MEDIA_IDX = 0;
       if ($('docEagleLinkInput')) $('docEagleLinkInput').value = '';
       renderDocMediaGallery();
-      populateDocSkillDropdown(p.platform || 'fb');
+      populateDocSkillDropdown($('docPlatform').value || 'fb');
       renderDocRevisions(p);
       updateCharCounter();
       updateDocStudioBadges();
@@ -2770,14 +2844,14 @@ const $ = id => document.getElementById(id);
     };
 
     let ACTIVE_MEDIA_IDX = 0;
-    let DOC_PROPS_COLLAPSED = false;
+    let DOC_PROPS_COLLAPSED = true;
 
     window.toggleDocPropsCompact = () => {
       DOC_PROPS_COLLAPSED = !DOC_PROPS_COLLAPSED;
       const grid = $('docPropsGridWrap');
       const btn = $('btnToggleDocProps');
       if (grid) grid.style.display = DOC_PROPS_COLLAPSED ? 'none' : 'grid';
-      if (btn) btn.textContent = DOC_PROPS_COLLAPSED ? 'Mở thông tin bài ▾' : 'Thu gọn thông tin ▴';
+      if (btn) btn.textContent = DOC_PROPS_COLLAPSED ? '⋯ Ghi chú / Mở rộng' : 'Ẩn mở rộng ▴';
     };
 
     window.selectActiveMediaSlide = idx => {
@@ -2828,6 +2902,7 @@ const $ = id => document.getElementById(id);
 
       if (!CURRENT_DOC_MEDIA.length) {
         if (wrap) wrap.style.display = 'none';
+        _syncAutoDocFormat();
         if (stage) {
           stage.innerHTML = `
             <div style="padding:24px 16px;text-align:center;color:var(--text-dim);font-size:12px;line-height:1.55;">
@@ -2883,17 +2958,21 @@ const $ = id => document.getElementById(id);
         } else {
           const imgUrl = playSrc || thumbSrc;
           stage.innerHTML = `
-            <img src="${esc(imgUrl)}" alt="" onclick="window.open('${esc(imgUrl)}', '_blank')"
-              onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
-            <div style="display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:22px;text-align:center;">
+            <div style="position:relative;width:100%;display:flex;align-items:center;justify-content:center;">
+              <img src="${esc(imgUrl)}" alt="" onclick="window.open('${esc(imgUrl)}', '_blank')"
+                onerror="this.parentElement.style.display='none'; if(this.parentElement.nextElementSibling) this.parentElement.nextElementSibling.style.display='flex';">
+              ${metaBar}
+            </div>
+            <div style="display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:24px 16px;text-align:center;">
               <span style="font-size:24px;">🖼️</span>
-              <div style="font-size:11.5px;color:var(--text-muted);">${esc(cur.filename || 'Ảnh nằm trên Eagle máy Content')}</div>
+              <div style="font-size:12px;color:var(--text-muted);font-weight:600;">${esc(_compactChannelName(cur.filename || 'File nằm trên máy Content', 34))}</div>
+              <div style="font-size:11px;color:var(--text-dim);">File ảnh gốc nằm trên máy Content (Eagle). Mở từ máy Content để xem hoặc gắn lại từ Kho Eagle.</div>
               ${eagleDeepLink ? `<a href="${esc(eagleDeepLink)}" class="btn-notion" style="text-decoration:none;padding:4px 10px;font-size:11px;">🦅 Mở trong Eagle</a>` : ''}
             </div>
-            ${metaBar}
           `;
         }
       }
+      _syncAutoDocFormat();
 
       // 2. Render Thumbnail Strip (always shown when >= 1 item so user can reorder/delete or switch slides)
       if (wrap && grid) {
@@ -3040,11 +3119,14 @@ const $ = id => document.getElementById(id);
     async function autoSaveDoc() {
       if (!ACTIVE_DOC_ID) return;
       $('autoSaveIndicator').innerHTML = '<span class="pulse-dot"></span> Đang lưu...';
+      const syncedCh = _extractChannelAndPlatformFromSelect();
+      $('docPlatform').value = syncedCh.platform;
+      _syncAutoDocFormat();
       const body = {
         title: $('docTitle').value,
         profile_id: $('docProfile').value,
-        channel_id: $('docChannel')?.value || '',
-        platform: $('docPlatform').value,
+        channel_id: syncedCh.channel_id,
+        platform: syncedCh.platform,
         pillar: $('docPillar').value,
         post_format: $('docFormat').value,
         assignee_id: $('docAssignee').value,
@@ -3065,7 +3147,7 @@ const $ = id => document.getElementById(id);
       };
       try {
         await req(`/api/posts/${ACTIVE_DOC_ID}`, { method: 'PATCH', body: JSON.stringify(body) });
-        $('autoSaveIndicator').innerHTML = '<span class="pulse-dot"></span> Đã tự động lưu';
+        $('autoSaveIndicator').innerHTML = '<span class="pulse-dot"></span> Đã lưu';
       } catch (e) {
         $('autoSaveIndicator').innerHTML = `<span style="color:#f87171;">✕ ${esc(e.message)}</span>`;
         toast(e.message);
@@ -3078,15 +3160,13 @@ const $ = id => document.getElementById(id);
       if (el) {
         el.onchange = () => {
           if (id === 'docProfile') {
-            populateChannelSelect(el.value, '');
+            populateChannelSelect(el.value, '', $('docPlatform')?.value || 'fb');
+          } else if (id === 'docChannel') {
+            const synced = _extractChannelAndPlatformFromSelect();
+            $('docPlatform').value = synced.platform;
+            populateDocSkillDropdown(synced.platform);
           } else if (id === 'docPlatform') {
             populateDocSkillDropdown(el.value);
-          } else if (id === 'docChannel') {
-            const opt = el.selectedOptions[0];
-            if (opt && opt.dataset.plat) {
-              $('docPlatform').value = opt.dataset.plat;
-              populateDocSkillDropdown(opt.dataset.plat);
-            }
           }
           updateCharCounter();
           updateDocStudioBadges();
@@ -4112,23 +4192,46 @@ const $ = id => document.getElementById(id);
     // CREATE NEW DOC
     // -------------------------------------------------------------
     async function createNewPostDoc(defaultDate = '') {
-      const nonShopPages = ['home', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
-      let targetProf = !nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : (STATE.profiles[0]?.id || '');
+      const nonShopPages = ['home', 'it_home', 'fleet', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      const targetProf = !nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : (STATE.profiles[0]?.id || '');
       if (!targetProf) {
-        toast('Hãy tạo ít nhất 1 Tiệm / Profile trước khi thêm bài mới!');
+        toast('Hãy tạo ít nhất 1 Dự án trước khi thêm bài mới!');
         if (typeof promptAddShop === 'function') promptAddShop();
         return;
       }
+      const prof = (STATE.profiles || []).find(p => p.id === targetProf);
+      const activeChs = (prof?.channels || []).filter(c => c.active !== false);
+      let channel_id = '';
+      let platform = 'fb';
+      if (ACTIVE_CHANNEL_ID) {
+        const sel = activeChs.find(c => c.id === ACTIVE_CHANNEL_ID);
+        if (sel) {
+          channel_id = sel.id;
+          platform = sel.platform;
+        }
+      } else if (ACTIVE_PLATFORM_GROUP) {
+        platform = ACTIVE_PLATFORM_GROUP;
+        const same = activeChs.filter(c => c.platform === platform);
+        if (same.length === 1) channel_id = same[0].id;
+      } else if (FILTERS.platform) {
+        platform = FILTERS.platform;
+      } else if (activeChs.length === 1) {
+        channel_id = activeChs[0].id;
+        platform = activeChs[0].platform;
+      }
+
       const today = defaultDate || getLocalDateStr();
       try {
         const newDoc = await req('/api/posts', {
           method: 'POST',
           body: JSON.stringify({
             profile_id: targetProf,
-            platform: 'fb',
+            platform,
+            channel_id,
             title: '',
             caption: '',
-            pillar: 'knowledge',
+            pillar: FILTERS.pillar || 'knowledge',
+            post_format: 'text_only',
             scheduled_date: today,
             scheduled_time: '09:00',
             status: 'draft',

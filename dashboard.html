@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=5.3">
+  <link rel="stylesheet" href="/static/styles.css?v=5.4">
 </head>
 <body>
 
@@ -438,130 +438,103 @@
 
     <div class="peek-studio-body" style="padding:16px 22px 36px;">
       <div class="peek-studio-grid content-media-first">
-        <!-- LEFT COLUMN (PRIMARY ~62%): POST TITLE, COMPACT METADATA & FULL WRITING CANVAS -->
-        <div class="peek-col-editor" style="gap:11px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-            <input id="docTitle" class="doc-title-input" style="font-size:21px;margin:0;flex:1;" placeholder="Tiêu đề bài viết (hoặc đặt Hook mở đầu)...">
-            <button type="button" id="btnToggleDocProps" class="btn-notion" style="padding:3px 8px;font-size:11px;flex-shrink:0;" onclick="toggleDocPropsCompact()">
-              Thu gọn thông tin ▴
+        <!-- LEFT COLUMN (PRIMARY ~62%): TITLE, 1-LINE SLIM BAR & FULL WRITING CANVAS -->
+        <div class="peek-col-editor" style="gap:10px;">
+          <input id="docTitle" class="doc-title-input" style="font-size:22px;margin:0;" placeholder="Tiêu đề bài viết (hoặc đặt Hook mở đầu)...">
+
+          <!-- 1-LINE SLIM CONTEXT STRIP (NO REDUNDANT PROJECT / PLATFORM / FORMAT DROPDOWNS) -->
+          <div class="doc-slim-meta-bar">
+            <select id="docChannel" class="doc-slim-ctrl" style="max-width:255px;font-weight:600;" title="Kênh đăng (tự động nhận diện nền tảng)"></select>
+            <input id="docDate" type="date" class="doc-slim-ctrl" style="width:128px;" title="Ngày đăng">
+            <input id="docTime" type="time" class="doc-slim-ctrl" style="width:88px;" title="Giờ đăng">
+            <select id="docStatus" class="doc-slim-ctrl" style="font-weight:600;" title="Trạng thái bài viết">
+              <option value="idea">💡 Ý tưởng</option>
+              <option value="draft">📝 Bản nháp</option>
+              <option value="review">⏳ Chờ duyệt</option>
+              <option value="approved">✅ Đã duyệt</option>
+              <option value="filled">⚡ Sẵn sàng đăng</option>
+              <option value="posted">🎉 Đã lên sóng</option>
+            </select>
+            <span id="docAutoFormatTag" class="doc-auto-chip" title="Định dạng tự động nhận diện theo Ảnh / Video đính kèm">📝 Chỉ chữ</span>
+            <span id="docAutoSourceTag" class="doc-auto-chip" style="display:none;"></span>
+            <button type="button" id="btnToggleDocProps" class="btn-notion" style="margin-left:auto;padding:3px 9px;font-size:11px;" onclick="toggleDocPropsCompact()" title="Mở ghi chú duyệt, phụ trách hoặc link bài đăng">
+              ⋯ Ghi chú / Mở rộng
             </button>
           </div>
 
-          <div id="docPropsGridWrap" class="props-compact-grid cols-3">
-            <div class="props-compact-item">
-              <label>Dự án Content</label>
-              <select id="docProfile"></select>
-            </div>
-            <div class="props-compact-item">
-              <label>Kênh đăng cụ thể</label>
-              <select id="docChannel"></select>
-            </div>
-            <div class="props-compact-item">
-              <label>Nền tảng</label>
-              <select id="docPlatform">
-                <option value="fb">Facebook Page</option>
-                <option value="ig">Instagram</option>
-                <option value="threads">Threads</option>
-                <option value="tiktok">TikTok Video</option>
-                <option value="web">Website SEO</option>
-              </select>
-            </div>
-            <div class="props-compact-item">
-              <label>Tuyến bài (Pillar)</label>
-              <select id="docPillar">
-                <option value="knowledge">Chuyên môn &amp; Kiến thức</option>
-                <option value="before_after">Before &amp; After / Feedback</option>
-                <option value="trend">Bắt trend &amp; Hài hước</option>
-                <option value="promo">Ưu đãi &amp; Khuyến mãi</option>
-                <option value="lifestyle">Đời thường &amp; Không gian</option>
-              </select>
-            </div>
-            <div class="props-compact-item">
-              <label>Định dạng bài</label>
-              <select id="docFormat">
-                <option value="single_image">🖼️ Ảnh đơn</option>
-                <option value="carousel">🗂️ Carousel (Nhiều ảnh)</option>
-                <option value="video_reels">🎬 Video / Reels / TikTok</option>
-                <option value="text_only">📝 Chỉ văn bản (Threads)</option>
-                <option value="seo_article">🌐 Bài SEO Website</option>
-              </select>
-            </div>
-            <div class="props-compact-item">
-              <label>Trạng thái</label>
-              <select id="docStatus">
-                <option value="idea">💡 Ý tưởng</option>
-                <option value="draft">📝 Bản nháp</option>
-                <option value="review">⏳ Chờ duyệt</option>
-                <option value="approved">✅ Đã duyệt</option>
-                <option value="filled">⚡ Sẵn sàng đăng</option>
-                <option value="posted">🎉 Đã lên sóng</option>
-              </select>
-            </div>
-            <div class="props-compact-item">
-              <label>Lịch đăng</label>
-              <div style="display:flex;gap:5px;">
-                <input id="docDate" type="date" style="flex:1;padding:5px 7px;">
-                <input id="docTime" type="time" style="width:84px;padding:5px 6px;">
-              </div>
-            </div>
+          <!-- OPTIONAL EXTRA FIELDS (HIDDEN BY DEFAULT SO CAPTION GETS MAXIMUM SPACE) -->
+          <div id="docPropsGridWrap" class="doc-extra-drawer">
             <div class="props-compact-item">
               <label>Nhân sự phụ trách</label>
               <select id="docAssignee"></select>
             </div>
             <div class="props-compact-item">
-              <label>Nguồn tạo</label>
-              <select id="docOwnerAgent">
-                <option value="human">👤 Nhân sự</option>
-                <option value="anti">🤖 Anti (MCP)</option>
-                <option value="gpt">💬 GPT (MCP)</option>
+              <label>Tuyến nội dung</label>
+              <select id="docPillar">
+                <option value="knowledge">Chuyên môn</option>
+                <option value="before_after">Before &amp; After</option>
+                <option value="trend">Bắt trend</option>
+                <option value="promo">Ưu đãi</option>
+                <option value="lifestyle">Đời thường</option>
               </select>
             </div>
-            <div class="props-compact-item span-3" style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;">
-              <div>
-                <label>Định hướng / Angle riêng (cho Anti &amp; Biên tập)</label>
-                <input id="docAngleNote" placeholder="Để trống = theo Brand Voice dự án. Hoặc ghi: Công thức PAS, nhấn chuẩn y khoa...">
+            <div class="props-compact-item">
+              <label>Định hướng riêng / Ghi chú duyệt / Link sau đăng</label>
+              <div style="display:flex;gap:6px;">
+                <input id="docAngleNote" placeholder="Angle riêng (nếu có)..." style="flex:1.2;">
+                <input id="docNotes" placeholder="Ghi chú duyệt..." style="flex:1;">
+                <input id="docPostUrl" placeholder="Link đã đăng..." style="flex:0.9;">
               </div>
-              <div>
-                <label>Ghi chú duyệt / Link sau đăng</label>
-                <div style="display:flex;gap:5px;">
-                  <input id="docNotes" placeholder="Ghi chú duyệt..." style="flex:1;">
-                  <input id="docPostUrl" placeholder="Link đã đăng..." style="width:42%;">
-                </div>
-              </div>
-            </div>
-            <div class="props-compact-item span-3" style="display:none;">
-              <select id="docOpsHandoff">
-                <option value="">— Chưa đẩy sang Operation —</option>
-                <option value="ads">📣 Đẩy chạy Ads</option>
-                <option value="traffic">🚀 Bơm Traffic</option>
-                <option value="seeding">💬 Seeding</option>
-                <option value="ads_seeding">🔥 Ads + Seeding</option>
-              </select>
-              <input id="docNextActor" type="hidden" value="human">
-              <input id="docHandoffNote" type="hidden" value="">
-              <input id="docImagePath" type="hidden">
-              <input id="docEagleId" type="hidden">
             </div>
           </div>
 
-          <!-- WRITING CANVAS (PRIORITY SPACE) -->
+          <!-- HIDDEN AUTO-MANAGED FIELDS (SYNCED AUTOMATICALLY FROM PROJECT, CHANNEL & MEDIA) -->
+          <div style="display:none;">
+            <select id="docProfile"></select>
+            <select id="docPlatform">
+              <option value="fb">fb</option>
+              <option value="ig">ig</option>
+              <option value="threads">threads</option>
+              <option value="tiktok">tiktok</option>
+              <option value="web">web</option>
+            </select>
+            <select id="docFormat">
+              <option value="single_image">single_image</option>
+              <option value="carousel">carousel</option>
+              <option value="video_reels">video_reels</option>
+              <option value="text_only">text_only</option>
+              <option value="seo_article">seo_article</option>
+            </select>
+            <select id="docOwnerAgent">
+              <option value="human">human</option>
+              <option value="anti">anti</option>
+              <option value="gpt">gpt</option>
+            </select>
+            <select id="docOpsHandoff"><option value=""></option><option value="ads">ads</option><option value="traffic">traffic</option><option value="seeding">seeding</option><option value="ads_seeding">ads_seeding</option></select>
+            <input id="docNextActor" type="hidden" value="human">
+            <input id="docHandoffNote" type="hidden" value="">
+            <input id="docImagePath" type="hidden">
+            <input id="docEagleId" type="hidden">
+          </div>
+
+          <!-- WRITING CANVAS (IMMEDIATELY ABOVE THE FOLD!) -->
           <div class="editor-section">
             <div class="editor-toolbar">
-              <span>NỘI DUNG BÀI VIẾT / KỊCH BẢN VIDEO</span>
+              <span>NỘI DUNG BÀI VIẾT / KỊCH BẢN</span>
               <div class="char-counter">
-                <select id="docSkillQuickSelect" class="filter-select" style="padding:2px 7px;font-size:11px;max-width:160px;" onchange="applyDocSkillTemplate(this.value)" title="Nạp khung cấu trúc mẫu từ Skill của nền tảng đang chọn">
-                  <option value="">⚡ Nạp Skill mẫu...</option>
+                <select id="docSkillQuickSelect" class="filter-select" style="padding:2px 7px;font-size:11px;max-width:150px;" onchange="applyDocSkillTemplate(this.value)" title="Nạp khung mẫu theo nền tảng">
+                  <option value="">⚡ Mẫu nhanh...</option>
                 </select>
                 <span id="charCountBadge" class="char-badge">0 ký tự</span>
-                <span id="threadsLimitBadge" style="font-size:11.5px;color:var(--text-dim);">(Threads max 500)</span>
-                <button id="btnQueueMcpAgent" class="btn-notion" onclick="queueToMcpAgent()" style="display:none;padding:2px 8px;font-size:11px;">Hộp thư MCP</button>
+                <span id="threadsLimitBadge" style="font-size:11.5px;color:var(--text-dim);"></span>
+                <button id="btnQueueMcpAgent" class="btn-notion" onclick="queueToMcpAgent()" style="display:none;"></button>
                 <button class="btn-notion" onclick="togglePreviewMode()" id="btnTogglePreview" style="padding:2px 8px;font-size:11px;">
                   Xem trước
                 </button>
               </div>
             </div>
             <div id="docAuditStrip" class="lint-grid" style="margin-bottom:8px;"></div>
-            <textarea id="docCaption" class="notion-textarea-canvas" style="min-height:370px;" placeholder="Soạn caption bài đăng hoặc kịch bản Video Reels/TikTok tại đây..."></textarea>
+            <textarea id="docCaption" class="notion-textarea-canvas" style="min-height:460px;" placeholder="Viết nội dung bài đăng hoặc kịch bản Video tại đây..."></textarea>
             <div id="docPreviewBox" class="preview-box"></div>
           </div>
         </div>
@@ -1250,12 +1223,12 @@
 
   <div id="toast"></div>
 
-  <script src="/static/js/core_content.js?v=5.3"></script>
-  <script src="/static/js/studio.js?v=5.3"></script>
-  <script src="/static/js/review.js?v=5.3"></script>
-  <script src="/static/js/operation.js?v=5.3"></script>
-  <script src="/static/js/dev.js?v=5.3"></script>
-  <script src="/static/js/admin.js?v=5.3"></script>
-  <script src="/static/js/notes.js?v=5.3"></script>
+  <script src="/static/js/core_content.js?v=5.4"></script>
+  <script src="/static/js/studio.js?v=5.4"></script>
+  <script src="/static/js/review.js?v=5.4"></script>
+  <script src="/static/js/operation.js?v=5.4"></script>
+  <script src="/static/js/dev.js?v=5.4"></script>
+  <script src="/static/js/admin.js?v=5.4"></script>
+  <script src="/static/js/notes.js?v=5.4"></script>
 </body>
 </html>

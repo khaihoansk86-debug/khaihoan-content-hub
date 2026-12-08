@@ -3651,3 +3651,58 @@
       border: 1px solid rgba(251, 191, 36, 0.4);
       pointer-events: none;
     }
+
+    /* 1-Line Minimal Post Context Bar (?v=5.4 - Zero Redundant Dropdowns) */
+    .doc-slim-meta-bar {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      padding: 7px 10px;
+      background: #13151f;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+    }
+    .doc-slim-ctrl {
+      background: #0d0f16;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 12px;
+      font-family: inherit;
+      height: 29px;
+      box-sizing: border-box;
+    }
+    .doc-slim-ctrl:focus {
+      outline: none;
+      border-color: #60a5fa;
+    }
+    .doc-auto-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-muted);
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border-subtle);
+      white-space: nowrap;
+      user-select: none;
+    }
+    .doc-extra-drawer {
+      display: none;
+      grid-template-columns: 160px 150px minmax(0, 1fr);
+      gap: 8px;
+      padding: 9px 11px;
+      background: #12141d;
+      border: 1px dashed var(--border);
+      border-radius: var(--radius-md);
+    }
+    @media (max-width: 720px) {
+      .doc-extra-drawer {
+        grid-template-columns: 1fr;
+      }
+    }
