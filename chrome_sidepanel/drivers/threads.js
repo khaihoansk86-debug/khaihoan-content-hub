@@ -161,8 +161,17 @@
       box.dispatchEvent(new Event("input", { bubbles: true }));
     }
     if (auto_submit) {
-      await C.waitMs(650);
-      const posted = clickExactDialogButton(sel.reply_post_texts || ["post", "đăng"], dialogRoot, sel.reply_post_selectors || sel.dialog_post_selectors);
+      await C.waitMs(550);
+      // If Threads opened an inline reply bar instead of dialog, click "Expand composer" first
+      if (!document.querySelector('div[role="dialog"]')) {
+        const expandBtn = document.querySelector('div[aria-label="Expand composer"], div[aria-label*="Mở rộng" i]');
+        if (expandBtn) {
+          C.clickElementRobust(expandBtn);
+          await C.waitMs(800);
+        }
+      }
+      const postRoot = document.querySelector('div[role="dialog"]') || document;
+      const posted = clickExactDialogButton(sel.reply_post_texts || ["post", "đăng"], postRoot, sel.reply_post_selectors || sel.dialog_post_selectors);
       if (!posted) {
         if (C.reportDomDrift) C.reportDomDrift("threads", "reply_comment", "post_submit_btn");
         return {

@@ -275,7 +275,8 @@
       cur = cur.parentElement;
       depth++;
     }
-    return parts.join(" > ");
+    const raw = parts.join(" > ");
+    return (inDialog && !raw.startsWith('div[role="dialog"]')) ? `div[role="dialog"] ${raw}` : raw;
   }
 
   function clickElementRobust(el) {
