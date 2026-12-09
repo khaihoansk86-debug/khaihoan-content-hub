@@ -587,6 +587,75 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_fb_graph_publish",
+        description=(
+            "Module Facebook Đa Fanpage: Đăng ngầm hoặc hẹn giờ bài viết lên Fanpage qua Meta System User Token (Graph API v21.0) "
+            "kèm tự động bắn First Comment chứa Link ngay sau khi đăng (nếu Page chưa gắn Token thì tự fallback sang Chrome Extension)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "ID hoặc Số hiệu bài viết (vd: #KH-001)"},
+                "schedule_on_meta": {"type": "boolean", "description": "True = hẹn giờ cứng trên Meta theo scheduled_date/scheduled_time"},
+                "force_mode": {"type": "string", "enum": ["", "graph_api", "extension"], "description": "Ép dùng graph_api hoặc extension (mặc định tự động)"},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_threads_comments",
+        description=(
+            "Module Threads Trực Chiến: Đọc danh sách comment Threads mới nhất từ Radar (kèm phân loại risk_level: low vs medical_sales, "
+            "chế độ autopilot/copilot và bản nháp ai_draft_reply) để Anti trả lời giữ nhiệt hoặc soạn câu trả lời chuyên môn cho Content duyệt."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "ID hoặc Mã dự án (để trống = toàn bộ)"},
+                "status": {"type": "string", "enum": ["", "pending", "new", "ai_drafted", "replied", "ignored"], "description": "Lọc trạng thái ('pending' = cần xử lý)"},
+                "limit": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_reply_threads_comment",
+        description=(
+            "Module Threads Trực Chiến: Anti gửi câu trả lời cho 1 comment Threads. "
+            "Dùng action='draft' cho câu hỏi bệnh lý/giá (copilot) để Content quan sát & bấm Gửi 1 chạm; "
+            "dùng action='send' cho tương tác nhẹ (autopilot) để bắn trả lời ngay qua Threads API hoặc Chrome Extension."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "comment_id": {"type": "string", "description": "ID comment từ hub_list_threads_comments (vd: tcmt_...)"},
+                "reply_text": {"type": "string", "description": "Nội dung trả lời tự nhiên, đúng giọng kênh & chuẩn E-E-A-T"},
+                "action": {"type": "string", "enum": ["draft", "send", "ignore"]},
+            },
+            "required": ["comment_id"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_crosspost_tiktok_to_reels",
+        description=(
+            "Module TikTok & Short Video: Nhân bản thông minh 1 bài Video TikTok (giữ nguyên link Eagle Local Video nhẹ máy) "
+            "thành các bài Facebook Reels cho các Fanpage được chọn, tự lọc bỏ tag TikTok và tách link sang First Comment."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "ID hoặc Số hiệu bài TikTok gốc"},
+                "target_channel_ids": {"type": "array", "items": {"type": "string"}, "description": "Danh sách channel_id Fanpage FB (để trống = mọi Fanpage active)"},
+                "first_comment": {"type": "string", "description": "Link đặt lịch / Zalo gắn vào First Comment của Reels"},
+                "scheduled_date": {"type": "string"},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 
@@ -847,6 +916,44 @@ async def _dispatch_async(name: str, args: dict) -> object:
         if recorded:
             dash["recorded"] = recorded
         return dash
+    if name == "hub_fb_graph_publish":
+        res = await asyncio.to_thread(
+            hub.smart_publish_facebook_post,
+            post_id=args["post_id"],
+            schedule_on_meta=bool(args.get("schedule_on_meta", False)),
+            force_mode=str(args.get("force_mode") or ""),
+            actor_name="anti",
+        )
+        await broadcast_event("posts_updated", res.get("post") or {"post_id": args["post_id"]})
+        return res
+    if name == "hub_list_threads_comments":
+        pid = str(args.get("profile_id") or "")
+        items = hub.list_social_comments(
+            profile_id=pid,
+            platform_name="threads",
+            status=str(args.get("status") or ""),
+            limit=int(args.get("limit") or 60),
+        )
+        return {"summary": hub.get_threads_inbox_summary(profile_id=pid), "comments": items}
+    if name == "hub_reply_threads_comment":
+        res = await asyncio.to_thread(
+            hub.draft_or_send_comment_reply,
+            comment_id=args["comment_id"],
+            reply_text=str(args.get("reply_text") or ""),
+            action=str(args.get("action") or "draft"),
+            actor="anti",
+        )
+        await broadcast_event("threads_comments_updated", res.get("comment") or {"id": args["comment_id"]})
+        return res
+    if name == "hub_crosspost_tiktok_to_reels":
+        res = hub.crosspost_tiktok_helper(args) if hasattr(hub, "crosspost_tiktok_helper") else hub.cross_post_video_to_fb_reels(
+            post_id=args["post_id"],
+            target_channel_ids=args.get("target_channel_ids") if isinstance(args.get("target_channel_ids"), list) else None,
+            first_comment=str(args.get("first_comment") or ""),
+            scheduled_date=str(args.get("scheduled_date") or ""),
+        )
+        await broadcast_event("posts_updated", {"crossposted_reels": res["created_count"]})
+        return res
     if name == "hub_list_connected_chromes":
         return {"devices": hub.list_device_bindings()}
     if name == "hub_get_telemetry_report":
@@ -1169,6 +1276,7 @@ async def api_state(request):
         "devices": devices,
         "telemetry": _filter_telemetry_for_user(user, hub.get_telemetry_report()) if has_content else {},
         "channel_metrics": _filter_channel_metrics_for_user(user, hub.get_channel_metrics_dashboard(days=14)) if has_content else {},
+        "threads_inbox": _filter_threads_inbox_for_user(user, hub.get_threads_inbox_summary()) if has_content else {},
         "skills": hub.list_platform_skills() if has_content else [],
         "knowledge_categories": hub.list_knowledge_categories() if has_content else [],
         "knowledge": hub.list_knowledge() if has_content else [],
@@ -2246,6 +2354,11 @@ async def api_devices_sync(request):
         await broadcast_event("devices_updated", res)
         if res.get("channels_updated"):
             await broadcast_event("profiles_updated", {"profile_id": res.get("profile_id", "")})
+        if res.get("new_threads_comments", 0) > 0:
+            await broadcast_event(
+                "threads_comment_alert",
+                {"profile_id": res.get("profile_id", ""), "new_count": res["new_threads_comments"], "device_id": res["device_id"]},
+            )
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -2316,6 +2429,222 @@ def _filter_telemetry_for_user(user: dict[str, Any], report: dict[str, Any]) -> 
         return report
     visible_profiles = [p for p in (report.get("profiles") or []) if auth.can_access_profile(user, p["profile_id"])]
     return {**report, "profiles": visible_profiles}
+
+
+def _filter_threads_inbox_for_user(user: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
+    if auth.can_manage_users(user):
+        return summary
+    by_p = {pid: b for pid, b in (summary.get("by_profile") or {}).items() if auth.can_access_profile(user, pid)}
+    return {
+        "pending_total": sum(int(b.get("pending", 0)) for b in by_p.values()),
+        "medical_pending_total": sum(int(b.get("medical_pending", 0)) for b in by_p.values()),
+        "auto_replied_total": sum(int(b.get("auto_replied", 0)) for b in by_p.values()),
+        "by_profile": by_p,
+    }
+
+
+async def api_channel_credentials_set(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        pid = str(body.get("profile_id") or "").strip()
+        cid = str(body.get("channel_id") or "").strip()
+        if not pid or not cid or not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Bạn không có quyền cấu hình kênh của Dự án này."}, status_code=403)
+        # Only Admin/Manager may set or clear raw System User Access Tokens; Content staff may toggle reply_mode/persona/device_id
+        is_mgr = auth.can_manage_profiles(user)
+        if not is_mgr and (body.get("access_token") or body.get("clear_token")):
+            return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được gắn/xóa System User Access Token."}, status_code=403)
+        res = hub.set_channel_credentials(
+            profile_id=pid,
+            channel_id=cid,
+            page_id=body.get("page_id") if "page_id" in body else None,
+            access_token=body.get("access_token") if (is_mgr and "access_token" in body) else None,
+            clear_token=bool(body.get("clear_token")) if is_mgr else False,
+            reply_mode=body.get("reply_mode") if "reply_mode" in body else None,
+            persona=body.get("persona") if "persona" in body else None,
+            device_id=body.get("device_id") if "device_id" in body else None,
+        )
+        hub.log_activity(user["display_name"], "channel_config", "profile", pid, f"Cập nhật cấu hình kênh {cid}", user_id=user["id"])
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_smart_publish(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        post_id = str(body.get("post_id") or "").strip()
+        post = hub.get_post(post_id)
+        if not auth.can_access_profile(user, post["profile_id"]):
+            return JSONResponse({"error": "Không có quyền đăng bài của Dự án này."}, status_code=403)
+        res = await asyncio.to_thread(
+            hub.smart_publish_facebook_post,
+            post_id=post["id"],
+            schedule_on_meta=bool(body.get("schedule_on_meta", False)),
+            force_mode=str(body.get("force_mode") or ""),
+            actor_name=user["display_name"],
+        )
+        hub.log_activity(user["display_name"], "fb_publish", "post", post["id"], f"Đăng FB ({res.get('engine')})", user_id=user["id"])
+        await broadcast_event("posts_updated", res.get("post") or {"post_id": post["id"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_sync_insights(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        if not pid or not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền đồng bộ chỉ số Fanpage của Dự án này."}, status_code=403)
+        res = await asyncio.to_thread(hub.sync_facebook_insights_via_graph_api, pid)
+        await broadcast_event("devices_updated", {"fb_insights_synced": res["synced_count"], "profile_id": pid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_comments_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "").strip()
+    status = request.query_params.get("status", "").strip()
+    limit = int(request.query_params.get("limit", 80) or 80)
+    if pid and not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền xem comment của Dự án này."}, status_code=403)
+    items = [c for c in hub.list_social_comments(profile_id=pid, platform_name="threads", status=status, limit=limit) if auth.can_access_profile(user, c["profile_id"])]
+    summary = _filter_threads_inbox_for_user(user, hub.get_threads_inbox_summary(profile_id=pid))
+    return JSONResponse({"summary": summary, "comments": items})
+
+
+async def api_threads_comments_ingest(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        raw_pid = str(body.get("profile_id") or "").strip()
+        device_id = str(body.get("device_id") or "").strip()
+        known_pids = {p["id"] for p in hub.list_profiles()}
+        pid = raw_pid if raw_pid in known_pids else ""
+        if not pid and device_id:
+            devs = hub.list_device_bindings()
+            matched_dev = next((d for d in devs if d.get("device_id") == device_id and d.get("profile_id") in known_pids), None)
+            if matched_dev:
+                pid = matched_dev["profile_id"]
+        if not pid:
+            allowed_profs = [p["id"] for p in hub.list_profiles() if auth.can_access_profile(user, p["id"])]
+            if not allowed_profs:
+                return JSONResponse({"error": "Không tìm thấy Dự án hợp lệ để nhận comment."}, status_code=400)
+            pid = allowed_profs[0]
+        if not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền đẩy comment vào Dự án này."}, status_code=403)
+        items = body.get("items") if isinstance(body.get("items"), list) else ([body] if body.get("comment_text") else [])
+        res = hub.ingest_social_comments(profile_id=pid, items=items, device_id=device_id, platform_default="threads")
+        if res["new_count"] > 0:
+            await broadcast_event(
+                "threads_comment_alert",
+                {"profile_id": pid, "new_count": res["new_count"], "preview": (res["created"][0].get("comment_text") or "")[:90]},
+            )
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_comment_reply(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        cid = request.path_params["cid"]
+        body = await request.json() if await request.body() else {}
+        existing = next((c for c in hub.list_social_comments(platform_name="", limit=250) if c["id"] == cid), None)
+        if not existing:
+            return JSONResponse({"error": "Không tìm thấy comment này."}, status_code=404)
+        if not auth.can_access_profile(user, existing["profile_id"]):
+            return JSONResponse({"error": "Không có quyền phản hồi comment của Dự án này."}, status_code=403)
+        res = await asyncio.to_thread(
+            hub.draft_or_send_comment_reply,
+            comment_id=cid,
+            reply_text=str(body.get("reply_text") or ""),
+            action=str(body.get("action") or "send"),
+            actor=user["username"],
+        )
+        hub.log_activity(user["display_name"], f"threads_reply_{res['action']}", "threads_comment", cid, (body.get("reply_text") or "")[:90], user_id=user["id"])
+        await broadcast_event("threads_comments_updated", res.get("comment") or {"id": cid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_radar_scan(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        if pid and not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền quét Radar Threads của Dự án này."}, status_code=403)
+        all_devs = hub.list_device_bindings()
+        prof = hub.get_profile(pid) if pid else None
+        routed_ids = {str(ch.get("device_id") or "") for ch in ((prof or {}).get("channels") or []) if ch.get("platform") == "threads" and ch.get("device_id")}
+        target_devs = [
+            d for d in all_devs
+            if d.get("is_online") and (not pid or d.get("profile_id") == pid or d.get("device_id") in routed_ids)
+        ]
+        queued = []
+        for d in target_devs:
+            cmd = hub.enqueue_ext_command(
+                action="scrape_notifications",
+                payload={"open_background": bool(body.get("open_background", True)), "focus_platform": "threads"},
+                device_id=d["device_id"],
+                profile_id=pid or d.get("profile_id", ""),
+                created_by=user["username"],
+            )
+            queued.append({"device_id": d["device_id"], "command_id": cmd["id"]})
+        return JSONResponse({
+            "ok": True,
+            "queued_count": len(queued),
+            "queued": queued,
+            "note": f"📡 Đã phát lệnh quét Comment Threads xuống {len(queued)} Chrome Profile đang online." if queued else "Hiện chưa có Chrome Profile nào mở Extension online.",
+        })
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_tiktok_crosspost_reels(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        post_id = str(body.get("post_id") or "").strip()
+        src = hub.get_post(post_id)
+        if not auth.can_access_profile(user, src["profile_id"]):
+            return JSONResponse({"error": "Không có quyền bắn chéo bài của Dự án này."}, status_code=403)
+        res = hub.cross_post_video_to_fb_reels(
+            post_id=src["id"],
+            target_channel_ids=body.get("target_channel_ids") if isinstance(body.get("target_channel_ids"), list) else None,
+            first_comment=str(body.get("first_comment") or ""),
+            scheduled_date=str(body.get("scheduled_date") or ""),
+        )
+        hub.log_activity(user["display_name"], "crosspost_reels", "post", src["id"], f"Bắn chéo {res['created_count']} bài FB Reels", user_id=user["id"])
+        await broadcast_event("posts_updated", {"crossposted_reels": res["created_count"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 def _filter_channel_metrics_for_user(user: dict[str, Any], dash: dict[str, Any]) -> dict[str, Any]:
@@ -2817,6 +3146,14 @@ routes = [
     Route("/api/metrics/channels", api_metrics_channels_get, methods=["GET"]),
     Route("/api/metrics/record", api_metrics_channels_record, methods=["POST"]),
     Route("/api/metrics/trigger-scrape", api_metrics_trigger_scrape, methods=["POST"]),
+    Route("/api/channels/credentials", api_channel_credentials_set, methods=["POST", "PATCH"]),
+    Route("/api/fb/publish", api_fb_smart_publish, methods=["POST"]),
+    Route("/api/fb/sync-insights", api_fb_sync_insights, methods=["POST"]),
+    Route("/api/threads/comments", api_threads_comments_list, methods=["GET"]),
+    Route("/api/threads/comments/ingest", api_threads_comments_ingest, methods=["POST"]),
+    Route("/api/threads/comments/{cid}/reply", api_threads_comment_reply, methods=["POST"]),
+    Route("/api/threads/radar-scan", api_threads_radar_scan, methods=["POST"]),
+    Route("/api/tiktok/crosspost-reels", api_tiktok_crosspost_reels, methods=["POST"]),
     Route("/api/posts", api_posts, methods=["POST"]),
     Route("/api/posts/batch", api_posts_batch_create, methods=["POST"]),
     Route("/api/posts/trash", api_posts_trash, methods=["GET"]),

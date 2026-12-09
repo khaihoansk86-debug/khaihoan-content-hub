@@ -169,7 +169,15 @@
         ? payload.media_files
         : (payload.image_url ? [{ url: payload.image_url, filename: payload.filename || "photo.jpg" }] : []);
       const run = driver?.injectPost
-        ? driver.injectPost({ caption: payload.caption || "", media_files: files, auth_token: payload.auth_token, platform_meta: payload.platform_meta || {} })
+        ? driver.injectPost({
+            caption: payload.caption || "",
+            media_files: files,
+            auth_token: payload.auth_token,
+            platform_meta: payload.platform_meta || {},
+            channel_name: payload.channel_name || "",
+            schedule_date: payload.schedule_date || "",
+            schedule_time: payload.schedule_time || "",
+          })
         : (async () => {
             const mNotes = await C.injectMediaFiles(files, payload.auth_token);
             const cNotes = await C.injectCaptionText(payload.caption || "");

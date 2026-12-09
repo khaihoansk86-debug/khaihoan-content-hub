@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=6.0">
+  <link rel="stylesheet" href="/static/styles.css?v=7.0">
 </head>
 <body>
 
@@ -317,19 +317,29 @@
       <!-- TIER 2 PROJECT NAVIGATION & OWNER BAR -->
       <div id="projectTopNavBar" class="project-top-nav" style="display:none;"></div>
 
-      <!-- SHOP SUB-TABS (Chỉ hiện khi đang xem 1 Dự án cụ thể) -->
-      <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;">
+      <!-- SHOP SUB-TABS (3 MODULE CHỦ LỰC THEO NỀN TẢNG + TỔNG HỢP & CHỈ SỐ) -->
+      <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;flex-wrap:wrap;">
         <div class="shop-nav-tab active" data-subtab="plan" onclick="switchShopSubTab('plan')">
-          <i data-lucide="calendar"></i> Kế hoạch &amp; Giao việc Anti
+          <i data-lucide="layers"></i> Tổng hợp đa kênh
+        </div>
+        <div class="shop-nav-tab mod-tab-fb" data-subtab="mod_fb" onclick="switchShopSubTab('mod_fb')">
+          <span>📘</span> Module Facebook
+        </div>
+        <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')">
+          <span>🧵</span> Module Threads Live
+          <span id="threadsLiveTabBadge" class="mod-live-badge" style="display:none;">0</span>
+        </div>
+        <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')">
+          <span>🎬</span> Module TikTok &amp; Video
         </div>
         <div class="shop-nav-tab" data-subtab="channel_metrics" onclick="switchShopSubTab('channel_metrics')">
-          <i data-lucide="trending-up"></i> Chỉ số &amp; Tăng trưởng Page
-        </div>
-        <div class="shop-nav-tab" data-subtab="shop_notes" onclick="switchShopSubTab('shop_notes')">
-          <i data-lucide="notebook-pen"></i> Ghi chú &amp; Cấu trúc
+          <i data-lucide="trending-up"></i> Chỉ số Page
         </div>
         <div class="shop-nav-tab" data-subtab="brand_voice" onclick="switchShopSubTab('brand_voice')">
-          <i data-lucide="tv"></i> Kênh Social &amp; Brand Voice
+          <i data-lucide="key-round"></i> Kênh, Token &amp; Voice
+        </div>
+        <div class="shop-nav-tab" data-subtab="shop_notes" onclick="switchShopSubTab('shop_notes')">
+          <i data-lucide="notebook-pen"></i> Ghi chú
         </div>
       </div>
 
@@ -427,6 +437,9 @@
         </button>
         <button id="btnNeedFixDocTop" class="btn-notion" style="display:none;color:#fcd34d;border-color:rgba(245,158,11,0.38);" onclick="quickSetCurrentDocStatus('draft')" title="Chuyển về Bản nháp để sửa lại">
           <i data-lucide="rotate-ccw"></i> Cần sửa
+        </button>
+        <button id="btnPublishFbApiTop" class="btn-notion primary" style="display:none;background:rgba(37,99,235,0.28);border-color:rgba(96,165,250,0.55);color:#bfdbfe;" onclick="publishCurrentDocFbApi()" title="Đăng ngầm lên Fanpage bằng Meta System User Token + Tự động bắn First Comment chứa Link">
+          <i data-lucide="zap"></i> Đăng Token API (+First Cmt)
         </button>
         <button id="btnPushDocChromeExt" class="btn-notion primary" onclick="dispatchAntiPushChrome()" title="Đẩy nội dung & media bài này sang Chrome Extension đang Online">
           <i data-lucide="send"></i> Đổ sang Chrome Online
@@ -1218,12 +1231,12 @@
 
   <div id="toast"></div>
 
-  <script src="/static/js/core_content.js?v=6.0"></script>
-  <script src="/static/js/studio.js?v=6.0"></script>
-  <script src="/static/js/review.js?v=6.0"></script>
-  <script src="/static/js/operation.js?v=6.0"></script>
-  <script src="/static/js/dev.js?v=6.0"></script>
-  <script src="/static/js/admin.js?v=6.0"></script>
-  <script src="/static/js/notes.js?v=6.0"></script>
+  <script src="/static/js/core_content.js?v=7.0"></script>
+  <script src="/static/js/studio.js?v=7.0"></script>
+  <script src="/static/js/review.js?v=7.0"></script>
+  <script src="/static/js/operation.js?v=7.0"></script>
+  <script src="/static/js/dev.js?v=7.0"></script>
+  <script src="/static/js/admin.js?v=7.0"></script>
+  <script src="/static/js/notes.js?v=7.0"></script>
 </body>
 </html>

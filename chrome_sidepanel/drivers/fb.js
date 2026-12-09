@@ -178,9 +178,16 @@
     } catch (_) {}
   }
 
-  async function injectPost({ caption, media_files, auth_token, platform_meta }) {
+  async function injectPost({ caption, media_files, auth_token, platform_meta, channel_name }) {
     const notes = [];
     const sel = await C.getSelectors("fb");
+    if (channel_name && !/business\.facebook\.com/i.test(window.location.href)) {
+      const switchBtn = C.clickButtonByText(["chuyển ngay", "switch now", "switch profile"]);
+      if (switchBtn) {
+        notes.push(`✓ Đã chuyển sang tư cách Fanpage (${channel_name}).`);
+        await C.waitMs(1400);
+      }
+    }
     const boxSels = sel.textbox_selectors || [
       'div[role="dialog"] div[role="textbox"][contenteditable="true"]',
       'div[role="textbox"][contenteditable="true"]',
@@ -269,8 +276,8 @@
     return { platform: "fb", auth_state: authState, url: window.location.href, count: rows.length, posts: rows };
   }
 
-  async function schedulePost({ caption, media_files, auth_token, schedule_date, schedule_time }) {
-    const res = await injectPost({ caption, media_files, auth_token });
+  async function schedulePost({ caption, media_files, auth_token, platform_meta, channel_name, schedule_date, schedule_time }) {
+    const res = await injectPost({ caption, media_files, auth_token, platform_meta, channel_name });
     const notes = [...(res.notes || [])];
     if (schedule_date || schedule_time) {
       const sw = C.clickButtonByText(["đặt ngày và giờ", "set date and time", "lên lịch", "schedule"]);

@@ -61,15 +61,28 @@
     };
   }
 
-  async function injectPost({ caption, media_files, auth_token }) {
+  async function injectPost({ caption, media_files, auth_token, schedule_date, schedule_time }) {
     const sel = await C.getSelectors("tiktok");
     const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input || 'input[type="file"]');
-    const cNotes = await C.injectCaptionText(caption, sel.textbox_selectors || [
+    const boxSels = sel.textbox_selectors || [
       'div.public-DraftEditor-content[contenteditable="true"]',
       'div[role="textbox"][contenteditable="true"]',
       'div[contenteditable="true"]',
-    ]);
-    return { success: true, platform: "tiktok", notes: [...mNotes, ...cNotes] };
+    ];
+    // Poll up to 6s after injecting .mp4 file so TikTok Studio finishes rendering the DraftJS caption editor
+    if (Array.isArray(media_files) && media_files.length > 0) {
+      for (let attempt = 0; attempt < 12; attempt++) {
+        if (boxSels.some(s => document.querySelector(s))) break;
+        await C.waitMs(500);
+      }
+    }
+    const cNotes = await C.injectCaptionText(caption, boxSels);
+    const extraNotes = [];
+    if (schedule_date || schedule_time) {
+      const schedBtn = C.clickButtonByText(["schedule", "lên lịch"]);
+      if (schedBtn) extraNotes.push(`✓ Đã bật chế độ Lên lịch TikTok (${schedule_date || ""} ${schedule_time || ""}).`);
+    }
+    return { success: true, platform: "tiktok", notes: [...mNotes, ...cNotes, ...extraNotes] };
   }
 
   window.CHDrivers.tiktok = {

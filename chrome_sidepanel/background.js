@@ -396,12 +396,13 @@ async function scrapeNotificationsAndData(cfg, opts = {}) {
 
     // 2. Optionally open missing key platforms in background to get fresh notifications/metrics
     if (openBackground) {
+      const focusPlat = opts.focus_platform || "";
       const checkUrls = [
         { key: "fb", url: "https://www.facebook.com/pages/?category=your_pages" },
         { key: "threads", url: "https://www.threads.com/activity" },
         { key: "tiktok", url: "https://www.tiktok.com/" },
         { key: "ig", url: "https://www.instagram.com/" },
-      ].filter(t => !covered.has(t.key));
+      ].filter(t => (!focusPlat || t.key === focusPlat) && (!covered.has(t.key) || focusPlat === t.key));
 
       for (const t of checkUrls) {
         const tab = await chrome.tabs.create({ url: t.url, active: false });
@@ -503,6 +504,7 @@ async function executeRemoteCommand(cmd, cfg) {
   if (action === "scrape_notifications" || action === "scrape_channel_data") {
     return await scrapeNotificationsAndData(cfg, {
       open_background: payload?.open_background !== false,
+      focus_platform: payload?.focus_platform || "",
     });
   }
 
@@ -545,12 +547,15 @@ async function executeRemoteCommand(cmd, cfg) {
     }
   }
 
-  if (action === "inject_post" || action === "run_platform_script") {
+  if (action === "inject_post" || action === "schedule_post" || action === "run_platform_script") {
     let caption = payload.caption || "";
     let media_files = payload.media_files || [];
     let platform_meta = payload.platform_meta || {};
     let postPlatform = payload.platform || "";
     let channelAssetId = payload.asset_id || "";
+    let channelName = payload.channel_name || "";
+    let schedule_date = payload.schedule_date || "";
+    let schedule_time = payload.schedule_time || "";
     if (payload.post_id && !caption && !media_files.length) {
       const r = await fetch(`${base}/api/state`, {
         headers: { "Authorization": `Bearer ${cfg.auth_token}` },
@@ -561,9 +566,14 @@ async function executeRemoteCommand(cmd, cfg) {
       caption = post.caption || "";
       platform_meta = post.platform_meta || platform_meta || {};
       postPlatform = post.platform || postPlatform;
+      if (action === "schedule_post") {
+        schedule_date = schedule_date || post.scheduled_date || "";
+        schedule_time = schedule_time || post.scheduled_time || "";
+      }
       const prof = (st.profiles || []).find(pr => pr.id === post.profile_id);
       const ch = (prof?.channels || []).find(c => c.id === post.channel_id);
-      if (ch?.asset_id) channelAssetId = ch.asset_id;
+      if (ch?.asset_id || ch?.page_id) channelAssetId = ch.asset_id || ch.page_id;
+      if (ch?.name) channelName = channelName || ch.name;
       media_files = (post.media || []).map(m => {
         const rawUrl = m.url || (m.path ? `/api/image?path=${encodeURIComponent(m.path)}` : "");
         const remoteUrl = rawUrl ? (rawUrl.startsWith("http") ? rawUrl : (base + rawUrl)) : "";
@@ -588,12 +598,13 @@ async function executeRemoteCommand(cmd, cfg) {
       }
     }
     // Auto-open or switch to target platform composer when current tab does not match
-    if (action === "inject_post" && postPlatform && COMPOSER_URLS[postPlatform]) {
+    if ((action === "inject_post" || action === "schedule_post") && postPlatform && COMPOSER_URLS[postPlatform]) {
       const curTab = await chrome.tabs.get(targetTabId).catch(() => null);
       const curUrl = curTab?.url || "";
       const domainMatchers = { fb: /facebook\.com/i, threads: /threads\.(net|com)/i, ig: /instagram\.com/i, tiktok: /tiktok\.com/i };
       const re = domainMatchers[postPlatform];
-      if (!re || !re.test(curUrl)) {
+      const needBizComposer = postPlatform === "fb" && (channelAssetId || action === "schedule_post") && !/business\.facebook\.com\/latest\/composer/i.test(curUrl);
+      if (!re || !re.test(curUrl) || needBizComposer) {
         let compUrl = COMPOSER_URLS[postPlatform];
         if (postPlatform === "fb" && channelAssetId) {
           compUrl = `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(channelAssetId)}`;
@@ -601,13 +612,13 @@ async function executeRemoteCommand(cmd, cfg) {
         const sw = await switchOrOpenUrl(compUrl);
         targetTabId = sw.tab_id;
         await waitForTabComplete(targetTabId, 14000);
-        await waitMs(2200);
+        await waitMs(2400);
       }
     }
-    const msgAction = action === "run_platform_script" ? "RUN_PLATFORM_SCRIPT" : "INJECT_POST";
+    const msgAction = action === "run_platform_script" ? "RUN_PLATFORM_SCRIPT" : (action === "schedule_post" ? "SCHEDULE_POST" : "INJECT_POST");
     return await sendTabMessage(targetTabId, {
       action: msgAction,
-      payload: { ...payload, caption, media_files, platform_meta, auth_token: cfg.auth_token },
+      payload: { ...payload, caption, media_files, platform_meta, channel_name: channelName, schedule_date, schedule_time, auth_token: cfg.auth_token },
     });
   }
 
@@ -764,7 +775,44 @@ setInterval(() => {
 
 function ensureAlarms() {
   chrome.alarms.create("ch_heartbeat", { periodInMinutes: 1 });
+  chrome.alarms.create("ch_threads_radar", { periodInMinutes: 2 });
   chrome.alarms.create("ch_auto_scrape", { periodInMinutes: 15 });
+}
+
+async function passiveThreadsRadarSweep() {
+  try {
+    const cfg = await getCfg();
+    if (!cfg || !cfg.auth_token || !cfg.hub_url) return;
+    const thTabs = await chrome.tabs.query({ url: ["*://*.threads.net/*", "*://*.threads.com/*"] });
+    if (!thTabs.length) return;
+    const collected = [];
+    for (const tab of thTabs) {
+      const notif = await sendTabMessage(tab.id, { action: "SCRAPE_NOTIFICATIONS" }).catch(() => null);
+      if (Array.isArray(notif?.replies) && notif.replies.length) {
+        collected.push(...notif.replies);
+      }
+      if (/\/@[^/]+\/post\//i.test(tab.url || "")) {
+        const cmts = await sendTabMessage(tab.id, { action: "SCRAPE_COMMENTS", payload: { limit: 15 } }).catch(() => null);
+        if (Array.isArray(cmts?.comments) && cmts.comments.length) {
+          collected.push(...cmts.comments);
+        }
+      }
+    }
+    if (!collected.length) return;
+    const base = cfg.hub_url.replace(/\/+$/, "");
+    await fetch(`${base}/api/threads/comments/ingest`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${cfg.auth_token}`,
+      },
+      body: JSON.stringify({
+        device_id: cfg.device_id || "",
+        profile_id: cfg.bound_profile_id || "",
+        items: collected,
+      }),
+    });
+  } catch (_) {}
 }
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -785,6 +833,9 @@ chrome.alarms.onAlarm.addListener(async alarm => {
   if (alarm.name === "ch_heartbeat") {
     scanAllTabsAndSync("");
     pollRemoteCommands();
+  }
+  if (alarm.name === "ch_threads_radar") {
+    passiveThreadsRadarSweep();
   }
   if (alarm.name === "ch_auto_scrape") {
     const cfg = await getCfg();

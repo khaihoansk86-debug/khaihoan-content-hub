@@ -316,6 +316,31 @@ def get_db(db_path: Path = DB_PATH):
             updated_at TEXT NOT NULL,
             UNIQUE(snapshot_date, profile_id, channel_id)
         );
+
+        CREATE TABLE IF NOT EXISTS social_comments_inbox (
+            id TEXT PRIMARY KEY,
+            dedupe_hash TEXT NOT NULL,
+            profile_id TEXT NOT NULL,
+            channel_id TEXT DEFAULT '',
+            channel_name TEXT DEFAULT '',
+            platform TEXT NOT NULL DEFAULT 'threads',
+            post_id TEXT DEFAULT '',
+            thread_url TEXT DEFAULT '',
+            external_comment_id TEXT DEFAULT '',
+            author_handle TEXT DEFAULT '',
+            comment_text TEXT NOT NULL,
+            risk_level TEXT NOT NULL DEFAULT 'low',
+            reply_mode TEXT NOT NULL DEFAULT 'copilot',
+            ai_draft_reply TEXT DEFAULT '',
+            final_reply TEXT DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'new',
+            replied_by TEXT DEFAULT '',
+            device_id TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            replied_at TEXT DEFAULT '',
+            updated_at TEXT NOT NULL,
+            UNIQUE(profile_id, platform, dedupe_hash)
+        );
         """
     )
     # Lightweight schema migrations for existing databases
@@ -542,7 +567,20 @@ def _hydrate_profile(row: sqlite3.Row) -> dict[str, Any]:
                     "url": urls.get(plat) or PLATFORMS[plat]["composer_url"],
                     "active": True,
                 })
-    # Keep accounts dict synced from channels for backwards compatibility
+    # Sanitize channels (never leak raw access_token in hydrated profile objects) & keep accounts dict synced
+    sanitized_channels = []
+    for ch in channels:
+        if not isinstance(ch, dict):
+            continue
+        c_copy = dict(ch)
+        raw_tok = str(c_copy.pop("access_token", "") or "").strip()
+        c_copy["has_token"] = bool(raw_tok)
+        c_copy["token_preview"] = (f"{raw_tok[:6]}...{raw_tok[-4:]}" if len(raw_tok) > 12 else ("***" if raw_tok else ""))
+        c_copy["page_id"] = str(c_copy.get("page_id") or c_copy.get("asset_id") or "").strip()
+        rm = str(c_copy.get("reply_mode") or "copilot").strip().lower()
+        c_copy["reply_mode"] = rm if rm in ("autopilot", "copilot") else "copilot"
+        sanitized_channels.append(c_copy)
+    channels = sanitized_channels
     if channels:
         synced_accs = dict(accounts)
         for ch in channels:
@@ -597,6 +635,8 @@ def upsert_profile(
         final_urls = {**prev_urls, **(urls or {})} if existing else merged_urls
         final_owners = [str(u).strip() for u in owner_user_ids if str(u).strip()] if isinstance(owner_user_ids, list) else prev_owners
         if channels is not None:
+            prev_by_id = {str(pc.get("id") or ""): pc for pc in prev_channels if isinstance(pc, dict) and pc.get("id")}
+            prev_by_name = {f"{pc.get('platform','')}::{str(pc.get('name','')).lower()}": pc for pc in prev_channels if isinstance(pc, dict)}
             clean_channels = []
             for idx, ch in enumerate(channels):
                 plat = str(ch.get("platform", "")).strip().lower()
@@ -604,16 +644,29 @@ def upsert_profile(
                     continue
                 cname = str(ch.get("name", "")).strip() or PLATFORMS[plat]["label"]
                 cid = str(ch.get("id", "")).strip() or f"ch_{plat}_{int(time.time()*1000)}_{idx}"
+                old_ch = prev_by_id.get(cid) or prev_by_name.get(f"{plat}::{cname.lower()}") or {}
+                if ch.get("clear_token"):
+                    tok_val = ""
+                elif "access_token" in ch and str(ch.get("access_token") or "").strip():
+                    tok_val = str(ch.get("access_token")).strip()
+                else:
+                    tok_val = str(old_ch.get("access_token") or "").strip()
+                rm_raw = str(ch.get("reply_mode") or old_ch.get("reply_mode") or "copilot").strip().lower()
+                page_id_val = str(ch.get("page_id") if "page_id" in ch else (old_ch.get("page_id") or ch.get("asset_id") or old_ch.get("asset_id") or "")).strip()
+                asset_id_val = str(ch.get("asset_id") if "asset_id" in ch else (old_ch.get("asset_id") or page_id_val)).strip()
                 clean_channels.append({
                     "id": cid,
                     "platform": plat,
                     "name": cname,
                     "url": str(ch.get("url", "")).strip() or PLATFORMS[plat]["composer_url"],
                     "active": bool(ch.get("active", True)),
-                    "persona": str(ch.get("persona", "")).strip(),
-                    "device_id": str(ch.get("device_id", "")).strip(),
-                    "chrome_profile_dir": str(ch.get("chrome_profile_dir", "")).strip(),
-                    "asset_id": str(ch.get("asset_id", "")).strip(),
+                    "persona": str(ch.get("persona") if "persona" in ch else (old_ch.get("persona") or "")).strip(),
+                    "device_id": str(ch.get("device_id") if "device_id" in ch else (old_ch.get("device_id") or "")).strip(),
+                    "chrome_profile_dir": str(ch.get("chrome_profile_dir") if "chrome_profile_dir" in ch else (old_ch.get("chrome_profile_dir") or "")).strip(),
+                    "asset_id": asset_id_val,
+                    "page_id": page_id_val,
+                    "access_token": tok_val,
+                    "reply_mode": rm_raw if rm_raw in ("autopilot", "copilot") else "copilot",
                 })
                 final_accounts[plat] = cname
             final_channels = clean_channels
@@ -718,6 +771,11 @@ def delete_profile(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
         if cur.rowcount == 0:
             raise KeyError(f"Không tìm thấy dự án '{pid}'")
         db.execute("DELETE FROM post_comments WHERE post_id IN (SELECT id FROM posts WHERE profile_id=?)", (pid,))
+        try:
+            db.execute("DELETE FROM channel_metrics_daily WHERE profile_id=?", (pid,))
+            db.execute("DELETE FROM social_comments_inbox WHERE profile_id=?", (pid,))
+        except sqlite3.OperationalError:
+            pass
         deleted_posts = db.execute("DELETE FROM posts WHERE profile_id=?", (pid,)).rowcount
         db.execute("DELETE FROM channel_metrics_daily WHERE profile_id=?", (pid,))
         try:
@@ -1173,12 +1231,18 @@ def _normalize_platform_meta(raw: dict[str, Any] | None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if isinstance(raw.get("thread_parts"), list):
         out["thread_parts"] = [str(x) for x in raw["thread_parts"] if str(x).strip()]
+    if "topic_tag" in raw:
+        out["topic_tag"] = str(raw.get("topic_tag") or "").strip().lstrip("#")
     if "first_comment" in raw:
         out["first_comment"] = str(raw.get("first_comment") or "").strip()
     if "video_script" in raw:
         out["video_script"] = str(raw.get("video_script") or "").strip()
     if isinstance(raw.get("slide_notes"), list):
         out["slide_notes"] = [str(x) for x in raw["slide_notes"]]
+    if "fb_graph_post_id" in raw:
+        out["fb_graph_post_id"] = str(raw.get("fb_graph_post_id") or "").strip()
+    if "first_comment_posted" in raw:
+        out["first_comment_posted"] = bool(raw.get("first_comment_posted"))
     return out
 
 
@@ -2475,11 +2539,17 @@ def sync_device_binding(
                 now,
             ),
         )
+        new_threads_cmts = 0
         if tel_changed and merged_metrics:
             try:
                 _auto_ingest_device_channel_metrics(db, final_profile, did, merged_metrics, final_channels, merged_accs)
             except Exception:
                 pass
+        if tel_changed and merged_notifs:
+            try:
+                new_threads_cmts = _auto_ingest_device_threads_comments(db, final_profile, did, merged_notifs, merged_accs)
+            except Exception:
+                new_threads_cmts = 0
         # Auto-register all other Chrome Profiles discovered on the same machine (as Offline until opened)
         # so Admin immediately sees the full Machine -> Profiles roster across 20+ machines.
         if isinstance(machine_profiles, list):
@@ -2542,6 +2612,7 @@ def sync_device_binding(
         row = db.execute("SELECT * FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
     res = _hydrate_device(row)
     res["channels_updated"] = channels_changed
+    res["new_threads_comments"] = new_threads_cmts
     return res
 
 
@@ -3987,6 +4058,877 @@ def get_channel_metrics_dashboard(profile_id: str = "", days: int = 14, db_path:
         },
         "channels": channel_cards,
     }
+
+
+# ---------------------------------------------------------------------------
+# 3-Module Platform Specialization Engine:
+#   1. Facebook Multi-Fanpage Graph API (System User Token) + First Comment + Hybrid Fallback
+#   2. Threads Live Comment Radar + Auto-Pilot / Co-Pilot AI Reply Supervision
+#   3. TikTok / Eagle Video -> 1-Click Cross-Post to Facebook Reels
+# ---------------------------------------------------------------------------
+
+def _get_raw_profile_channels(profile_id: str, db_path: Path = DB_PATH) -> tuple[str, str, list[dict[str, Any]]]:
+    with get_db(db_path) as db:
+        resolved = _resolve_profile_id(db, profile_id)
+        row = db.execute("SELECT id, name, accounts_json, urls_json, channels_json FROM profiles WHERE id=?", (resolved,)).fetchone()
+    if not row:
+        raise KeyError(f"Không tìm thấy dự án '{profile_id}'")
+    try:
+        chs = json.loads(row["channels_json"] or "[]")
+        if not isinstance(chs, list):
+            chs = []
+    except Exception:
+        chs = []
+    if not chs:
+        try:
+            accounts = json.loads(row["accounts_json"] or "{}")
+            urls = json.loads(row["urls_json"] or "{}")
+        except Exception:
+            accounts, urls = {}, {}
+        for plat, acc_name in (accounts or {}).items():
+            if plat in PLATFORMS and str(acc_name).strip():
+                chs.append({
+                    "id": f"ch_{plat}_main",
+                    "platform": plat,
+                    "name": str(acc_name).strip(),
+                    "url": urls.get(plat) or PLATFORMS[plat]["composer_url"],
+                    "active": True,
+                })
+    return row["id"], row["name"], chs
+
+
+def set_channel_credentials(
+    profile_id: str,
+    channel_id: str,
+    page_id: str | None = None,
+    access_token: str | None = None,
+    clear_token: bool = False,
+    reply_mode: str | None = None,
+    persona: str | None = None,
+    device_id: str | None = None,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Update per-channel Meta System User Token / Threads Token, Page ID, Reply Mode (autopilot|copilot), or Persona without exposing raw tokens."""
+    pid, _, chs = _get_raw_profile_channels(profile_id, db_path=db_path)
+    found = False
+    for ch in chs:
+        if str(ch.get("id") or "") == str(channel_id).strip():
+            found = True
+            if page_id is not None:
+                clean_pid = str(page_id).strip()
+                ch["page_id"] = clean_pid
+                if clean_pid:
+                    ch["asset_id"] = clean_pid
+            if clear_token:
+                ch["access_token"] = ""
+            elif access_token is not None and str(access_token).strip():
+                ch["access_token"] = str(access_token).strip()
+            if reply_mode is not None:
+                rm = str(reply_mode).strip().lower()
+                if rm in ("autopilot", "copilot"):
+                    ch["reply_mode"] = rm
+            if persona is not None:
+                ch["persona"] = str(persona).strip()
+            if device_id is not None:
+                ch["device_id"] = str(device_id).strip()
+            break
+    if not found:
+        raise KeyError(f"Không tìm thấy kênh '{channel_id}' trong dự án '{pid}'.")
+    with get_db(db_path) as db:
+        db.execute(
+            "UPDATE profiles SET channels_json=?, updated_at=? WHERE id=?",
+            (json.dumps(chs, ensure_ascii=False), _now(), pid),
+        )
+    return get_profile(pid, db_path=db_path)
+
+
+def _graph_api_request(
+    url: str,
+    method: str = "GET",
+    form_fields: dict[str, Any] | None = None,
+    file_tuple: tuple[str, str, bytes, str] | None = None,
+    timeout: int = 35,
+) -> dict[str, Any]:
+    """Stdlib HTTP helper for Meta Facebook Graph API & Threads API (supports form-urlencoded and multipart/form-data)."""
+    import urllib.error
+    import urllib.parse
+
+    if method.upper() == "GET":
+        if form_fields:
+            qs = urllib.parse.urlencode({k: str(v) for k, v in form_fields.items() if v is not None})
+            sep = "&" if "?" in url else "?"
+            url = f"{url}{sep}{qs}"
+        req = urllib.request.Request(url, method="GET")
+    elif file_tuple is not None:
+        field_name, filename, file_bytes, mime_type = file_tuple
+        boundary = f"----ContentHubBoundary{int(time.time()*1000)}"
+        parts: list[bytes] = []
+        for k, v in (form_fields or {}).items():
+            if v is None:
+                continue
+            parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8"))
+        parts.append(
+            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\nContent-Type: {mime_type}\r\n\r\n".encode("utf-8")
+            + file_bytes
+            + b"\r\n"
+        )
+        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(parts)
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method=method.upper(),
+        )
+    else:
+        encoded = urllib.parse.urlencode({k: str(v) for k, v in (form_fields or {}).items() if v is not None}).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=encoded,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method=method.upper(),
+        )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        try:
+            err_json = json.loads(err_body)
+            msg = err_json.get("error", {}).get("message") or err_body
+        except Exception:
+            msg = err_body
+        raise RuntimeError(f"Meta Graph API HTTP {e.code}: {msg}") from e
+
+
+def _resolve_local_media_bytes_for_api(m: dict[str, Any]) -> tuple[str, bytes, str] | None:
+    """Resolve local uploaded image/video bytes (or Eagle local server file) when publishing directly via Graph API."""
+    import mimetypes
+    import media as _media_mod
+
+    rel_or_url = str(m.get("path") or m.get("url") or "").strip()
+    if rel_or_url.startswith("/api/media/"):
+        rel = rel_or_url[len("/api/media/"):]
+        fpath = _media_mod.resolve_uploaded_file(rel)
+        if fpath and fpath.is_file():
+            mime = mimetypes.guess_type(fpath.name)[0] or "application/octet-stream"
+            return fpath.name, fpath.read_bytes(), mime
+    if rel_or_url and Path(rel_or_url).is_file():
+        fp = Path(rel_or_url)
+        mime = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
+        return fp.name, fp.read_bytes(), mime
+    if m.get("eagle_id"):
+        try:
+            lib = eagle_library_path()
+            it_info = eagle_request(f"/api/item/info?id={m['eagle_id']}")
+            if it_info:
+                fp = resolve_eagle_file(lib, it_info)
+                if fp and fp.is_file():
+                    mime = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
+                    return fp.name, fp.read_bytes(), mime
+        except Exception:
+            pass
+    return None
+
+
+def _extract_fb_page_id_from_channel(ch: dict[str, Any]) -> str:
+    pid = str(ch.get("page_id") or ch.get("asset_id") or "").strip()
+    if pid:
+        return pid
+    url = str(ch.get("url") or "").strip()
+    import re
+    m = re.search(r"[?&](?:asset_id|id)=(\d{6,})", url)
+    if m:
+        return m.group(1)
+    segs = [s for s in url.split("?")[0].rstrip("/").split("/") if s and "facebook.com" not in s.lower() and not s.startswith("http")]
+    if len(segs) == 1 and segs[0].isdigit() and len(segs[0]) >= 6:
+        return segs[0]
+    return ""
+
+
+def publish_facebook_via_graph_api(
+    post_id: str,
+    schedule_on_meta: bool = False,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Publish or schedule a Facebook Page post directly via Meta Graph API (System User Page Token),
+    and automatically attach `platform_meta.first_comment` right after publish!
+    """
+    post = get_post(post_id, db_path=db_path)
+    if post["platform"] != "fb":
+        raise ValueError("Chỉ hỗ trợ Meta Facebook Page cho chức năng đăng bằng Graph API.")
+    pid, _, raw_chs = _get_raw_profile_channels(post["profile_id"], db_path=db_path)
+    ch = next((c for c in raw_chs if c.get("id") == post.get("channel_id")), None)
+    if not ch:
+        ch = next((c for c in raw_chs if c.get("platform") == "fb" and c.get("access_token")), None)
+    if not ch:
+        raise ValueError("Không tìm thấy kênh Facebook của bài viết này.")
+
+    token = str(ch.get("access_token") or "").strip()
+    page_id = _extract_fb_page_id_from_channel(ch)
+    if not token or not page_id:
+        raise ValueError(f"Kênh '{ch.get('name', 'FB')}' chưa cấu hình Page ID + System User Access Token.")
+
+    caption = (post.get("caption") or "").strip()
+    pmeta = dict(post.get("platform_meta") or {})
+    first_comment = str(pmeta.get("first_comment") or "").strip()
+    media_items = post.get("media") if isinstance(post.get("media"), list) else []
+
+    sched_unix: int | None = None
+    if schedule_on_meta and post.get("scheduled_date"):
+        try:
+            t_str = (post.get("scheduled_time") or "09:00").strip()[:5]
+            dt_target = dt.datetime.fromisoformat(f"{post['scheduled_date']}T{t_str}:00")
+            unix_val = int(dt_target.timestamp())
+            if unix_val > int(time.time()) + 600:
+                sched_unix = unix_val
+        except Exception:
+            sched_unix = None
+
+    base_api = f"https://graph.facebook.com/v21.0/{page_id}"
+    video_items = [m for m in media_items if m.get("type") == "video"]
+    image_items = [m for m in media_items if m.get("type") != "video"]
+
+    fb_post_id = ""
+    if video_items:
+        resolved_vid = _resolve_local_media_bytes_for_api(video_items[0])
+        fields: dict[str, Any] = {"description": caption, "access_token": token}
+        if sched_unix:
+            fields["published"] = "false"
+            fields["scheduled_publish_time"] = str(sched_unix)
+        if resolved_vid:
+            fname, fbytes, fmime = resolved_vid
+            res = _graph_api_request(f"{base_api}/videos", method="POST", form_fields=fields, file_tuple=("source", fname, fbytes, fmime), timeout=90)
+        elif video_items[0].get("external_url"):
+            fields["file_url"] = video_items[0]["external_url"]
+            res = _graph_api_request(f"{base_api}/videos", method="POST", form_fields=fields, timeout=60)
+        else:
+            raise ValueError("Video gốc đang nằm trên Eagle máy trạm từ xa — hãy đổ bài Video này qua Chrome Extension trên máy Content.")
+        fb_post_id = str(res.get("post_id") or res.get("id") or "")
+    elif len(image_items) == 1:
+        resolved_img = _resolve_local_media_bytes_for_api(image_items[0])
+        fields = {"caption": caption, "access_token": token}
+        if sched_unix:
+            fields["published"] = "false"
+            fields["scheduled_publish_time"] = str(sched_unix)
+        if resolved_img:
+            fname, fbytes, fmime = resolved_img
+            res = _graph_api_request(f"{base_api}/photos", method="POST", form_fields=fields, file_tuple=("source", fname, fbytes, fmime))
+        elif image_items[0].get("external_url") or str(image_items[0].get("url", "")).startswith("http"):
+            fields["url"] = image_items[0].get("external_url") or image_items[0]["url"]
+            res = _graph_api_request(f"{base_api}/photos", method="POST", form_fields=fields)
+        else:
+            raise ValueError("Không đọc được file ảnh để tải lên Graph API.")
+        fb_post_id = str(res.get("post_id") or res.get("id") or "")
+    elif len(image_items) > 1:
+        media_fbids = []
+        for img in image_items[:10]:
+            resolved_img = _resolve_local_media_bytes_for_api(img)
+            if resolved_img:
+                fname, fbytes, fmime = resolved_img
+                up = _graph_api_request(f"{base_api}/photos", method="POST", form_fields={"published": "false", "access_token": token}, file_tuple=("source", fname, fbytes, fmime))
+            elif img.get("external_url") or str(img.get("url", "")).startswith("http"):
+                up = _graph_api_request(f"{base_api}/photos", method="POST", form_fields={"published": "false", "url": img.get("external_url") or img["url"], "access_token": token})
+            else:
+                continue
+            if up.get("id"):
+                media_fbids.append(str(up["id"]))
+        feed_fields: dict[str, Any] = {"message": caption, "access_token": token}
+        for idx, fbid in enumerate(media_fbids):
+            feed_fields[f"attached_media[{idx}]"] = json.dumps({"media_fbid": fbid})
+        if sched_unix:
+            feed_fields["published"] = "false"
+            feed_fields["scheduled_publish_time"] = str(sched_unix)
+        res = _graph_api_request(f"{base_api}/feed", method="POST", form_fields=feed_fields)
+        fb_post_id = str(res.get("id") or "")
+    else:
+        if not caption:
+            raise ValueError("Bài Facebook chưa có nội dung caption hoặc ảnh/video.")
+        feed_fields = {"message": caption, "access_token": token}
+        if sched_unix:
+            feed_fields["published"] = "false"
+            feed_fields["scheduled_publish_time"] = str(sched_unix)
+        res = _graph_api_request(f"{base_api}/feed", method="POST", form_fields=feed_fields)
+        fb_post_id = str(res.get("id") or "")
+
+    first_cmt_posted = False
+    first_cmt_error = ""
+    if first_comment and fb_post_id and not sched_unix:
+        try:
+            _graph_api_request(
+                f"https://graph.facebook.com/v21.0/{fb_post_id}/comments",
+                method="POST",
+                form_fields={"message": first_comment, "access_token": token},
+            )
+            first_cmt_posted = True
+        except Exception as ce:
+            first_cmt_error = str(ce)
+
+    post_url = f"https://www.facebook.com/{fb_post_id}" if fb_post_id else post.get("post_url", "")
+    pmeta["fb_graph_post_id"] = fb_post_id
+    pmeta["first_comment_posted"] = first_cmt_posted
+    new_status = "filled" if sched_unix else "posted"
+    updated = update_post(
+        post["id"],
+        {
+            "status": new_status,
+            "post_url": post_url,
+            "platform_meta": pmeta,
+            "handoff_note": (
+                f"Đã hẹn giờ lên Meta Graph API ({post.get('scheduled_date')} {post.get('scheduled_time')})"
+                if sched_unix
+                else f"Đã đăng ngầm qua Meta Graph API{' + Tự bắn First Comment' if first_cmt_posted else ''}"
+            ),
+        },
+        db_path=db_path,
+    )
+    return {
+        "ok": True,
+        "engine": "graph_api",
+        "scheduled_on_meta": bool(sched_unix),
+        "fb_post_id": fb_post_id,
+        "post_url": post_url,
+        "first_comment_posted": first_cmt_posted,
+        "first_comment_error": first_cmt_error,
+        "post": updated,
+    }
+
+
+def smart_publish_facebook_post(
+    post_id: str,
+    schedule_on_meta: bool = False,
+    force_mode: str = "",
+    actor_name: str = "human",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Dual-Engine Facebook Publisher:
+    - Uses Meta System User Token (Graph API) + auto First Comment when configured on the channel (and force_mode != 'extension').
+    - Seamlessly falls back to Chrome Extension script routing when no Token is attached (or when local Eagle video requires client browser).
+    """
+    post = get_post(post_id, db_path=db_path)
+    _, _, raw_chs = _get_raw_profile_channels(post["profile_id"], db_path=db_path)
+    ch = next((c for c in raw_chs if c.get("id") == post.get("channel_id")), None)
+    has_api = bool(ch and str(ch.get("access_token") or "").strip() and _extract_fb_page_id_from_channel(ch))
+
+    if force_mode != "extension" and has_api:
+        try:
+            return publish_facebook_via_graph_api(post["id"], schedule_on_meta=schedule_on_meta, db_path=db_path)
+        except ValueError as ve:
+            # If video is Eagle-local on remote Content machine, allow clean fallback to Chrome Extension if online
+            if "Eagle máy trạm" not in str(ve) or force_mode == "graph_api":
+                raise
+    dev_id = resolve_target_device_for_post(post, db_path=db_path)
+    if not dev_id:
+        if force_mode == "graph_api" or not has_api:
+            raise ValueError(
+                f"Page '{(ch or {}).get('name') or 'Facebook'}' chưa gắn System User Token VÀ hiện không có Chrome Profile nào đang mở Extension online."
+            )
+    action = "schedule_post" if schedule_on_meta else "inject_post"
+    cmd = enqueue_ext_command(
+        action=action,
+        payload={
+            "post_id": post["id"],
+            "channel_id": post.get("channel_id", ""),
+            "channel_name": (ch or {}).get("name", ""),
+            "schedule_date": post.get("scheduled_date", "") if schedule_on_meta else "",
+            "schedule_time": post.get("scheduled_time", "") if schedule_on_meta else "",
+        },
+        device_id=dev_id,
+        profile_id=post["profile_id"],
+        created_by=actor_name,
+        db_path=db_path,
+    )
+    updated = update_post(post["id"], {"status": "filled"}, db_path=db_path)
+    return {
+        "ok": True,
+        "engine": "chrome_extension",
+        "device_id": dev_id,
+        "command_id": cmd["id"],
+        "scheduled_on_meta": bool(schedule_on_meta),
+        "post": updated,
+        "note": f"Đã đẩy bài sang Chrome Profile ({dev_id}) để {'hẹn giờ' if schedule_on_meta else 'đổ bài + copy sẵn First Comment'}.",
+    }
+
+
+def sync_facebook_insights_via_graph_api(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Pull exact Followers & Likes via Meta Graph API for all tokenized FB Fanpages in a project."""
+    pid, _, raw_chs = _get_raw_profile_channels(profile_id, db_path=db_path)
+    synced = []
+    errors = []
+    today_str = dt.date.today().isoformat()
+    with get_db(db_path) as db:
+        for ch in raw_chs:
+            if ch.get("platform") != "fb" or not ch.get("active", True):
+                continue
+            tok = str(ch.get("access_token") or "").strip()
+            page_id = _extract_fb_page_id_from_channel(ch)
+            if not tok or not page_id:
+                continue
+            try:
+                info = _graph_api_request(
+                    f"https://graph.facebook.com/v21.0/{page_id}",
+                    method="GET",
+                    form_fields={"fields": "id,name,followers_count,fan_count", "access_token": tok},
+                )
+                flw = int(info.get("followers_count") or 0)
+                lks = int(info.get("fan_count") or 0)
+                _upsert_daily_metric_row(
+                    db, today_str, pid, ch["id"], ch.get("name") or info.get("name") or page_id,
+                    "fb", "graph_api", flw, 0, lks, extra={"source": "graph_api"},
+                )
+                synced.append({"channel_id": ch["id"], "name": ch.get("name", ""), "followers": flw, "likes": lks})
+            except Exception as exc:
+                errors.append({"channel_id": ch["id"], "name": ch.get("name", ""), "error": str(exc)})
+    return {"ok": True, "profile_id": pid, "synced_count": len(synced), "synced": synced, "errors": errors}
+
+
+# ---------------------------------------------------------------------------
+# Module 2: Threads Live Comment Radar & AI Auto-Reply / Co-Pilot Supervision
+# ---------------------------------------------------------------------------
+
+MEDICAL_OR_SALES_KEYWORDS = (
+    "giá", "bao nhiêu", "bn tiền", "chi phí", "đặt lịch", "địa chỉ", "ở đâu",
+    "kích ứng", "đỏ rát", "bỏng", "sưng", "mưng mủ", "mụn mủ", "nhiễm trùng",
+    "kháng sinh", "thuốc", "bầu", "mang thai", "cho con bú", "corticoid", "kem trộn",
+    "bong tróc nặng", "tăng sắc tố", "thâm sạm", "sẹo rỗ", "laser", "peel nồng độ",
+)
+
+
+def classify_comment_risk(comment_text: str) -> str:
+    lower = (comment_text or "").lower()
+    if any(kw in lower for kw in MEDICAL_OR_SALES_KEYWORDS):
+        return "medical_sales"
+    return "low"
+
+
+def _build_starter_ai_reply(comment_text: str, channel_name: str, persona: str, risk_level: str) -> str:
+    txt = (comment_text or "").strip()
+    if risk_level == "medical_sales":
+        return (
+            "Dạ tình trạng/câu hỏi này cần xem kỹ nền da hiện tại để tư vấn chuẩn y khoa nhất ạ. "
+            "Chị nhắn nhẹ qua tin nhắn hoặc mô tả rõ hơn nền da đang dùng gì để Dược sĩ Khải Hoàn xem kỹ cho mình nha!"
+        )
+    if "?" in txt or any(w in txt.lower() for w in ("sao", "không ạ", "ko ạ", "được không", "loại nào", "tư vấn")):
+        return "Dạ được nha bạn ơi, quan trọng nhất là mình đi từ tần suất thưa 2-3 buổi/tuần và dưỡng ẩm phục hồi đủ trước. Nền da hiện tại của bạn thiên dầu hay khô để mình gợi ý kỹ hơn nè?"
+    return "Cảm ơn bạn đã đồng cảm nha! Chăm da cứ đúng cơ chế khoa học với kiên nhẫn là nền da khỏe bền lên rõ luôn ạ."
+
+
+def _ingest_comments_on_conn(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    items: list[dict[str, Any]],
+    device_id: str = "",
+    platform_default: str = "threads",
+) -> list[dict[str, Any]]:
+    import hashlib
+    import re
+
+    prow = conn.execute("SELECT id, name, channels_json FROM profiles WHERE id=?", (profile_id,)).fetchone()
+    if not prow:
+        return []
+    try:
+        prof_channels = json.loads(prow["channels_json"] or "[]")
+    except Exception:
+        prof_channels = []
+
+    now = _now()
+    newly_created: list[dict[str, Any]] = []
+    for raw in (items or []):
+        if not isinstance(raw, dict):
+            continue
+        pl = str(raw.get("platform") or platform_default or "threads").strip().lower()
+        if pl not in PLATFORMS:
+            pl = "threads"
+        text = str(raw.get("comment_text") or raw.get("text") or "").strip()
+        if not text or len(text) < 2:
+            continue
+        # Filter out pure like/follow activity notifications that have no actual comment content
+        if re.search(r"\b(liked your|followed you|started following|đã thích bài|đã bắt đầu theo dõi)\b", text, flags=re.IGNORECASE) and not raw.get("comment_text"):
+            continue
+        author = str(raw.get("author_handle") or raw.get("author") or "").strip()
+        if not author and " " in text:
+            m_au = re.match(r"^(@?[a-zA-Z0-9._]{3,30})\s+(?:replied|commented|mentioned|đã trả lời|đã bình luận|đã nhắc)[:\s]+(.+)$", text, flags=re.IGNORECASE)
+            if m_au:
+                author = "@" + m_au.group(1).lstrip("@")
+                text = m_au.group(2).strip()
+        if author and not author.startswith("@") and pl in ("threads", "tiktok", "ig"):
+            if re.match(r"^[a-zA-Z0-9._]+$", author):
+                author = "@" + author
+
+        ch_id = str(raw.get("channel_id") or "").strip()
+        ch_name = str(raw.get("channel_name") or raw.get("account_name") or "").strip()
+        matched_ch = None
+        if ch_id:
+            matched_ch = next((c for c in prof_channels if c.get("id") == ch_id), None)
+        if not matched_ch:
+            cid_guess, cname_guess = _match_metric_entry_to_channel(pl, ch_name, str(raw.get("thread_url") or raw.get("url") or ""), prof_channels)
+            matched_ch = next((c for c in prof_channels if c.get("id") == cid_guess), None)
+            ch_id = matched_ch["id"] if matched_ch else (ch_id or cid_guess)
+            ch_name = (matched_ch.get("name") if matched_ch else "") or ch_name or cname_guess
+
+        ext_id = str(raw.get("external_comment_id") or "").strip()
+        dedupe_basis = ext_id if ext_id else f"{ch_id}|{author.lower()}|{re.sub(r'\\s+', ' ', text.lower())[:140]}"
+        d_hash = hashlib.sha1(dedupe_basis.encode("utf-8")).hexdigest()[:24]
+
+        exists = conn.execute(
+            "SELECT id FROM social_comments_inbox WHERE profile_id=? AND platform=? AND dedupe_hash=?",
+            (profile_id, pl, d_hash),
+        ).fetchone()
+        if exists:
+            continue
+
+        risk = classify_comment_risk(text)
+        ch_mode = str((matched_ch or {}).get("reply_mode") or "copilot").lower()
+        effective_mode = "copilot" if risk == "medical_sales" else (ch_mode if ch_mode in ("autopilot", "copilot") else "copilot")
+        persona = str((matched_ch or {}).get("persona") or "")
+        ai_draft = str(raw.get("ai_draft_reply") or "").strip() or _build_starter_ai_reply(text, ch_name, persona, risk)
+        cid_row = f"tcmt_{int(time.time()*1000)}_{random.randint(100,999)}"
+        thread_url = str(raw.get("thread_url") or raw.get("url") or "").strip()
+        target_dev = device_id or str((matched_ch or {}).get("device_id") or "").strip()
+
+        status = "ai_drafted"
+        final_rep = ""
+        rep_by = ""
+        rep_at = ""
+        if effective_mode == "autopilot" and risk == "low" and ai_draft:
+            # Auto-Pilot: queue reply immediately to bound Chrome Profile (or mark replied for Content observation)
+            final_rep = ai_draft
+            rep_by = "anti_auto"
+            rep_at = now
+            status = "replied"
+            if target_dev:
+                cmd_id = f"cmd_{int(time.time()*1000)}_{random.randint(100,999)}"
+                conn.execute(
+                    """
+                    INSERT INTO ext_commands(id, device_id, profile_id, action, payload_json, status, created_by, created_at, updated_at)
+                    VALUES(?,?,?,?,?,'pending','anti_autopilot',?,?)
+                    """,
+                    (
+                        cmd_id,
+                        target_dev,
+                        profile_id,
+                        "reply_comment",
+                        json.dumps({"url": thread_url, "match_text": text[:60], "reply_text": final_rep, "auto_submit": True, "comment_id": cid_row}, ensure_ascii=False),
+                        now,
+                        now,
+                    ),
+                )
+
+        conn.execute(
+            """
+            INSERT INTO social_comments_inbox(
+                id, dedupe_hash, profile_id, channel_id, channel_name, platform, post_id, thread_url,
+                external_comment_id, author_handle, comment_text, risk_level, reply_mode,
+                ai_draft_reply, final_reply, status, replied_by, device_id, created_at, replied_at, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                cid_row, d_hash, profile_id, ch_id, ch_name, pl, str(raw.get("post_id") or ""), thread_url,
+                ext_id, author or "@khach_threads", text, risk, effective_mode,
+                ai_draft, final_rep, status, rep_by, target_dev, now, rep_at, now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM social_comments_inbox WHERE id=?", (cid_row,)).fetchone()
+        newly_created.append(dict(row))
+
+    if newly_created:
+        pending_cnt = sum(1 for c in newly_created if c["status"] in ("new", "ai_drafted"))
+        auto_cnt = sum(1 for c in newly_created if c["status"] == "replied")
+        conn.execute(
+            "INSERT INTO agent_messages(sender, recipient, topic, post_id, content, is_read, created_at) VALUES(?,?,?,?,?,0,?)",
+            (
+                "threads_radar",
+                "anti",
+                "threads_comments",
+                "",
+                f"🔔 [{prow['name']}] Có {len(newly_created)} comment Threads mới ({pending_cnt} chờ duyệt/trả lời, {auto_cnt} Auto-Pilot đã phản hồi). Gọi hub_list_threads_comments để kiểm tra & nâng cấp câu trả lời chuyên môn.",
+                now,
+            ),
+        )
+    return newly_created
+
+
+def _auto_ingest_device_threads_comments(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    device_id: str,
+    notifications: dict[str, Any],
+    device_accounts: dict[str, str] | None = None,
+) -> int:
+    target_pid = (profile_id or "").strip()
+    if not target_pid:
+        first_p = conn.execute("SELECT id FROM profiles ORDER BY id LIMIT 1").fetchone()
+        if not first_p:
+            return 0
+        target_pid = first_p["id"]
+    th_block = notifications.get("threads") if isinstance(notifications.get("threads"), dict) else {}
+    raw_items: list[dict[str, Any]] = []
+    acc_name = str(th_block.get("account_name") or (device_accounts or {}).get("threads") or "").strip()
+    base_url = str(th_block.get("url") or "").strip()
+    for it in (th_block.get("replies") or th_block.get("items") or []):
+        if isinstance(it, dict):
+            raw_items.append({"platform": "threads", "account_name": acc_name, "url": it.get("url") or base_url, **it})
+    if isinstance(notifications.get("social_comments"), list):
+        raw_items.extend([x for x in notifications["social_comments"] if isinstance(x, dict)])
+    if not raw_items:
+        return 0
+    created = _ingest_comments_on_conn(conn, target_pid, raw_items, device_id=device_id, platform_default="threads")
+    return len(created)
+
+
+def ingest_social_comments(
+    profile_id: str,
+    items: list[dict[str, Any]],
+    device_id: str = "",
+    platform_default: str = "threads",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    prof = get_profile(profile_id, db_path=db_path)
+    pid = prof["id"]
+    with get_db(db_path) as db:
+        created = _ingest_comments_on_conn(db, pid, items, device_id=device_id, platform_default=platform_default)
+    return {"ok": True, "profile_id": pid, "new_count": len(created), "created": created}
+
+
+def list_social_comments(
+    profile_id: str = "",
+    platform_name: str = "threads",
+    status: str = "",
+    limit: int = 80,
+    db_path: Path = DB_PATH,
+) -> list[dict[str, Any]]:
+    clauses, params = [], []
+    if profile_id and profile_id.strip():
+        resolved = get_profile(profile_id, db_path=db_path)["id"]
+        clauses.append("profile_id = ?")
+        params.append(resolved)
+    if platform_name:
+        clauses.append("platform = ?")
+        params.append(platform_name.strip().lower())
+    if status:
+        if status == "pending":
+            clauses.append("status IN ('new', 'ai_drafted')")
+        else:
+            clauses.append("status = ?")
+            params.append(status.strip().lower())
+    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    with get_db(db_path) as db:
+        rows = db.execute(
+            f"SELECT * FROM social_comments_inbox {where} ORDER BY CASE WHEN status IN ('new','ai_drafted') THEN 0 ELSE 1 END, created_at DESC LIMIT ?",
+            [*params, max(1, min(int(limit or 80), 250))],
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_threads_inbox_summary(profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    clauses = ["platform = 'threads'"]
+    params: list[Any] = []
+    if profile_id and profile_id.strip():
+        resolved = get_profile(profile_id, db_path=db_path)["id"]
+        clauses.append("profile_id = ?")
+        params.append(resolved)
+    where = "WHERE " + " AND ".join(clauses)
+    with get_db(db_path) as db:
+        rows = db.execute(
+            f"SELECT profile_id, status, risk_level, replied_by FROM social_comments_inbox {where}",
+            params,
+        ).fetchall()
+    by_profile: dict[str, dict[str, int]] = {}
+    total_pending = 0
+    total_auto_replied = 0
+    total_medical_pending = 0
+    for r in rows:
+        pid = r["profile_id"]
+        bucket = by_profile.setdefault(pid, {"pending": 0, "auto_replied": 0, "human_replied": 0, "medical_pending": 0, "total": 0})
+        bucket["total"] += 1
+        if r["status"] in ("new", "ai_drafted"):
+            bucket["pending"] += 1
+            total_pending += 1
+            if r["risk_level"] == "medical_sales":
+                bucket["medical_pending"] += 1
+                total_medical_pending += 1
+        elif r["status"] == "replied":
+            if r["replied_by"] == "anti_auto":
+                bucket["auto_replied"] += 1
+                total_auto_replied += 1
+            else:
+                bucket["human_replied"] += 1
+    return {
+        "pending_total": total_pending,
+        "medical_pending_total": total_medical_pending,
+        "auto_replied_total": total_auto_replied,
+        "by_profile": by_profile,
+    }
+
+
+def draft_or_send_comment_reply(
+    comment_id: str,
+    reply_text: str = "",
+    action: str = "send",
+    actor: str = "human",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Manage a Threads/Social comment:
+    - action='draft': Anti updates `ai_draft_reply` (if channel is autopilot & low risk, can also pass action='send').
+    - action='send': Sends reply via Official Threads API (if token + external_comment_id present) OR queues `reply_comment` to Chrome Extension!
+    - action='ignore': Marks comment ignored so it clears the pending alert queue.
+    """
+    now = _now()
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM social_comments_inbox WHERE id=?", (comment_id.strip(),)).fetchone()
+        if not row:
+            raise KeyError(f"Không tìm thấy comment '{comment_id}'.")
+        cmt = dict(row)
+
+    act = (action or "send").strip().lower()
+    if act == "ignore":
+        with get_db(db_path) as db:
+            db.execute("UPDATE social_comments_inbox SET status='ignored', updated_at=? WHERE id=?", (now, cmt["id"]))
+            updated = dict(db.execute("SELECT * FROM social_comments_inbox WHERE id=?", (cmt["id"],)).fetchone())
+        return {"ok": True, "action": "ignored", "comment": updated}
+
+    clean_reply = (reply_text or cmt.get("ai_draft_reply") or "").strip()
+    if not clean_reply:
+        raise ValueError("Nội dung câu trả lời không được để trống.")
+
+    if act == "draft":
+        with get_db(db_path) as db:
+            db.execute(
+                "UPDATE social_comments_inbox SET ai_draft_reply=?, status=CASE WHEN status='replied' THEN 'replied' ELSE 'ai_drafted' END, updated_at=? WHERE id=?",
+                (clean_reply, now, cmt["id"]),
+            )
+            updated = dict(db.execute("SELECT * FROM social_comments_inbox WHERE id=?", (cmt["id"],)).fetchone())
+        return {"ok": True, "action": "drafted", "comment": updated}
+
+    # action == 'send'
+    _, _, raw_chs = _get_raw_profile_channels(cmt["profile_id"], db_path=db_path)
+    ch = next((c for c in raw_chs if c.get("id") == cmt.get("channel_id")), None)
+    tok = str((ch or {}).get("access_token") or "").strip()
+    delivery = "recorded"
+    ext_cmd_id = ""
+
+    if cmt["platform"] == "threads" and tok and cmt.get("external_comment_id"):
+        th_uid = str((ch or {}).get("page_id") or "me").strip() or "me"
+        container = _graph_api_request(
+            f"https://graph.threads.net/v1.0/{th_uid}/threads",
+            method="POST",
+            form_fields={"media_type": "TEXT", "text": clean_reply, "reply_to_id": cmt["external_comment_id"], "access_token": tok},
+        )
+        if container.get("id"):
+            _graph_api_request(
+                f"https://graph.threads.net/v1.0/{th_uid}/threads_publish",
+                method="POST",
+                form_fields={"creation_id": container["id"], "access_token": tok},
+            )
+            delivery = "threads_api"
+    else:
+        devices = list_device_bindings(db_path=db_path)
+        prof_devs = [d for d in devices if d.get("profile_id") == cmt["profile_id"]]
+        matched_dev = _match_channel_to_device(ch, [d for d in prof_devs if d.get("is_online")]) or _match_channel_to_device(ch, [d for d in devices if d.get("is_online")])
+        target_dev_id = (matched_dev["device_id"] if matched_dev else "") or cmt.get("device_id", "")
+        if target_dev_id:
+            cmd = enqueue_ext_command(
+                action="reply_comment",
+                payload={
+                    "url": cmt.get("thread_url", ""),
+                    "match_text": cmt["comment_text"][:60],
+                    "reply_text": clean_reply,
+                    "auto_submit": True,
+                    "comment_id": cmt["id"],
+                },
+                device_id=target_dev_id,
+                profile_id=cmt["profile_id"],
+                created_by=actor,
+                db_path=db_path,
+            )
+            delivery = "chrome_extension"
+            ext_cmd_id = cmd["id"]
+
+    replied_by_val = "anti_auto" if actor in ("anti", "anti_auto", "mcp_agent") else "human_approved"
+    with get_db(db_path) as db:
+        db.execute(
+            "UPDATE social_comments_inbox SET ai_draft_reply=?, final_reply=?, status='replied', replied_by=?, replied_at=?, updated_at=? WHERE id=?",
+            (clean_reply, clean_reply, replied_by_val, now, now, cmt["id"]),
+        )
+        updated = dict(db.execute("SELECT * FROM social_comments_inbox WHERE id=?", (cmt["id"],)).fetchone())
+    return {"ok": True, "action": "replied", "delivery": delivery, "command_id": ext_cmd_id, "comment": updated}
+
+
+# ---------------------------------------------------------------------------
+# Module 3: TikTok / Eagle Video -> 1-Click Cross-Post to Facebook Reels
+# ---------------------------------------------------------------------------
+
+def cross_post_video_to_fb_reels(
+    post_id: str,
+    target_channel_ids: list[str] | None = None,
+    first_comment: str = "",
+    scheduled_date: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Clone a TikTok / Short Video post (preserving lightweight Eagle Local Video link) into native Facebook Reels across selected Fanpages."""
+    import re
+
+    src = get_post(post_id, db_path=db_path)
+    prof = get_profile(src["profile_id"], db_path=db_path)
+    fb_chs = [c for c in (prof.get("channels") or []) if c.get("platform") == "fb" and c.get("active", True)]
+    if target_channel_ids:
+        wanted = {str(x).strip() for x in target_channel_ids if str(x).strip()}
+        fb_chs = [c for c in fb_chs if c.get("id") in wanted]
+    if not fb_chs:
+        fb_chs = [{"id": "", "name": prof["name"], "platform": "fb", "persona": ""}]
+
+    raw_cap = (src.get("caption") or "").strip()
+    # Strip TikTok-specific hashtags (#tiktok..., #xuhuong, #fyp) and extract any URLs out of caption into First Comment
+    clean_cap = re.sub(r"#(?:tiktok\w*|xuhuong|fyp|foryou\w*)\b", "", raw_cap, flags=re.IGNORECASE).strip()
+    urls_in_cap = re.findall(r"https?://\S+", clean_cap)
+    for u in urls_in_cap:
+        clean_cap = clean_cap.replace(u, "").strip()
+    auto_fc = (first_comment or "").strip() or (src.get("platform_meta") or {}).get("first_comment", "")
+    if not auto_fc and urls_in_cap:
+        auto_fc = f"👉 Xem chi tiết / Đặt lịch tại đây ạ: {urls_in_cap[0]}"
+
+    cid = src.get("cluster_id") or ""
+    if not cid:
+        with get_db(db_path) as db:
+            cid = _next_cluster_id(db, prof["id"])
+        update_post(src["id"], {"cluster_id": cid, "cluster_topic": src.get("title") or "Video Đa Kênh"}, db_path=db_path)
+
+    sdate = scheduled_date or src.get("scheduled_date") or dt.date.today().isoformat()
+    created = []
+    for idx, ch in enumerate(fb_chs):
+        pmeta = {
+            "first_comment": auto_fc,
+            "video_script": (src.get("platform_meta") or {}).get("video_script", ""),
+        }
+        reel_post = upsert_post(
+            profile_id=prof["id"],
+            platform_name="fb",
+            channel_id=ch.get("id", ""),
+            title=f"[FB Reels · {ch.get('name', 'FB')}] {src.get('title') or 'Video'}",
+            caption=clean_cap,
+            pillar=src.get("pillar", "knowledge"),
+            post_format="video_reels",
+            eagle_id=src.get("eagle_id", ""),
+            image_path=src.get("image_path", ""),
+            media=src.get("media") or [],
+            scheduled_date=sdate,
+            scheduled_time=src.get("scheduled_time", "19:30"),
+            status="review" if clean_cap else "draft",
+            owner_agent=src.get("owner_agent", "human"),
+            assignee_id=src.get("assignee_id", ""),
+            angle_note=f"Bắn chéo FB Reels từ #{src.get('ref_code') or src['id']}" + (f" · Vai diễn: {ch['persona']}" if ch.get("persona") else ""),
+            cluster_id=cid,
+            cluster_topic=src.get("cluster_topic") or src.get("title") or "",
+            platform_meta=pmeta,
+            db_path=db_path,
+        )
+        created.append(reel_post)
+    return {"ok": True, "source_post_id": src["id"], "cluster_id": cid, "created_count": len(created), "posts": created}
 
 
 def get_workbench_snapshot(actor: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
