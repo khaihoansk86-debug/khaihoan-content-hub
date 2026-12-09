@@ -98,6 +98,22 @@
     };
   }
 
+  function clickExactDialogButton(texts, root) {
+    const scope = root || document.querySelector('div[role="dialog"]') || document;
+    const targets = texts.map(t => String(t).toLowerCase().trim());
+    const btns = [...scope.querySelectorAll('div[role="button"], button')];
+    for (const btn of btns) {
+      if (btn.getAttribute("aria-disabled") === "true" || btn.disabled) continue;
+      const txt = (btn.innerText || btn.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
+      if (targets.includes(txt)) {
+        btn.scrollIntoView({ behavior: "instant", block: "center" });
+        btn.click();
+        return btn;
+      }
+    }
+    return null;
+  }
+
   async function replyComment({ match_text, reply_text, auto_submit = true }) {
     if (!reply_text) return { ok: false, error: "Thiếu reply_text" };
     let container = document;
@@ -125,7 +141,7 @@
     }
     if (auto_submit) {
       await C.waitMs(500);
-      const posted = C.clickButtonByText(["post", "đăng"], dialogRoot);
+      const posted = clickExactDialogButton(["post", "đăng"], dialogRoot) || C.clickButtonByText(["post", "đăng"], dialogRoot);
       if (!posted && C.reportDomDrift) C.reportDomDrift("threads", "reply_comment", "post_submit_btn");
       return { ok: true, submitted: !!posted, reply_text };
     }
@@ -192,7 +208,7 @@
       const filteredLines = lines.filter(ln => {
         const low = ln.toLowerCase();
         if (low === authorNoAt || low === author.toLowerCase()) return false;
-        if (/^(follow|following|theo dõi|đang theo dõi|translated|xem bản dịch|see translation|verified|đã xác minh)$/i.test(low)) return false;
+        if (/^(follow|following|theo dõi|đang theo dõi|translate|translated|xem bản dịch|see translation|verified|đã xác minh)$/i.test(low)) return false;
         if (/^\d+\s*(?:s|m|h|d|w|giây|phút|giờ|ngày|tuần)$/i.test(low)) return false;
         if (/^[\d.,]+\s*[KMBkmb]?$/.test(low)) return false;
         return true;
@@ -304,7 +320,7 @@
     };
   }
 
-  async function injectPost({ caption, media_files, auth_token, platform_meta }) {
+  async function injectPost({ caption, media_files, auth_token, platform_meta, auto_submit = false }) {
     const notes = [];
     const sel = await C.getSelectors("threads");
     const boxSels = sel.textbox_selectors || [
@@ -376,7 +392,20 @@
         notes.push(`⚠ Không tìm thấy ô nhập Tầng ${i + 2}.`);
       }
     }
-    return { success: true, platform: "threads", notes };
+    let submitted = false;
+    if (auto_submit || platform_meta?.auto_submit) {
+      await C.waitMs(600);
+      const dialogRoot = document.querySelector('div[role="dialog"]') || document;
+      const postBtn = clickExactDialogButton(["post", "đăng"], dialogRoot);
+      if (postBtn) {
+        submitted = true;
+        notes.push("✓ Đã bấm nút Post/Đăng thành công.");
+      } else {
+        if (C.reportDomDrift) C.reportDomDrift("threads", "inject_post", "dialog_post_btn");
+        notes.push("⚠ Không tìm thấy nút Post/Đăng trong khung soạn bài.");
+      }
+    }
+    return { success: true, platform: "threads", submitted, notes };
   }
 
   window.CHDrivers.threads = {

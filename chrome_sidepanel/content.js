@@ -182,6 +182,7 @@
             media_files: files,
             auth_token: payload.auth_token,
             platform_meta: payload.platform_meta || {},
+            auto_submit: Boolean(payload.auto_submit),
             channel_name: payload.channel_name || "",
             schedule_date: payload.schedule_date || "",
             schedule_time: payload.schedule_time || "",
