@@ -22,6 +22,7 @@ const COMPOSER_URLS = {
 
 let _syncDebounce = null;
 let _pollBusy = false;
+let _pollBusySince = 0;
 let _autoScanBusy = false;
 
 function waitMs(ms) {
@@ -742,8 +743,9 @@ async function executeRemoteCommand(cmd, cfg) {
 }
 
 async function pollRemoteCommands() {
-  if (_pollBusy) return;
+  if (_pollBusy && (Date.now() - _pollBusySince) < 45000) return;
   _pollBusy = true;
+  _pollBusySince = Date.now();
   try {
     const cfg = await getCfg();
     if (!cfg || !cfg.auth_token || !cfg.hub_url || !cfg.device_id) return;
@@ -751,6 +753,7 @@ async function pollRemoteCommands() {
     const qs = `device_id=${encodeURIComponent(cfg.device_id)}&profile_id=${encodeURIComponent(cfg.bound_profile_id || "")}`;
     const r = await fetch(`${base}/api/ext/commands/poll?${qs}`, {
       headers: { "Authorization": `Bearer ${cfg.auth_token}` },
+      signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined,
     });
     if (!r.ok) return;
     const data = await r.json();
@@ -774,10 +777,12 @@ async function pollRemoteCommands() {
         "Authorization": `Bearer ${cfg.auth_token}`,
       },
       body: JSON.stringify({ status, result, error }),
+      signal: AbortSignal.timeout ? AbortSignal.timeout(10000) : undefined,
     });
   } catch (_) {
   } finally {
     _pollBusy = false;
+    _pollBusySince = 0;
   }
 }
 
@@ -827,6 +832,7 @@ setInterval(() => {
 
 function ensureAlarms() {
   chrome.alarms.create("ch_heartbeat", { periodInMinutes: 1 });
+  chrome.alarms.create("ch_cmd_poll", { periodInMinutes: 0.5 });
   chrome.alarms.create("ch_threads_radar", { periodInMinutes: 2 });
   chrome.alarms.create("ch_auto_scrape", { periodInMinutes: 15 });
 }
@@ -1045,6 +1051,9 @@ chrome.alarms.onAlarm.addListener(async alarm => {
     scanAllTabsAndSync("");
     pollRemoteCommands();
   }
+  if (alarm.name === "ch_cmd_poll") {
+    pollRemoteCommands();
+  }
   if (alarm.name === "ch_threads_radar") {
     passiveThreadsRadarSweep();
   }
@@ -1061,6 +1070,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (changeInfo.status === "complete" && tab?.url) {
     if (/facebook\.com|instagram\.com|threads\.(net|com)|tiktok\.com/i.test(tab.url)) {
       scheduleSync(1500);
+      pollRemoteCommands();
     }
   }
 });
