@@ -183,6 +183,26 @@ def init_auth_tables(conn: sqlite3.Connection) -> None:
         token = os.environ.get("CONTENT_HUB_MCP_TOKEN", "").strip() or ("ch_mcp_" + secrets.token_urlsafe(24))
         conn.execute("INSERT INTO settings(key, value) VALUES('mcp_api_token', ?)", (token,))
 
+    # Seed default pre-registered OAuth client for Gemini Web manual Client ID / Secret mode (alongside DCR)
+    sec_row = conn.execute("SELECT value FROM settings WHERE key='oauth_default_client_secret'").fetchone()
+    if not sec_row:
+        def_secret = os.environ.get("CONTENT_HUB_OAUTH_CLIENT_SECRET", "").strip() or ("ch_sec_" + secrets.token_urlsafe(24))
+        conn.execute("INSERT INTO settings(key, value) VALUES('oauth_default_client_secret', ?)", (def_secret,))
+    else:
+        def_secret = sec_row["value"]
+    existing_def_cli = conn.execute("SELECT client_id FROM oauth_clients WHERE client_id='khaihoan_gemini_mcp'").fetchone()
+    if not existing_def_cli:
+        conn.execute(
+            """
+            INSERT INTO oauth_clients(
+                client_id, client_secret_hash, client_name, redirect_uris_json,
+                grant_types_json, response_types_json, token_endpoint_auth_method, scope, created_at
+            )
+            VALUES('khaihoan_gemini_mcp', ?, 'Gemini Web Custom MCP (Pre-registered)', '[]', '["authorization_code","refresh_token"]', '["code"]', 'client_secret_post', 'mcp', ?)
+            """,
+            (hashlib.sha256(def_secret.encode("utf-8")).hexdigest(), _now()),
+        )
+
 
 def _row_to_user(row: sqlite3.Row | None) -> dict[str, Any] | None:
     if not row:
@@ -718,10 +738,16 @@ def validate_oauth_authorize_request(
         raise ValueError("invalid_request: Thiếu client_id.")
     if rtype != "code":
         raise ValueError("unsupported_response_type: Chỉ hỗ trợ response_type=code.")
-    if not cc or ccm != "S256":
-        raise ValueError("invalid_request: Bắt buộc truyền PKCE code_challenge với code_challenge_method=S256.")
+    if ccm and ccm != "S256":
+        raise ValueError("invalid_request: Chỉ hỗ trợ PKCE code_challenge_method=S256.")
 
     client = get_oauth_client(conn, cid)
+    is_confidential = bool(client and client.get("client_secret_hash"))
+    if not cc and not is_confidential:
+        raise ValueError("invalid_request: Bắt buộc truyền PKCE code_challenge với code_challenge_method=S256.")
+    if cc and not ccm:
+        ccm = "S256"
+
     if client:
         reg_uris = client.get("redirect_uris") or []
         if not ruri:
@@ -731,6 +757,8 @@ def validate_oauth_authorize_request(
                 raise ValueError("invalid_request: Thiếu redirect_uri.")
         elif reg_uris and ruri not in reg_uris:
             raise ValueError("invalid_request: redirect_uri không khớp với client đã đăng ký.")
+        elif not reg_uris and not _is_valid_redirect_uri(ruri):
+            raise ValueError("invalid_request: redirect_uri không hợp lệ (cần HTTPS hoặc localhost).")
         return {**client, "effective_redirect_uri": ruri}
 
     # Support manual client_id / Client ID Metadata Document URLs used by Gemini Web / MCP clients
@@ -757,7 +785,9 @@ def create_oauth_authorization_code(
     resource: str = "",
     ttl_seconds: int = OAUTH_CODE_TTL,
 ) -> str:
-    if code_challenge_method != "S256" or not code_challenge.strip():
+    cc_clean = (code_challenge or "").strip()
+    ccm_clean = (code_challenge_method or ("S256" if cc_clean else "")).strip()
+    if cc_clean and ccm_clean != "S256":
         raise ValueError("invalid_request: PKCE S256 is required.")
     # Prune expired codes older than 1 hour
     conn.execute("DELETE FROM oauth_codes WHERE expires_at < ?", (int(time.time()) - 3600,))
@@ -768,7 +798,7 @@ def create_oauth_authorization_code(
             code, client_id, user_id, redirect_uri, scope,
             code_challenge, code_challenge_method, resource, expires_at, used, created_at
         )
-        VALUES(?, ?, ?, ?, ?, ?, 'S256', ?, ?, 0, ?)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
         """,
         (
             code,
@@ -776,7 +806,8 @@ def create_oauth_authorization_code(
             user_id.strip(),
             redirect_uri.strip(),
             (scope or "mcp").strip() or "mcp",
-            code_challenge.strip(),
+            cc_clean,
+            ccm_clean or "none",
             (resource or "").strip(),
             int(time.time()) + int(ttl_seconds),
             _now(),
@@ -856,19 +887,23 @@ def exchange_oauth_code_for_token(
         raise ValueError("invalid_grant: redirect_uri không khớp.")
 
     client = get_oauth_client(conn, stored_cid)
-    if client and client.get("client_secret_hash") and client.get("token_endpoint_auth_method") in ("client_secret_post", "client_secret_basic"):
+    has_secret = bool(client and client.get("client_secret_hash"))
+    stored_cc = (row["code_challenge"] or "").strip()
+    verifier = (code_verifier or "").strip()
+
+    if has_secret and (client_secret or not stored_cc):
         if not client_secret or not hmac.compare_digest(_hash_api_token(client_secret.strip()), client["client_secret_hash"]):
             raise ValueError("invalid_client: Sai client_secret.")
 
-    verifier = (code_verifier or "").strip()
-    if not verifier:
-        raise ValueError("invalid_request: Thiếu PKCE code_verifier.")
-    try:
-        computed = compute_pkce_s256(verifier)
-    except Exception as exc:
-        raise ValueError("invalid_grant: code_verifier không hợp lệ.") from exc
-    if not hmac.compare_digest(computed, row["code_challenge"]):
-        raise ValueError("invalid_grant: Xác thực PKCE S256 thất bại.")
+    if stored_cc or not has_secret:
+        if not verifier:
+            raise ValueError("invalid_request: Thiếu PKCE code_verifier.")
+        try:
+            computed = compute_pkce_s256(verifier)
+        except Exception as exc:
+            raise ValueError("invalid_grant: code_verifier không hợp lệ.") from exc
+        if not hmac.compare_digest(computed, stored_cc):
+            raise ValueError("invalid_grant: Xác thực PKCE S256 thất bại.")
 
     return _issue_oauth_token_pair(
         conn,

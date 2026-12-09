@@ -513,8 +513,10 @@ TOOLS: list[types.Tool] = [
             "inject_post (bơm bài từ Content Hub gồm ảnh/video + caption vào ô đăng bài), click_or_type (bấm nút theo selector/button_text hoặc gõ chữ), "
             "switch_channel (chuyển/mở đúng kênh hoặc composer fb/threads/ig/tiktok), deep_scan_channels (quét toàn bộ Fanpage FB + asset_id + @handle Threads/TikTok/IG), "
             "sweep_all_machine_profiles (quét hàng loạt TẤT CẢ Chrome Profile trên máy trạm và đẩy về Server để AI tự chia vào từng Dự án), "
+            "scrape_hot_feed (quét Hot Thread Radar trên Threads theo từ khóa / trang chủ và tự động đẩy về /api/threads/hot-feed/ingest), "
+            "scrape_comments (cào comment trong 1 bài viết), reply_comment (trả lời comment trực tiếp trên trình duyệt), "
             "scrape_notifications (cào thông báo & tin nhắn chưa đọc), scrape_channel_data (cào chỉ số followers/views/likes/pages), "
-            "run_platform_script (chạy driver đổ bài theo nền tảng)."
+            "schedule_post, check_scheduled_posts, run_platform_script (chạy driver đổ bài theo nền tảng)."
         ),
         input_schema={
             "type": "object",
@@ -530,8 +532,13 @@ TOOLS: list[types.Tool] = [
                         "switch_channel",
                         "deep_scan_channels",
                         "sweep_all_machine_profiles",
+                        "scrape_hot_feed",
+                        "scrape_comments",
+                        "reply_comment",
                         "scrape_notifications",
                         "scrape_channel_data",
+                        "schedule_post",
+                        "check_scheduled_posts",
                         "run_platform_script",
                     ],
                 },
@@ -1257,10 +1264,12 @@ async def ui_index(request):
 
 
 async def api_health(request):
+    base_url = _resolve_public_base_url(request)
     return JSONResponse({
         "service": "content-hub-server",
-        "version": "3.0.0",
-        "mcp_url": f"http://{request.url.hostname or HOST}:{PORT}/mcp",
+        "version": "3.1.0",
+        "mcp_url": f"{base_url}/mcp",
+        "oauth_protected_resource": f"{base_url}/.well-known/oauth-protected-resource",
         "auth_required": AUTH_REQUIRED,
         "tools": len(TOOLS),
         "sse_clients": len(_SSE_CLIENTS),
