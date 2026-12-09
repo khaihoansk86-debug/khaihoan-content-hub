@@ -10,9 +10,13 @@ Content Hub macOS — Unified MCP Gateway (Anti + GPT), Realtime SSE, and Notion
 from __future__ import annotations
 
 import asyncio
+import base64
+import hmac
+import html
 import io
 import json
 import os
+import urllib.parse
 import zipfile
 from pathlib import Path
 from typing import Any, AsyncGenerator
@@ -21,7 +25,7 @@ from mcp import types
 from mcp.server import Server
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -351,19 +355,34 @@ TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="hub_upsert_skill",
-        description="Tạo hoặc cập nhật 1 Skill viết bài riêng cho nền tảng (FB/Threads/IG/TikTok).",
+        description=(
+            "Tạo hoặc cập nhật 1 Skill viết bài theo nền tảng (FB/Threads/IG/TikTok) có tự động lưu lịch sử skill_versions. "
+            "Mặc định overwrite_core=False để khóa an toàn phần cốt lõi [CORE] và chỉ cập nhật bài học mới vào [DAILY_LEARNINGS] (chống AI tự ghi đè hỏng Skill)."
+        ),
         input_schema={
             "type": "object",
             "properties": {
-                "skill_id": {"type": "string"},
+                "skill_id": {"type": "string", "description": "ID Skill (vd: skill_threads_contrarian). Bỏ trống nếu tạo mới."},
                 "platform": {"type": "string", "enum": ["fb", "ig", "threads", "tiktok", "web"]},
                 "name": {"type": "string"},
                 "description": {"type": "string"},
                 "template": {"type": "string"},
                 "prompt_guide": {"type": "string"},
+                "daily_learnings": {
+                    "type": "string",
+                    "description": "Bài học thực chiến hằng ngày nạp riêng vào phần [DAILY_LEARNINGS] (giữ nguyên [CORE])",
+                },
+                "append_daily": {
+                    "type": "boolean",
+                    "description": "True = nối thêm dòng bài học mới vào cuối [DAILY_LEARNINGS] thay vì ghi đè",
+                },
+                "overwrite_core": {
+                    "type": "boolean",
+                    "description": "Mặc định False (bảo vệ [CORE]). Chỉ đặt True khi được yêu cầu sửa lại toàn bộ khung cốt lõi Skill.",
+                },
+                "change_note": {"type": "string", "description": "Ghi chú lý do thay đổi lưu vào skill_versions"},
                 "rules": {"type": "object"},
             },
-            "required": ["platform", "name"],
             "additionalProperties": False,
         },
     ),
@@ -696,6 +715,79 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_daily_performance_summary",
+        description=(
+            "Tổng hợp Hiệu suất & Bài học 24h (Daily Learning Digest cho Gemini Web / Anti): "
+            "Gom nhanh top bài view/reply cao, bài flop/kẹt, nhóm câu hỏi khách comment nhiều nhất trong 24h, "
+            "biến động chỉ số kênh và xu hướng Hot Threads để AI rút ra bài học cập nhật vào [DAILY_LEARNINGS] của Skill."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "ID hoặc Mã dự án (để trống = toàn bộ dự án)"},
+                "days": {"type": "integer", "description": "Số ngày cần gom dữ liệu (mặc định 1 = 24h gần nhất)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_rollback_skill",
+        description=(
+            "Khôi phục (Rollback) 1 Skill viết bài về phiên bản snapshot cũ trong bảng skill_versions "
+            "nếu lần cập nhật trước làm giảm chất lượng hoặc ghi đè sai."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "skill_id": {"type": "string", "description": "ID của Skill cần khôi phục (vd: skill_threads_contrarian)"},
+                "version_id": {"type": "string", "description": "ID phiên bản trong skill_versions (để trống = hoàn tác lần sửa gần nhất)"},
+            },
+            "required": ["skill_id"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_hot_threads",
+        description=(
+            "Hot Thread Radar: Đọc danh sách các bài Threads đang viral/hot cùng ngách do Chrome Extension bên Mac quét về "
+            "(lọc theo profile_id và status='new'|'drafted'|'replied'|'ignored') để Gemini Web / Anti soạn comment mồi kéo traffic."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "ID hoặc Mã dự án (để trống = toàn bộ)"},
+                "status": {
+                    "type": "string",
+                    "enum": ["new", "drafted", "replied", "ignored", "all", ""],
+                    "description": "Mặc định 'new' (các bài hot mới quét chưa soạn comment)",
+                },
+                "limit": {"type": "integer", "description": "Số bài tối đa (mặc định 20)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_save_hot_thread_reply",
+        description=(
+            "Hot Thread Radar: Lưu câu comment mồi / chia sẻ góc nhìn chuyên môn (drafted_reply) cho 1 bài Hot Thread "
+            "để Chrome Extension trên máy Mac tự động lấy đi reply."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "description": "ID bài Hot Thread từ hub_list_hot_threads (vd: thot_...) hoặc post_url"},
+                "drafted_reply": {"type": "string", "description": "Nội dung comment mồi tự nhiên, giá trị cao, không spam link"},
+                "status": {
+                    "type": "string",
+                    "enum": ["drafted", "replied", "ignored"],
+                    "description": "Mặc định 'drafted' (hoặc 'ignored' nếu bài không phù hợp để comment)",
+                },
+            },
+            "required": ["id", "drafted_reply"],
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 
@@ -851,15 +943,48 @@ async def _dispatch_async(name: str, args: dict) -> object:
         return hub.list_platform_skills(platform_name=args.get("platform", ""))
     if name == "hub_upsert_skill":
         res = hub.upsert_platform_skill(
-            platform_name=args["platform"],
-            name=args["name"],
-            description=args.get("description", ""),
-            template=args.get("template", ""),
+            platform_name=str(args.get("platform") or ""),
+            name=str(args.get("name") or ""),
+            description=str(args.get("description") or ""),
+            template=str(args.get("template") or ""),
             rules=args.get("rules"),
-            prompt_guide=args.get("prompt_guide", ""),
-            skill_id=args.get("skill_id", ""),
+            prompt_guide=str(args.get("prompt_guide") or ""),
+            skill_id=str(args.get("skill_id") or ""),
+            daily_learnings=args.get("daily_learnings") if "daily_learnings" in args else None,
+            append_daily=bool(args.get("append_daily", False)),
+            overwrite_core=bool(args.get("overwrite_core", False)),
+            change_note=str(args.get("change_note") or ""),
+            updated_by="mcp_agent",
         )
         await broadcast_event("profiles_updated", res)
+        return res
+    if name == "hub_daily_performance_summary":
+        return hub.get_daily_performance_summary(
+            profile_id=str(args.get("profile_id") or ""),
+            days=int(args.get("days", 1) or 1),
+        )
+    if name == "hub_rollback_skill":
+        res = hub.rollback_platform_skill(
+            skill_id=str(args["skill_id"]),
+            version_id=str(args.get("version_id") or ""),
+            updated_by="mcp_agent",
+        )
+        await broadcast_event("profiles_updated", res.get("skill") or {"skill_id": args["skill_id"]})
+        return res
+    if name == "hub_list_hot_threads":
+        return hub.list_hot_threads(
+            profile_id=str(args.get("profile_id") or ""),
+            status=str(args.get("status", "new")),
+            limit=int(args.get("limit", 20) or 20),
+            include_unassigned=True,
+        )
+    if name == "hub_save_hot_thread_reply":
+        res = hub.save_hot_thread_reply(
+            hot_id=str(args["id"]),
+            drafted_reply=str(args.get("drafted_reply") or ""),
+            status=str(args.get("status") or ""),
+        )
+        await broadcast_event("hot_threads_updated", res.get("item") or {"id": args["id"]})
         return res
     if name == "hub_batch_create_posts":
         created = hub.batch_create_posts(args.get("items") or [], default_owner="mcp_agent")
@@ -1102,6 +1227,8 @@ def _get_current_user(request) -> dict[str, Any] | None:
     with hub.get_db() as db:
         if token.startswith("ch_pat_"):
             return auth.authenticate_api_token(db, token)
+        if token.startswith("ch_oat_"):
+            return auth.verify_oauth_access_token(db, token)
         return auth.get_user_by_session(db, token)
 
 
@@ -3120,17 +3247,146 @@ async def api_skills_upsert(request):
         return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được thêm/sửa Skill nền tảng."}, status_code=403)
     try:
         body = await request.json()
+        default_overwrite = not bool(user.get("is_api_token"))
         res = hub.upsert_platform_skill(
-            platform_name=body["platform"],
-            name=body["name"],
+            platform_name=str(body.get("platform") or ""),
+            name=str(body.get("name") or ""),
             description=body.get("description", ""),
             template=body.get("template", ""),
             rules=body.get("rules"),
             prompt_guide=body.get("prompt_guide", ""),
-            skill_id=body.get("id", ""),
+            skill_id=body.get("id", "") or body.get("skill_id", ""),
+            daily_learnings=body.get("daily_learnings") if "daily_learnings" in body else None,
+            append_daily=bool(body.get("append_daily", False)),
+            overwrite_core=bool(body.get("overwrite_core", default_overwrite)),
+            change_note=str(body.get("change_note") or ""),
+            updated_by=user["display_name"],
         )
-        hub.log_activity(user["display_name"], "upsert_skill", "skill", res["id"], f"Cập nhật skill {res['name']}", user_id=user["id"])
+        hub.log_activity(user["display_name"], "upsert_skill", "skill", res["id"], f"Cập nhật skill {res['name']} (v={res.get('version_id','')})", user_id=user["id"])
         await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_skill_versions_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    sid = request.query_params.get("skill_id", "").strip()
+    limit = int(request.query_params.get("limit", 30) or 30)
+    return JSONResponse({"versions": hub.list_skill_versions(skill_id=sid, limit=limit)})
+
+
+async def api_skill_rollback(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if user["role"] not in ("admin", "manager"):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được khôi phục phiên bản Skill."}, status_code=403)
+    try:
+        sid = request.path_params["sid"]
+        body = await request.json() if await request.body() else {}
+        vid = str(body.get("version_id") or "").strip()
+        res = hub.rollback_platform_skill(skill_id=sid, version_id=vid, updated_by=user["display_name"])
+        hub.log_activity(user["display_name"], "rollback_skill", "skill", sid, f"Rollback về {res['rolled_back_from_version_id']}", user_id=user["id"])
+        await broadcast_event("profiles_updated", res["skill"])
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+# ---------------------------------------------------------------------------
+# v9.0 Hot Thread Radar REST Endpoints (Sync with Mac Chrome Extension)
+# ---------------------------------------------------------------------------
+
+async def api_threads_hot_feed_ingest(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        if isinstance(body, list):
+            items = body
+            raw_pid = ""
+            ch_handle = ""
+            device_id = ""
+        elif isinstance(body, dict):
+            if isinstance(body.get("items"), list):
+                items = body["items"]
+            elif isinstance(body.get("posts"), list):
+                items = body["posts"]
+            elif isinstance(body.get("threads"), list):
+                items = body["threads"]
+            elif body.get("post_url") or body.get("thread_url") or body.get("url"):
+                items = [body]
+            else:
+                items = []
+            raw_pid = str(body.get("profile_id") or "").strip()
+            ch_handle = str(body.get("channel_handle") or body.get("account_name") or "").strip()
+            device_id = str(body.get("device_id") or "").strip()
+        else:
+            return JSONResponse({"error": "Payload không hợp lệ."}, status_code=400)
+
+        if raw_pid and raw_pid.lower() != "auto":
+            known_pids = {p["id"] for p in hub.list_profiles()}
+            if raw_pid in known_pids and not auth.can_access_profile(user, raw_pid):
+                return JSONResponse({"error": "Không có quyền đẩy Hot Thread vào Dự án này."}, status_code=403)
+
+        res = hub.ingest_hot_threads(
+            items=items,
+            profile_id=raw_pid,
+            channel_handle=ch_handle,
+            device_id=device_id,
+        )
+        if res["ingested_count"] > 0:
+            await broadcast_event(
+                "hot_threads_updated",
+                {"ingested_count": res["ingested_count"], "inserted_count": res["inserted_count"]},
+            )
+        if not auth.can_manage_users(user):
+            vis = [it for it in res["items"] if not it.get("profile_id") or auth.can_access_profile(user, it["profile_id"])]
+            res = {**res, "items": vis}
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_hot_feed_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "").strip()
+    status = request.query_params.get("status", "").strip()
+    ch_handle = request.query_params.get("channel_handle", "").strip()
+    limit = int(request.query_params.get("limit", 50) or 50)
+    if pid and pid.lower() != "all" and not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền xem Hot Threads của Dự án này."}, status_code=403)
+    res = hub.list_hot_threads(
+        profile_id=pid,
+        status=status or "all",
+        channel_handle=ch_handle,
+        limit=limit,
+        include_unassigned=True,
+    )
+    if not auth.can_manage_users(user):
+        res["items"] = [it for it in res["items"] if not it.get("profile_id") or auth.can_access_profile(user, it["profile_id"])]
+    return JSONResponse(res)
+
+
+async def api_threads_hot_feed_patch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        hid = request.path_params["hid"]
+        body = await request.json() if await request.body() else {}
+        res = hub.save_hot_thread_reply(
+            hot_id=hid,
+            drafted_reply=str(body.get("drafted_reply") or ""),
+            status=str(body.get("status") or ""),
+        )
+        await broadcast_event("hot_threads_updated", res["item"])
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -3273,13 +3529,372 @@ async def api_image(request):
     return JSONResponse({"error": "Không tìm thấy file ảnh"}, status_code=404)
 
 
-def _get_kit_payload(request) -> dict[str, Any]:
-    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip()
-    fwd_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
-    if proto and fwd_host:
-        base_url = f"{proto}://{fwd_host}".rstrip("/")
+def _resolve_public_base_url_from_headers(headers_map: dict[str, str], fallback_base: str = "") -> str:
+    env_pub = os.environ.get("CONTENT_HUB_PUBLIC_URL", "").strip().rstrip("/")
+    fwd_host = (headers_map.get("x-forwarded-host") or headers_map.get("host") or "").split(",")[0].strip()
+    proto = (headers_map.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    cf_vis = headers_map.get("cf-visitor", "")
+    if not proto and '"https"' in cf_vis.lower():
+        proto = "https"
+    if fwd_host:
+        host_only = fwd_host.split(":")[0].lower()
+        is_public_tunnel_or_domain = (
+            host_only.endswith(".trycloudflare.com")
+            or "cf-ray" in headers_map
+            or (
+                "." in host_only
+                and not host_only.startswith(("127.", "192.168.", "10.", "172."))
+                and host_only not in ("localhost", "testserver")
+            )
+        )
+        if not proto:
+            proto = "https" if is_public_tunnel_or_domain else "http"
+        return f"{proto}://{fwd_host}".rstrip("/")
+    if env_pub:
+        return env_pub
+    return (fallback_base or f"http://127.0.0.1:{PORT}").rstrip("/")
+
+
+def _resolve_public_base_url(request) -> str:
+    hdrs = {k.lower(): v for k, v in request.headers.items()}
+    return _resolve_public_base_url_from_headers(hdrs, str(request.base_url).rstrip("/"))
+
+
+# ---------------------------------------------------------------------------
+# OAuth 2.1 + PKCE (S256) + Dynamic Client Registration (RFC 9728 / 8414 / 7591)
+# Enables Direct Connection from Gemini Web (Settings > Connected Apps > Custom MCP)
+# ---------------------------------------------------------------------------
+
+async def oauth_protected_resource_metadata(request):
+    base_url = _resolve_public_base_url(request)
+    return JSONResponse({
+        "resource": f"{base_url}/mcp",
+        "authorization_servers": [base_url],
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": ["mcp", "mcp:tools", "offline_access"],
+        "resource_name": "Khải Hoàn Content Hub MCP",
+        "resource_documentation": f"{base_url}/",
+    })
+
+
+async def oauth_authorization_server_metadata(request):
+    base_url = _resolve_public_base_url(request)
+    return JSONResponse({
+        "issuer": base_url,
+        "authorization_endpoint": f"{base_url}/oauth/authorize",
+        "token_endpoint": f"{base_url}/oauth/token",
+        "registration_endpoint": f"{base_url}/oauth/register",
+        "scopes_supported": ["mcp", "mcp:tools", "offline_access"],
+        "response_types_supported": ["code"],
+        "response_modes_supported": ["query"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+        "code_challenge_methods_supported": ["S256"],
+        "service_documentation": f"{base_url}/",
+    })
+
+
+async def oauth_register_client(request):
+    try:
+        body = await request.json() if await request.body() else {}
+        if not isinstance(body, dict):
+            return JSONResponse({"error": "invalid_client_metadata", "error_description": "JSON object expected."}, status_code=400)
+        with hub.get_db() as db:
+            reg = auth.register_oauth_client(db, body)
+        hub.log_activity("oauth_dcr", "oauth_register", "oauth_client", reg["client_id"], f"Đăng ký OAuth Client: {reg['client_name']}")
+        return JSONResponse(reg, status_code=201, headers={"Cache-Control": "no-store"})
+    except ValueError as ve:
+        err_str = str(ve)
+        code = "invalid_redirect_uri" if "invalid_redirect_uri" in err_str else "invalid_client_metadata"
+        return JSONResponse({"error": code, "error_description": err_str}, status_code=400)
+    except Exception as exc:
+        return JSONResponse({"error": "invalid_client_metadata", "error_description": str(exc)}, status_code=400)
+
+
+def _append_query_params(url: str, extra: dict[str, str]) -> str:
+    parts = urllib.parse.urlsplit(url)
+    q = list(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+    existing_keys = {k for k, _ in q}
+    for k, v in extra.items():
+        if v is not None and k not in existing_keys:
+            q.append((k, v))
+    new_query = urllib.parse.urlencode(q)
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, new_query, parts.fragment))
+
+
+def _render_oauth_authorize_html(
+    client_info: dict[str, Any],
+    params: dict[str, str],
+    current_admin: dict[str, Any] | None = None,
+    error_msg: str = "",
+) -> str:
+    e = html.escape
+    c_name = e(str(client_info.get("client_name") or client_info.get("client_id") or "Gemini Web MCP"))
+    c_id = e(str(params.get("client_id") or ""))
+    r_uri = e(str(client_info.get("effective_redirect_uri") or params.get("redirect_uri") or ""))
+    scope_txt = e(str(params.get("scope") or "mcp"))
+    err_html = (
+        f'<div style="background:rgba(239,68,68,0.16);border:1px solid rgba(239,68,68,0.45);color:#fca5a5;padding:10px 12px;border-radius:8px;font-size:13px;margin-bottom:14px;">{e(error_msg)}</div>'
+        if error_msg
+        else ""
+    )
+    hidden_fields = "\n".join(
+        f'<input type="hidden" name="{e(k)}" value="{e(str(v or ""))}">'
+        for k, v in params.items()
+    )
+    if current_admin and current_admin.get("role") == "admin":
+        auth_fields_html = f"""
+        <div style="background:#111522;border:1px solid rgba(16,185,129,0.35);border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:13px;color:#d1fae5;">
+          Đang đăng nhập quyền Admin: <strong>{e(current_admin['display_name'])} (@{e(current_admin['username'])})</strong>
+        </div>
+        """
     else:
-        base_url = str(request.base_url).rstrip("/")
+        auth_fields_html = """
+        <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px;">
+          <div>
+            <label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:4px;">Tài khoản Admin Content Hub</label>
+            <input name="username" required autocomplete="username" placeholder="admin"
+                   style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:8px;border:1px solid #2b3040;background:#10131c;color:#f3f4f6;font-size:13.5px;">
+          </div>
+          <div>
+            <label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:4px;">Mật khẩu</label>
+            <input name="password" type="password" required autocomplete="current-password" placeholder="••••••••"
+                   style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:8px;border:1px solid #2b3040;background:#10131c;color:#f3f4f6;font-size:13.5px;">
+          </div>
+        </div>
+        """
+    return f"""<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ủy quyền kết nối MCP · Khải Hoàn Ops Hub</title>
+</head>
+<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0d13;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:18px;">
+  <div style="width:100%;max-width:440px;background:#161925;border:1px solid #282d3e;border-radius:14px;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,0.55);">
+    <div style="display:flex;align-items:center;gap:11px;margin-bottom:16px;">
+      <div style="width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#a855f7);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;">K</div>
+      <div>
+        <div style="font-weight:700;font-size:16px;">Khải Hoàn Content Hub · OAuth 2.1</div>
+        <div style="font-size:12px;color:#9ca3af;">Cấp quyền kết nối trực tiếp vào cổng <code>/mcp</code> (44 công cụ)</div>
+      </div>
+    </div>
+    {err_html}
+    <div style="background:#11131c;border:1px solid #242938;border-radius:10px;padding:12px;margin-bottom:16px;font-size:12.5px;line-height:1.6;color:#d1d5db;">
+      <div>Ứng dụng yêu cầu: <strong style="color:#c4b5fd;">{c_name}</strong></div>
+      <div style="color:#9ca3af;word-break:break-all;">Client ID: <code>{c_id}</code></div>
+      <div style="color:#9ca3af;word-break:break-all;">Redirect URI: <code>{r_uri}</code></div>
+      <div style="color:#9ca3af;">Phạm vi (Scope): <code>{scope_txt}</code> · PKCE: <code>S256</code></div>
+    </div>
+    <form method="post" action="/oauth/authorize">
+      {hidden_fields}
+      {auth_fields_html}
+      <div style="display:flex;gap:10px;">
+        <button type="submit" name="decision" value="deny" formnovalidate
+                style="flex:1;padding:10px 12px;border-radius:8px;border:1px solid #374151;background:#1f2433;color:#d1d5db;font-weight:600;cursor:pointer;">
+          Từ chối
+        </button>
+        <button type="submit" name="decision" value="approve"
+                style="flex:1.6;padding:10px 14px;border-radius:8px;border:none;background:linear-gradient(135deg,#4f46e5,#7c3aed);color:#fff;font-weight:700;cursor:pointer;">
+          ✅ Cho phép kết nối
+        </button>
+      </div>
+    </form>
+  </div>
+</body>
+</html>"""
+
+
+def _parse_urlencoded_body(raw_bytes: bytes) -> dict[str, str]:
+    parsed = urllib.parse.parse_qs(raw_bytes.decode("utf-8", errors="replace"), keep_blank_values=True)
+    return {k: (v[0] if v else "") for k, v in parsed.items()}
+
+
+async def oauth_authorize(request):
+    if request.method == "GET":
+        src = dict(request.query_params)
+    else:
+        raw = await request.body()
+        src = {**dict(request.query_params), **_parse_urlencoded_body(raw)}
+
+    oauth_params = {
+        "response_type": str(src.get("response_type") or "code").strip(),
+        "client_id": str(src.get("client_id") or "").strip(),
+        "redirect_uri": str(src.get("redirect_uri") or "").strip(),
+        "state": str(src.get("state") or ""),
+        "code_challenge": str(src.get("code_challenge") or "").strip(),
+        "code_challenge_method": str(src.get("code_challenge_method") or "").strip(),
+        "scope": str(src.get("scope") or "mcp").strip() or "mcp",
+        "resource": str(src.get("resource") or "").strip(),
+    }
+
+    try:
+        with hub.get_db() as db:
+            client_info = auth.validate_oauth_authorize_request(
+                db,
+                client_id=oauth_params["client_id"],
+                redirect_uri=oauth_params["redirect_uri"],
+                response_type=oauth_params["response_type"],
+                code_challenge=oauth_params["code_challenge"],
+                code_challenge_method=oauth_params["code_challenge_method"],
+            )
+    except ValueError as ve:
+        return JSONResponse({"error": "invalid_request", "error_description": str(ve)}, status_code=400)
+
+    eff_redirect = client_info["effective_redirect_uri"]
+    oauth_params["redirect_uri"] = eff_redirect
+    cur_user = _get_current_user(request)
+    cur_admin = cur_user if (cur_user and cur_user.get("role") == "admin" and not cur_user.get("is_api_token")) else None
+
+    if request.method == "GET":
+        return HTMLResponse(_render_oauth_authorize_html(client_info, oauth_params, current_admin=cur_admin))
+
+    decision = str(src.get("decision") or "approve").strip().lower()
+    if decision == "deny":
+        deny_params = {"error": "access_denied", "error_description": "Người dùng đã từ chối cấp quyền."}
+        if oauth_params["state"]:
+            deny_params["state"] = oauth_params["state"]
+        return RedirectResponse(_append_query_params(eff_redirect, deny_params), status_code=302)
+
+    username = str(src.get("username") or "").strip()
+    password = str(src.get("password") or "")
+    session_token_to_set = ""
+
+    with hub.get_db() as db:
+        if username or password:
+            authed = auth.authenticate(db, username, password)
+            if not authed or authed.get("role") != "admin":
+                return HTMLResponse(
+                    _render_oauth_authorize_html(
+                        client_info,
+                        oauth_params,
+                        current_admin=None,
+                        error_msg="Sai tài khoản/mật khẩu hoặc tài khoản không có quyền Admin Content Hub.",
+                    ),
+                    status_code=401,
+                )
+            admin_user = authed
+            session_token_to_set = auth.create_session(db, admin_user["id"])
+        elif cur_admin:
+            admin_user = cur_admin
+        else:
+            return HTMLResponse(
+                _render_oauth_authorize_html(
+                    client_info,
+                    oauth_params,
+                    current_admin=None,
+                    error_msg="Vui lòng đăng nhập tài khoản Admin để cấp quyền kết nối MCP.",
+                ),
+                status_code=401,
+            )
+
+        code = auth.create_oauth_authorization_code(
+            db,
+            client_id=oauth_params["client_id"],
+            user_id=admin_user["id"],
+            redirect_uri=eff_redirect,
+            code_challenge=oauth_params["code_challenge"],
+            code_challenge_method="S256",
+            scope=oauth_params["scope"],
+            resource=oauth_params["resource"],
+        )
+
+    hub.log_activity(
+        admin_user["display_name"],
+        "oauth_authorize",
+        "oauth_client",
+        oauth_params["client_id"],
+        f"Cấp mã OAuth 2.1 PKCE cho {client_info.get('client_name', oauth_params['client_id'])}",
+        user_id=admin_user["id"],
+    )
+    cb_params = {"code": code}
+    if oauth_params["state"]:
+        cb_params["state"] = oauth_params["state"]
+    resp = RedirectResponse(_append_query_params(eff_redirect, cb_params), status_code=302)
+    if session_token_to_set:
+        resp.set_cookie(
+            key=auth.COOKIE_NAME,
+            value=session_token_to_set,
+            max_age=auth.SESSION_TTL_DAYS * 86400,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    return resp
+
+
+async def oauth_token(request):
+    raw_body = await request.body()
+    ctype = (request.headers.get("content-type") or "").lower()
+    if "application/json" in ctype:
+        try:
+            data = json.loads(raw_body.decode("utf-8") or "{}")
+            if not isinstance(data, dict):
+                data = {}
+        except Exception:
+            data = {}
+    else:
+        data = _parse_urlencoded_body(raw_body)
+
+    # Support optional HTTP Basic client authentication (client_secret_basic)
+    basic_cid = ""
+    basic_sec = ""
+    auth_hdr = (request.headers.get("authorization") or "").strip()
+    if auth_hdr.lower().startswith("basic "):
+        try:
+            decoded = base64.b64decode(auth_hdr[6:].strip()).decode("utf-8")
+            if ":" in decoded:
+                basic_cid, basic_sec = decoded.split(":", 1)
+                basic_cid = urllib.parse.unquote(basic_cid)
+                basic_sec = urllib.parse.unquote(basic_sec)
+        except Exception:
+            pass
+
+    grant_type = str(data.get("grant_type") or "").strip()
+    client_id = str(data.get("client_id") or basic_cid or "").strip()
+    client_secret = str(data.get("client_secret") or basic_sec or "").strip()
+
+    try:
+        with hub.get_db() as db:
+            if grant_type == "authorization_code":
+                tok_resp = auth.exchange_oauth_code_for_token(
+                    db,
+                    code=str(data.get("code") or ""),
+                    code_verifier=str(data.get("code_verifier") or ""),
+                    client_id=client_id,
+                    redirect_uri=str(data.get("redirect_uri") or ""),
+                    client_secret=client_secret,
+                )
+            elif grant_type == "refresh_token":
+                tok_resp = auth.refresh_oauth_access_token(
+                    db,
+                    refresh_token=str(data.get("refresh_token") or ""),
+                    client_id=client_id,
+                    client_secret=client_secret,
+                )
+            else:
+                return JSONResponse(
+                    {"error": "unsupported_grant_type", "error_description": f"Không hỗ trợ grant_type='{grant_type}'."},
+                    status_code=400,
+                )
+        return JSONResponse(
+            tok_resp,
+            status_code=200,
+            headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
+        )
+    except ValueError as ve:
+        msg = str(ve)
+        err_code = msg.split(":", 1)[0].strip() if ":" in msg else "invalid_grant"
+        if err_code not in ("invalid_request", "invalid_client", "invalid_grant", "unauthorized_client", "unsupported_grant_type"):
+            err_code = "invalid_grant"
+        status_code = 401 if err_code == "invalid_client" else 400
+        return JSONResponse({"error": err_code, "error_description": msg}, status_code=status_code)
+    except Exception as exc:
+        return JSONResponse({"error": "server_error", "error_description": str(exc)}, status_code=500)
+
+
+def _get_kit_payload(request) -> dict[str, Any]:
+    base_url = _resolve_public_base_url(request)
     mcp_url = f"{base_url}/mcp"
     with hub.get_db() as db:
         mcp_token = auth.get_mcp_token(db)
@@ -3406,6 +4021,13 @@ routes = [
     Route("/", ui_index, methods=["GET"]),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
     Route("/health", api_health, methods=["GET"]),
+    Route("/.well-known/oauth-protected-resource", oauth_protected_resource_metadata, methods=["GET"]),
+    Route("/.well-known/oauth-protected-resource/mcp", oauth_protected_resource_metadata, methods=["GET"]),
+    Route("/.well-known/oauth-authorization-server", oauth_authorization_server_metadata, methods=["GET"]),
+    Route("/.well-known/openid-configuration", oauth_authorization_server_metadata, methods=["GET"]),
+    Route("/oauth/register", oauth_register_client, methods=["POST"]),
+    Route("/oauth/authorize", oauth_authorize, methods=["GET", "POST"]),
+    Route("/oauth/token", oauth_token, methods=["POST"]),
     Route("/api/ext/commands/poll", api_ext_commands_poll, methods=["GET"]),
     Route("/api/ext/commands/{cmd_id}/result", api_ext_commands_result, methods=["POST"]),
     Route("/api/kit/info", api_kit_info, methods=["GET"]),
@@ -3438,6 +4060,9 @@ routes = [
     Route("/api/threads/comments/ingest", api_threads_comments_ingest, methods=["POST"]),
     Route("/api/threads/comments/{cid}/reply", api_threads_comment_reply, methods=["POST"]),
     Route("/api/threads/radar-scan", api_threads_radar_scan, methods=["POST"]),
+    Route("/api/threads/hot-feed/ingest", api_threads_hot_feed_ingest, methods=["POST"]),
+    Route("/api/threads/hot-feed", api_threads_hot_feed_list, methods=["GET"]),
+    Route("/api/threads/hot-feed/{hid}", api_threads_hot_feed_patch, methods=["PATCH", "POST"]),
     Route("/api/tiktok/crosspost-reels", api_tiktok_crosspost_reels, methods=["POST"]),
     Route("/api/routing/assets", api_routing_assets_list, methods=["GET"]),
     Route("/api/routing/assets/route", api_routing_asset_set, methods=["POST"]),
@@ -3503,6 +4128,8 @@ routes = [
     Route("/api/dom-drift", api_dom_drift_list, methods=["GET"]),
     Route("/api/skills", api_skills_list, methods=["GET"]),
     Route("/api/skills", api_skills_upsert, methods=["POST"]),
+    Route("/api/skills/versions", api_skill_versions_list, methods=["GET"]),
+    Route("/api/skills/{sid}/rollback", api_skill_rollback, methods=["POST"]),
     Route("/api/skills/{sid}", api_skills_delete, methods=["DELETE"]),
     Route("/api/knowledge/categories", api_knowledge_categories_list, methods=["GET"]),
     Route("/api/knowledge/categories", api_knowledge_categories_upsert, methods=["POST"]),
@@ -3523,34 +4150,65 @@ raw_app = server.streamable_http_app(
 
 
 class MCPAuthMiddleware:
-    """Protects /mcp with Bearer Token for remote clients (and optionally local clients)."""
+    """
+    Protects /mcp while supporting BOTH:
+    1) Legacy static Bearer Token (`ch_mcp_...`) for Anti on Mac/Windows & Claude/Cursor Desktop.
+    2) OAuth 2.1 + PKCE Access Token (`ch_oat_...`) for Gemini Web (Settings > Connected Apps > Custom MCP),
+       emitting RFC 9728 `WWW-Authenticate: Bearer resource_metadata=...` discovery challenge on 401.
+    """
 
     def __init__(self, app):
         self.app = app
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http" and scope.get("path", "").startswith("/mcp"):
+            method = (scope.get("method") or "GET").upper()
+            if method == "OPTIONS":
+                await self.app(scope, receive, send)
+                return
+
             client = scope.get("client") or ("", 0)
             client_ip = client[0] if isinstance(client, (list, tuple)) and client else ""
-            is_local = client_ip in ("127.0.0.1", "::1", "localhost")
-
             headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope.get("headers", [])}
+
+            host_hdr = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
+            host_only = host_hdr.split(":")[0].lower()
+            has_proxy_headers = any(k in headers for k in ("cf-ray", "cf-connecting-ip", "x-forwarded-for", "x-forwarded-proto", "cf-visitor"))
+            is_local_host = host_only in ("127.0.0.1", "localhost", "::1", "[::1]", "testserver", "")
+            is_genuinely_local = (client_ip in ("127.0.0.1", "::1", "localhost", "testclient")) and is_local_host and not has_proxy_headers
+
             auth_hdr = headers.get("authorization", "")
             provided = auth_hdr[7:].strip() if auth_hdr.lower().startswith("bearer ") else ""
             if not provided:
                 qs = scope.get("query_string", b"").decode("latin-1")
                 for part in qs.split("&"):
                     if part.startswith("token="):
-                        provided = part.split("=", 1)[1]
+                        provided = urllib.parse.unquote(part.split("=", 1)[1]).strip()
                         break
 
-            if not is_local or MCP_REQUIRE_LOCAL_TOKEN or provided:
+            if not is_genuinely_local or MCP_REQUIRE_LOCAL_TOKEN or provided:
+                authorized = False
                 with hub.get_db() as db:
-                    expected = auth.get_mcp_token(db)
-                if expected and provided != expected:
+                    expected_static = auth.get_mcp_token(db)
+                    if provided and expected_static and hmac.compare_digest(provided, expected_static):
+                        authorized = True
+                    elif provided and provided.startswith("ch_oat_"):
+                        oauth_user = auth.verify_oauth_access_token(db, provided)
+                        authorized = oauth_user is not None
+                    elif not expected_static and not provided and is_genuinely_local:
+                        authorized = True
+
+                if not authorized:
+                    base_url = _resolve_public_base_url_from_headers(headers)
+                    www_auth = f'Bearer realm="mcp", resource_metadata="{base_url}/.well-known/oauth-protected-resource"'
                     resp = JSONResponse(
-                        {"error": "Unauthorized MCP access. Provide header 'Authorization: Bearer <MCP_TOKEN>'."},
+                        {
+                            "error": "unauthorized",
+                            "error_description": "Provide static 'Authorization: Bearer <MCP_TOKEN>' or complete OAuth 2.1 + PKCE authorization.",
+                            "resource_metadata": f"{base_url}/.well-known/oauth-protected-resource",
+                        },
                         status_code=401,
+                        headers={"WWW-Authenticate": www_auth},
                     )
                     await resp(scope, receive, send)
                     return
@@ -3564,6 +4222,7 @@ app = CORSMiddleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["WWW-Authenticate", "Mcp-Session-Id"],
     allow_private_network=True,
 )
 

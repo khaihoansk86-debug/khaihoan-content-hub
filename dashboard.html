@@ -786,8 +786,27 @@
           </div>
           <pre id="kitMcpJsonPreview" style="margin:0;background:#0e1015;border:1px solid var(--border);border-radius:var(--radius-md);padding:12px;font-size:11.5px;color:#d8b4fe;overflow-x:auto;font-family:ui-monospace,Consolas,monospace;line-height:1.5;">Đang tải cấu hình MCP...</pre>
           <div style="font-size:11.5px;color:var(--text-dim);line-height:1.55;">
-            • <strong>Antigravity Desktop / Cursor / Claude Desktop</strong>: Mở file cấu hình MCP (<code>mcp_config.json</code>) và dán/import file <code>content-hub-mcp.json</code> này.<br>
-            • <strong>ChatGPT Desktop / GPT Connectors</strong>: Dán URL MCP + Header <code>Authorization</code> ở trên là GPT tự nhận toàn bộ 40 công cụ Content Hub.
+            • <strong>Antigravity Desktop / Cursor / Claude Desktop</strong>: Mở file cấu hình MCP (<code>mcp_config.json</code>) và dán/import file <code>content-hub-mcp.json</code> này (vẫn giữ tương thích 100% với static Bearer Token <code>ch_mcp_...</code>).<br>
+            • <strong>ChatGPT Desktop / GPT Connectors</strong>: Dán URL MCP + Header <code>Authorization</code> ở trên là GPT tự nhận toàn bộ 44 công cụ Content Hub.
+          </div>
+        </div>
+
+        <!-- CARD 3: GEMINI WEB CUSTOM MCP (OAUTH 2.1 + PKCE S256 + DCR) -->
+        <div style="background:#171922;border:1px solid rgba(139,92,246,0.38);border-radius:var(--radius-lg);padding:16px;display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:9px;">
+              <i data-lucide="shield-check" style="color:#34d399;width:18px;height:18px;"></i>
+              <div>
+                <div style="font-weight:700;font-size:13.5px;color:var(--text);">3. Kết Nối Gemini Web (Settings &gt; Connected Apps &gt; Custom MCP)</div>
+                <div style="font-size:11.5px;color:var(--text-muted);">Hỗ trợ chuẩn OAuth 2.1 + PKCE (<code>S256</code>) + Dynamic Client Registration (RFC 9728 / 8414 / 7591).</div>
+              </div>
+            </div>
+            <span class="pill status-approved" style="font-size:11px;">OAuth 2.1 + PKCE S256 Ready</span>
+          </div>
+          <div style="font-size:11.5px;color:var(--text-dim);background:#111319;border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:9px 12px;line-height:1.65;">
+            1. Mở <strong>Gemini Web</strong> → <strong>Settings</strong> → <strong>Connected Apps</strong> → <strong>Add Custom MCP</strong>.<br>
+            2. Dán URL HTTPS công khai (qua Cloudflare Tunnel): <code>https://&lt;your-tunnel-domain&gt;/mcp</code>.<br>
+            3. Gemini tự động đọc <code>/.well-known/oauth-protected-resource</code> &amp; đăng ký qua <code>/oauth/register</code> → bật cửa sổ đăng nhập Admin Content Hub → bấm <strong>✅ Cho phép kết nối</strong> là nhận trọn bộ <strong>44 MCP tools</strong> (gồm cả <em>Hot Thread Radar</em> &amp; <em>Daily Skill Versioning</em>).
           </div>
         </div>
       </div>

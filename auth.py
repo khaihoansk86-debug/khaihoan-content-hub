@@ -6,6 +6,7 @@ Uses Python standard library (hashlib PBKDF2-HMAC-SHA256 + secrets) for zero ext
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
 import hmac
@@ -13,6 +14,7 @@ import json
 import os
 import secrets
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +111,46 @@ def init_auth_tables(conn: sqlite3.Connection) -> None:
             allowed_profiles_json TEXT DEFAULT '[]',
             is_active INTEGER NOT NULL DEFAULT 1,
             created_by TEXT DEFAULT '',
+            last_used_at TEXT DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS oauth_clients (
+            client_id TEXT PRIMARY KEY,
+            client_secret_hash TEXT DEFAULT '',
+            client_name TEXT NOT NULL DEFAULT 'MCP OAuth Client',
+            redirect_uris_json TEXT NOT NULL DEFAULT '[]',
+            grant_types_json TEXT NOT NULL DEFAULT '["authorization_code","refresh_token"]',
+            response_types_json TEXT NOT NULL DEFAULT '["code"]',
+            token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none',
+            scope TEXT DEFAULT 'mcp',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS oauth_codes (
+            code TEXT PRIMARY KEY,
+            client_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            redirect_uri TEXT NOT NULL,
+            scope TEXT DEFAULT 'mcp',
+            code_challenge TEXT NOT NULL,
+            code_challenge_method TEXT NOT NULL DEFAULT 'S256',
+            resource TEXT DEFAULT '',
+            expires_at INTEGER NOT NULL,
+            used INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS oauth_tokens (
+            id TEXT PRIMARY KEY,
+            access_token_hash TEXT UNIQUE NOT NULL,
+            refresh_token_hash TEXT UNIQUE NOT NULL,
+            client_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            scope TEXT DEFAULT 'mcp',
+            resource TEXT DEFAULT '',
+            expires_at INTEGER NOT NULL,
+            revoked INTEGER NOT NULL DEFAULT 0,
             last_used_at TEXT DEFAULT '',
             created_at TEXT NOT NULL
         );
@@ -542,3 +584,354 @@ def check_api_token_request(user: dict[str, Any], method: str, path: str) -> tup
     if needed in scopes or (not is_write and "content:write" in scopes):
         return True, ""
     return False, f"Access Token thiếu quyền '{needed}' cho thao tác {method.upper()} {path}."
+
+
+# ---------------------------------------------------------------------------
+# OAuth 2.1 + PKCE (S256) + Dynamic Client Registration (RFC 9728 / 8414 / 7591)
+# Required for Gemini Web (Settings > Connected Apps > Custom MCP)
+# ---------------------------------------------------------------------------
+
+OAUTH_ACCESS_TOKEN_TTL = 30 * 86400  # 30 days
+OAUTH_CODE_TTL = 600  # 10 minutes
+
+
+def compute_pkce_s256(code_verifier: str) -> str:
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _is_valid_redirect_uri(uri: str) -> bool:
+    u = (uri or "").strip()
+    if not u or any(ch in u for ch in (" ", "\r", "\n", "\t")):
+        return False
+    low = u.lower()
+    if low.startswith("https://"):
+        return len(u) > 8
+    if low.startswith(("http://localhost", "http://127.0.0.1", "http://[::1]")):
+        return True
+    return False
+
+
+def register_oauth_client(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    raw_uris = payload.get("redirect_uris")
+    if not isinstance(raw_uris, list) or not raw_uris:
+        raise ValueError("invalid_redirect_uri: redirect_uris phải là mảng chứa ít nhất 1 URI hợp lệ.")
+    clean_uris: list[str] = []
+    for u in raw_uris:
+        su = str(u or "").strip()
+        if not _is_valid_redirect_uri(su):
+            raise ValueError(f"invalid_redirect_uri: URI '{su}' không hợp lệ (yêu cầu HTTPS hoặc localhost).")
+        if su not in clean_uris:
+            clean_uris.append(su)
+
+    client_name = str(payload.get("client_name") or "Gemini Web MCP Client").strip()[:120] or "Gemini Web MCP Client"
+    grant_types = payload.get("grant_types") if isinstance(payload.get("grant_types"), list) else ["authorization_code", "refresh_token"]
+    response_types = payload.get("response_types") if isinstance(payload.get("response_types"), list) else ["code"]
+    auth_method = str(payload.get("token_endpoint_auth_method") or "none").strip()
+    if auth_method not in ("none", "client_secret_post", "client_secret_basic"):
+        auth_method = "none"
+    scope = str(payload.get("scope") or "mcp").strip() or "mcp"
+
+    client_id = "ch_cli_" + secrets.token_urlsafe(18)
+    raw_secret = ""
+    secret_hash = ""
+    if auth_method in ("client_secret_post", "client_secret_basic"):
+        raw_secret = "ch_sec_" + secrets.token_urlsafe(24)
+        secret_hash = _hash_api_token(raw_secret)
+
+    now = _now()
+    issued_at = int(time.time())
+    conn.execute(
+        """
+        INSERT INTO oauth_clients(
+            client_id, client_secret_hash, client_name, redirect_uris_json,
+            grant_types_json, response_types_json, token_endpoint_auth_method, scope, created_at
+        )
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            client_id,
+            secret_hash,
+            client_name,
+            json.dumps(clean_uris, ensure_ascii=False),
+            json.dumps(grant_types, ensure_ascii=False),
+            json.dumps(response_types, ensure_ascii=False),
+            auth_method,
+            scope,
+            now,
+        ),
+    )
+    resp: dict[str, Any] = {
+        "client_id": client_id,
+        "client_id_issued_at": issued_at,
+        "client_name": client_name,
+        "redirect_uris": clean_uris,
+        "grant_types": grant_types,
+        "response_types": response_types,
+        "token_endpoint_auth_method": auth_method,
+        "scope": scope,
+    }
+    if raw_secret:
+        resp["client_secret"] = raw_secret
+        resp["client_secret_expires_at"] = 0
+    return resp
+
+
+def get_oauth_client(conn: sqlite3.Connection, client_id: str) -> dict[str, Any] | None:
+    cid = (client_id or "").strip()
+    if not cid:
+        return None
+    row = conn.execute("SELECT * FROM oauth_clients WHERE client_id = ?", (cid,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["redirect_uris"] = json.loads(d.pop("redirect_uris_json", "[]") or "[]")
+    except Exception:
+        d["redirect_uris"] = []
+    try:
+        d["grant_types"] = json.loads(d.pop("grant_types_json", "[]") or "[]")
+    except Exception:
+        d["grant_types"] = ["authorization_code"]
+    try:
+        d["response_types"] = json.loads(d.pop("response_types_json", "[]") or "[]")
+    except Exception:
+        d["response_types"] = ["code"]
+    return d
+
+
+def validate_oauth_authorize_request(
+    conn: sqlite3.Connection,
+    client_id: str,
+    redirect_uri: str,
+    response_type: str,
+    code_challenge: str,
+    code_challenge_method: str,
+) -> dict[str, Any]:
+    cid = (client_id or "").strip()
+    ruri = (redirect_uri or "").strip()
+    rtype = (response_type or "").strip()
+    cc = (code_challenge or "").strip()
+    ccm = (code_challenge_method or "").strip()
+
+    if not cid:
+        raise ValueError("invalid_request: Thiếu client_id.")
+    if rtype != "code":
+        raise ValueError("unsupported_response_type: Chỉ hỗ trợ response_type=code.")
+    if not cc or ccm != "S256":
+        raise ValueError("invalid_request: Bắt buộc truyền PKCE code_challenge với code_challenge_method=S256.")
+
+    client = get_oauth_client(conn, cid)
+    if client:
+        reg_uris = client.get("redirect_uris") or []
+        if not ruri:
+            if len(reg_uris) == 1:
+                ruri = reg_uris[0]
+            else:
+                raise ValueError("invalid_request: Thiếu redirect_uri.")
+        elif reg_uris and ruri not in reg_uris:
+            raise ValueError("invalid_request: redirect_uri không khớp với client đã đăng ký.")
+        return {**client, "effective_redirect_uri": ruri}
+
+    # Support manual client_id / Client ID Metadata Document URLs used by Gemini Web / MCP clients
+    if not _is_valid_redirect_uri(ruri):
+        raise ValueError("invalid_request: redirect_uri không hợp lệ (cần HTTPS hoặc localhost).")
+    return {
+        "client_id": cid,
+        "client_name": cid,
+        "redirect_uris": [ruri],
+        "token_endpoint_auth_method": "none",
+        "effective_redirect_uri": ruri,
+        "unregistered": True,
+    }
+
+
+def create_oauth_authorization_code(
+    conn: sqlite3.Connection,
+    client_id: str,
+    user_id: str,
+    redirect_uri: str,
+    code_challenge: str,
+    code_challenge_method: str = "S256",
+    scope: str = "mcp",
+    resource: str = "",
+    ttl_seconds: int = OAUTH_CODE_TTL,
+) -> str:
+    if code_challenge_method != "S256" or not code_challenge.strip():
+        raise ValueError("invalid_request: PKCE S256 is required.")
+    # Prune expired codes older than 1 hour
+    conn.execute("DELETE FROM oauth_codes WHERE expires_at < ?", (int(time.time()) - 3600,))
+    code = "ch_code_" + secrets.token_urlsafe(28)
+    conn.execute(
+        """
+        INSERT INTO oauth_codes(
+            code, client_id, user_id, redirect_uri, scope,
+            code_challenge, code_challenge_method, resource, expires_at, used, created_at
+        )
+        VALUES(?, ?, ?, ?, ?, ?, 'S256', ?, ?, 0, ?)
+        """,
+        (
+            code,
+            client_id.strip(),
+            user_id.strip(),
+            redirect_uri.strip(),
+            (scope or "mcp").strip() or "mcp",
+            code_challenge.strip(),
+            (resource or "").strip(),
+            int(time.time()) + int(ttl_seconds),
+            _now(),
+        ),
+    )
+    return code
+
+
+def _issue_oauth_token_pair(
+    conn: sqlite3.Connection,
+    client_id: str,
+    user_id: str,
+    scope: str = "mcp",
+    resource: str = "",
+) -> dict[str, Any]:
+    access_token = "ch_oat_" + secrets.token_urlsafe(32)
+    refresh_token = "ch_ort_" + secrets.token_urlsafe(32)
+    tid = "otok_" + secrets.token_hex(8)
+    now = _now()
+    expires_at = int(time.time()) + OAUTH_ACCESS_TOKEN_TTL
+    clean_scope = (scope or "mcp").strip() or "mcp"
+    conn.execute(
+        """
+        INSERT INTO oauth_tokens(
+            id, access_token_hash, refresh_token_hash, client_id, user_id,
+            scope, resource, expires_at, revoked, last_used_at, created_at
+        )
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, 0, '', ?)
+        """,
+        (
+            tid,
+            _hash_api_token(access_token),
+            _hash_api_token(refresh_token),
+            client_id,
+            user_id,
+            clean_scope,
+            resource,
+            expires_at,
+            now,
+        ),
+    )
+    return {
+        "access_token": access_token,
+        "token_type": "Bearer",
+        "expires_in": OAUTH_ACCESS_TOKEN_TTL,
+        "refresh_token": refresh_token,
+        "scope": clean_scope,
+    }
+
+
+def exchange_oauth_code_for_token(
+    conn: sqlite3.Connection,
+    code: str,
+    code_verifier: str,
+    client_id: str = "",
+    redirect_uri: str = "",
+    client_secret: str = "",
+) -> dict[str, Any]:
+    clean_code = (code or "").strip()
+    if not clean_code:
+        raise ValueError("invalid_request: Thiếu authorization code.")
+    row = conn.execute("SELECT * FROM oauth_codes WHERE code = ?", (clean_code,)).fetchone()
+    if not row:
+        raise ValueError("invalid_grant: Authorization code không tồn tại.")
+    if int(row["used"] or 0) != 0:
+        # OAuth 2.1: revoke tokens if code replay is attempted and reject
+        raise ValueError("invalid_grant: Authorization code đã được sử dụng.")
+    # Mark code single-use immediately before verification
+    conn.execute("UPDATE oauth_codes SET used = 1 WHERE code = ?", (clean_code,))
+    if int(row["expires_at"]) < int(time.time()):
+        raise ValueError("invalid_grant: Authorization code đã hết hạn.")
+
+    stored_cid = row["client_id"]
+    if client_id and client_id.strip() != stored_cid:
+        raise ValueError("invalid_grant: client_id không khớp.")
+    if redirect_uri and row["redirect_uri"] and redirect_uri.strip() != row["redirect_uri"]:
+        raise ValueError("invalid_grant: redirect_uri không khớp.")
+
+    client = get_oauth_client(conn, stored_cid)
+    if client and client.get("client_secret_hash") and client.get("token_endpoint_auth_method") in ("client_secret_post", "client_secret_basic"):
+        if not client_secret or not hmac.compare_digest(_hash_api_token(client_secret.strip()), client["client_secret_hash"]):
+            raise ValueError("invalid_client: Sai client_secret.")
+
+    verifier = (code_verifier or "").strip()
+    if not verifier:
+        raise ValueError("invalid_request: Thiếu PKCE code_verifier.")
+    try:
+        computed = compute_pkce_s256(verifier)
+    except Exception as exc:
+        raise ValueError("invalid_grant: code_verifier không hợp lệ.") from exc
+    if not hmac.compare_digest(computed, row["code_challenge"]):
+        raise ValueError("invalid_grant: Xác thực PKCE S256 thất bại.")
+
+    return _issue_oauth_token_pair(
+        conn,
+        client_id=stored_cid,
+        user_id=row["user_id"],
+        scope=row["scope"] or "mcp",
+        resource=row["resource"] or "",
+    )
+
+
+def refresh_oauth_access_token(
+    conn: sqlite3.Connection,
+    refresh_token: str,
+    client_id: str = "",
+    client_secret: str = "",
+) -> dict[str, Any]:
+    clean_rt = (refresh_token or "").strip()
+    if not clean_rt:
+        raise ValueError("invalid_request: Thiếu refresh_token.")
+    row = conn.execute(
+        "SELECT * FROM oauth_tokens WHERE refresh_token_hash = ? AND revoked = 0",
+        (_hash_api_token(clean_rt),),
+    ).fetchone()
+    if not row:
+        raise ValueError("invalid_grant: refresh_token không hợp lệ hoặc đã bị thu hồi.")
+    stored_cid = row["client_id"]
+    if client_id and client_id.strip() != stored_cid:
+        raise ValueError("invalid_grant: client_id không khớp.")
+    client = get_oauth_client(conn, stored_cid)
+    if client and client.get("client_secret_hash") and client.get("token_endpoint_auth_method") in ("client_secret_post", "client_secret_basic"):
+        if not client_secret or not hmac.compare_digest(_hash_api_token(client_secret.strip()), client["client_secret_hash"]):
+            raise ValueError("invalid_client: Sai client_secret.")
+    # Rotate old token pair per OAuth 2.1 refresh token rotation best practice
+    conn.execute("UPDATE oauth_tokens SET revoked = 1 WHERE id = ?", (row["id"],))
+    return _issue_oauth_token_pair(
+        conn,
+        client_id=stored_cid,
+        user_id=row["user_id"],
+        scope=row["scope"] or "mcp",
+        resource=row["resource"] or "",
+    )
+
+
+def verify_oauth_access_token(conn: sqlite3.Connection, raw_token: str) -> dict[str, Any] | None:
+    tok = (raw_token or "").strip()
+    if not tok or not tok.startswith("ch_oat_"):
+        return None
+    row = conn.execute(
+        """
+        SELECT t.id AS oauth_token_id, t.client_id, t.scope, t.expires_at, u.*
+        FROM oauth_tokens t
+        JOIN users u ON u.id = t.user_id
+        WHERE t.access_token_hash = ? AND t.revoked = 0 AND u.is_active = 1
+        """,
+        (_hash_api_token(tok),),
+    ).fetchone()
+    if not row:
+        return None
+    if int(row["expires_at"]) < int(time.time()):
+        return None
+    conn.execute("UPDATE oauth_tokens SET last_used_at = ? WHERE id = ?", (_now(), row["oauth_token_id"]))
+    user = _row_to_user(row)
+    if user:
+        user["oauth_client_id"] = row["client_id"]
+        user["oauth_scope"] = row["scope"]
+    return user

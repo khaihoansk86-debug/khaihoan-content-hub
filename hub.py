@@ -374,6 +374,39 @@ def get_db(db_path: Path = DB_PATH):
             routing_reason TEXT DEFAULT '',
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS skill_versions (
+            id TEXT PRIMARY KEY,
+            skill_id TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            content_before TEXT DEFAULT '',
+            content_after TEXT DEFAULT '',
+            change_note TEXT DEFAULT '',
+            updated_by TEXT DEFAULT 'human',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_skill_versions_skill
+        ON skill_versions(skill_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS threads_hot_feed (
+            id TEXT PRIMARY KEY,
+            profile_id TEXT DEFAULT '',
+            channel_handle TEXT DEFAULT '',
+            post_url TEXT UNIQUE NOT NULL,
+            author_handle TEXT DEFAULT '',
+            content TEXT DEFAULT '',
+            keyword_matched TEXT DEFAULT '',
+            likes INTEGER NOT NULL DEFAULT 0,
+            replies INTEGER NOT NULL DEFAULT 0,
+            reposts INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'new',
+            drafted_reply TEXT DEFAULT '',
+            scraped_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_threads_hot_feed_lookup
+        ON threads_hot_feed(profile_id, status, scraped_at DESC);
         """
     )
     # Lightweight schema migrations for existing databases
@@ -814,6 +847,7 @@ def delete_profile(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
         try:
             db.execute("DELETE FROM channel_metrics_daily WHERE profile_id=?", (pid,))
             db.execute("DELETE FROM social_comments_inbox WHERE profile_id=?", (pid,))
+            db.execute("DELETE FROM threads_hot_feed WHERE profile_id=?", (pid,))
             db.execute(
                 "UPDATE social_assets_pool SET assigned_profile_id='', channel_id='', routing_reason='Dự án cũ đã xóa — chờ AI phân lại', updated_at=? WHERE assigned_profile_id=?",
                 (now, pid),
@@ -3018,37 +3052,200 @@ def _seed_default_platform_skills(conn: sqlite3.Connection) -> None:
         )
 
 
+def _split_skill_sections(prompt_guide: str) -> tuple[str, str]:
+    """Split a skill's prompt_guide into ([CORE] content, [DAILY_LEARNINGS] content)."""
+    import re
+
+    raw = (prompt_guide or "").strip()
+    if not raw:
+        return "", ""
+    m = re.search(r"\[DAILY_LEARNINGS\]", raw, flags=re.IGNORECASE)
+    if m:
+        before = raw[: m.start()].strip()
+        after = raw[m.end() :].strip()
+    else:
+        before = raw
+        after = ""
+    before = re.sub(r"^\s*\[CORE\]\s*", "", before, flags=re.IGNORECASE).strip()
+    return before, after
+
+
+def _compose_skill_sections(core_part: str, daily_part: str, force_tags: bool = False) -> str:
+    c = (core_part or "").strip()
+    d = (daily_part or "").strip()
+    if d or force_tags:
+        return f"[CORE]\n{c}\n\n[DAILY_LEARNINGS]\n{d}".strip()
+    return c
+
+
+def _serialize_skill_snapshot(row_or_dict: sqlite3.Row | dict[str, Any] | None) -> str:
+    if not row_or_dict:
+        return ""
+    d = dict(row_or_dict)
+    rules_val = d.get("rules")
+    if rules_val is None:
+        try:
+            rules_val = json.loads(d.get("rules_json") or "{}")
+        except Exception:
+            rules_val = {}
+    snap = {
+        "id": str(d.get("id") or ""),
+        "platform": str(d.get("platform") or ""),
+        "name": str(d.get("name") or ""),
+        "description": str(d.get("description") or ""),
+        "template": str(d.get("template") or ""),
+        "rules": rules_val if isinstance(rules_val, dict) else {},
+        "prompt_guide": str(d.get("prompt_guide") or ""),
+    }
+    return json.dumps(snap, ensure_ascii=False, indent=2)
+
+
+def _hydrate_skill_row(row: sqlite3.Row | dict[str, Any], latest_version_id: str = "", versions_count: int = 0) -> dict[str, Any]:
+    d = dict(row)
+    if "rules_json" in d:
+        try:
+            d["rules"] = json.loads(d.pop("rules_json", "{}") or "{}")
+        except Exception:
+            d["rules"] = {}
+    core_sec, daily_sec = _split_skill_sections(d.get("prompt_guide") or "")
+    d["core_guide"] = core_sec
+    d["daily_learnings"] = daily_sec
+    if latest_version_id:
+        d["latest_version_id"] = latest_version_id
+    d["versions_count"] = versions_count
+    return d
+
+
 def list_platform_skills(platform_name: str = "", db_path: Path = DB_PATH) -> list[dict[str, Any]]:
     with get_db(db_path) as db:
         if platform_name:
             rows = db.execute("SELECT * FROM platform_skills WHERE platform=? ORDER BY name", (platform_name,)).fetchall()
         else:
             rows = db.execute("SELECT * FROM platform_skills ORDER BY platform, name").fetchall()
+        ver_stats: dict[str, tuple[str, int]] = {}
+        try:
+            vrows = db.execute(
+                "SELECT id, skill_id FROM skill_versions ORDER BY created_at DESC, rowid DESC"
+            ).fetchall()
+            for vr in vrows:
+                sk_id = vr["skill_id"]
+                if sk_id not in ver_stats:
+                    ver_stats[sk_id] = (vr["id"], 1)
+                else:
+                    ver_stats[sk_id] = (ver_stats[sk_id][0], ver_stats[sk_id][1] + 1)
+        except sqlite3.OperationalError:
+            pass
     out = []
     for r in rows:
-        d = dict(r)
-        try:
-            d["rules"] = json.loads(d.pop("rules_json", "{}") or "{}")
-        except Exception:
-            d["rules"] = {}
-        out.append(d)
+        vid, vcnt = ver_stats.get(r["id"], ("", 0))
+        out.append(_hydrate_skill_row(r, latest_version_id=vid, versions_count=vcnt))
     return out
 
 
 def upsert_platform_skill(
-    platform_name: str,
-    name: str,
+    platform_name: str = "",
+    name: str = "",
     description: str = "",
     template: str = "",
     rules: dict[str, Any] | None = None,
     prompt_guide: str = "",
     skill_id: str = "",
+    daily_learnings: str | None = None,
+    append_daily: bool = False,
+    overwrite_core: bool = False,
+    change_note: str = "",
+    updated_by: str = "human",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    if platform_name not in PLATFORMS:
-        raise ValueError(f"Nền tảng '{platform_name}' không hợp lệ.")
-    sid = skill_id.strip() or f"skill_{platform_name}_{int(time.time()*1000)}_{random.randint(10,99)}"
+    """
+    Create or update a platform writing Skill with automatic `skill_versions` snapshotting
+    and `[CORE]` vs `[DAILY_LEARNINGS]` section protection:
+    - When updating an existing skill with `overwrite_core=False` (default for AI/MCP), `[CORE]`,
+      `template`, `rules`, `name`, and `description` are strictly protected from accidental AI overwrite,
+      while `[DAILY_LEARNINGS]` is updated/appended cleanly.
+    - Every modification automatically snapshots `(content_before, content_after)` into `skill_versions`.
+    """
+    now = _now()
     with get_db(db_path) as db:
+        sid = (skill_id or "").strip()
+        prev_row = db.execute("SELECT * FROM platform_skills WHERE id=?", (sid,)).fetchone() if sid else None
+        if not prev_row and not sid and platform_name and name:
+            # Check if caller passed exact (platform, name) of an existing skill without skill_id
+            prev_row = db.execute(
+                "SELECT * FROM platform_skills WHERE platform=? AND LOWER(name)=LOWER(?)",
+                (platform_name.strip().lower(), name.strip()),
+            ).fetchone()
+            if prev_row:
+                sid = prev_row["id"]
+
+        eff_plat = (platform_name or (prev_row["platform"] if prev_row else "")).strip().lower()
+        if eff_plat not in PLATFORMS:
+            raise ValueError(f"Nền tảng '{eff_plat}' không hợp lệ.")
+        if not sid:
+            sid = f"skill_{eff_plat}_{int(time.time()*1000)}_{random.randint(10,99)}"
+
+        content_before = _serialize_skill_snapshot(prev_row)
+        if prev_row:
+            prev_core, prev_daily = _split_skill_sections(prev_row["prompt_guide"] or "")
+            if not overwrite_core:
+                # Strictly lock [CORE], name, description, template, rules against accidental AI overwrite
+                final_core = prev_core
+                final_name = prev_row["name"]
+                final_desc = prev_row["description"]
+                final_tmpl = prev_row["template"]
+                final_rules_json = prev_row["rules_json"] or "{}"
+
+                if daily_learnings is not None:
+                    dl_clean = daily_learnings.strip()
+                    final_daily = f"{prev_daily}\n{dl_clean}".strip() if (append_daily and prev_daily and dl_clean) else dl_clean
+                elif prompt_guide and prompt_guide.strip():
+                    _, in_daily = _split_skill_sections(prompt_guide)
+                    if "[daily_learnings]" in prompt_guide.lower():
+                        final_daily = f"{prev_daily}\n{in_daily}".strip() if (append_daily and prev_daily and in_daily) else in_daily
+                    else:
+                        # Plain prompt_guide passed without overwrite_core -> route into [DAILY_LEARNINGS] so [CORE] stays safe
+                        pg_clean = prompt_guide.strip()
+                        if pg_clean == prev_core:
+                            final_daily = prev_daily
+                        else:
+                            final_daily = f"{prev_daily}\n{pg_clean}".strip() if (append_daily and prev_daily) else pg_clean
+                else:
+                    final_daily = prev_daily
+                final_guide = _compose_skill_sections(final_core, final_daily, force_tags=bool(final_daily))
+                auto_note = change_note.strip() or "Cập nhật [DAILY_LEARNINGS] (giữ nguyên [CORE])"
+            else:
+                if prompt_guide and prompt_guide.strip():
+                    in_core, in_daily = _split_skill_sections(prompt_guide)
+                else:
+                    in_core, in_daily = prev_core, prev_daily
+                if daily_learnings is not None:
+                    dl_clean = daily_learnings.strip()
+                    in_daily = f"{in_daily}\n{dl_clean}".strip() if (append_daily and in_daily and dl_clean) else dl_clean
+                final_guide = _compose_skill_sections(
+                    in_core,
+                    in_daily,
+                    force_tags=bool(in_daily or "[core]" in (prompt_guide or "").lower()),
+                )
+                final_name = name.strip() or prev_row["name"]
+                final_desc = description.strip() if description != "" else prev_row["description"]
+                final_tmpl = template if template != "" else prev_row["template"]
+                final_rules_json = json.dumps(rules, ensure_ascii=False) if rules is not None else (prev_row["rules_json"] or "{}")
+                auto_note = change_note.strip() or "Cập nhật toàn bộ Skill ([CORE] + cấu hình)"
+        else:
+            in_core, in_daily = _split_skill_sections(prompt_guide)
+            if daily_learnings is not None and daily_learnings.strip():
+                in_daily = f"{in_daily}\n{daily_learnings.strip()}".strip() if in_daily else daily_learnings.strip()
+            final_guide = _compose_skill_sections(
+                in_core,
+                in_daily,
+                force_tags=bool(in_daily or "[core]" in (prompt_guide or "").lower()),
+            )
+            final_name = name.strip() or "Skill mới"
+            final_desc = description.strip()
+            final_tmpl = template
+            final_rules_json = json.dumps(rules or {}, ensure_ascii=False)
+            auto_note = change_note.strip() or "Tạo mới Skill nền tảng"
+
         db.execute(
             """
             INSERT INTO platform_skills(id, platform, name, description, template, rules_json, prompt_guide, updated_at)
@@ -3062,12 +3259,135 @@ def upsert_platform_skill(
                 prompt_guide=excluded.prompt_guide,
                 updated_at=excluded.updated_at
             """,
-            (sid, platform_name, name.strip() or "Skill mới", description.strip(), template, json.dumps(rules or {}, ensure_ascii=False), prompt_guide.strip(), _now()),
+            (sid, eff_plat, final_name, final_desc, final_tmpl, final_rules_json, final_guide, now),
         )
         row = db.execute("SELECT * FROM platform_skills WHERE id=?", (sid,)).fetchone()
-    d = dict(row)
-    d["rules"] = json.loads(d.pop("rules_json", "{}") or "{}")
-    return d
+        content_after = _serialize_skill_snapshot(row)
+
+        created_vid = ""
+        if content_before != content_after:
+            created_vid = f"skv_{int(time.time()*1000)}_{random.randint(100,999)}"
+            db.execute(
+                """
+                INSERT INTO skill_versions(id, skill_id, platform, content_before, content_after, change_note, updated_by, created_at)
+                VALUES(?,?,?,?,?,?,?,?)
+                """,
+                (
+                    created_vid,
+                    sid,
+                    eff_plat,
+                    content_before,
+                    content_after,
+                    auto_note,
+                    (updated_by or "human").strip() or "human",
+                    now,
+                ),
+            )
+        vcnt_row = db.execute("SELECT COUNT(*) FROM skill_versions WHERE skill_id=?", (sid,)).fetchone()
+        vcnt = int(vcnt_row[0]) if vcnt_row else 0
+        if not created_vid:
+            last_v = db.execute(
+                "SELECT id FROM skill_versions WHERE skill_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (sid,),
+            ).fetchone()
+            created_vid = last_v["id"] if last_v else ""
+    out = _hydrate_skill_row(row, latest_version_id=created_vid, versions_count=vcnt)
+    out["version_id"] = created_vid
+    return out
+
+
+def list_skill_versions(skill_id: str = "", limit: int = 30, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    lim = min(max(int(limit or 30), 1), 200)
+    with get_db(db_path) as db:
+        if skill_id and skill_id.strip():
+            rows = db.execute(
+                "SELECT * FROM skill_versions WHERE skill_id=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (skill_id.strip(), lim),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT * FROM skill_versions ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def rollback_platform_skill(
+    skill_id: str,
+    version_id: str = "",
+    updated_by: str = "mcp_agent",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Restore a platform skill from a `skill_versions` snapshot (`content_before`, or `content_after` if initial creation)."""
+    sid = (skill_id or "").strip()
+    if not sid:
+        raise ValueError("Thiếu skill_id cần khôi phục.")
+    vid = (version_id or "").strip()
+    now = _now()
+    with get_db(db_path) as db:
+        cur_row = db.execute("SELECT * FROM platform_skills WHERE id=?", (sid,)).fetchone()
+        if not cur_row:
+            raise KeyError(f"Không tìm thấy skill '{sid}'.")
+        if vid:
+            vrow = db.execute("SELECT * FROM skill_versions WHERE id=? AND skill_id=?", (vid, sid)).fetchone()
+        else:
+            vrow = db.execute(
+                "SELECT * FROM skill_versions WHERE skill_id=? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (sid,),
+            ).fetchone()
+        if not vrow:
+            raise KeyError(f"Không tìm thấy phiên bản '{vid or 'gần nhất'}' của skill '{sid}'.")
+
+        raw_target = (vrow["content_before"] or "").strip() or (vrow["content_after"] or "").strip()
+        if not raw_target:
+            raise ValueError(f"Snapshot '{vrow['id']}' không có dữ liệu để khôi phục.")
+        snap = json.loads(raw_target)
+        content_before = _serialize_skill_snapshot(cur_row)
+
+        restored_plat = str(snap.get("platform") or cur_row["platform"]).strip().lower()
+        restored_name = str(snap.get("name") or cur_row["name"]).strip()
+        restored_desc = str(snap.get("description") or "")
+        restored_tmpl = str(snap.get("template") or "")
+        restored_rules_json = json.dumps(snap.get("rules") if isinstance(snap.get("rules"), dict) else {}, ensure_ascii=False)
+        restored_guide = str(snap.get("prompt_guide") or "")
+
+        db.execute(
+            """
+            UPDATE platform_skills
+            SET platform=?, name=?, description=?, template=?, rules_json=?, prompt_guide=?, updated_at=?
+            WHERE id=?
+            """,
+            (restored_plat, restored_name, restored_desc, restored_tmpl, restored_rules_json, restored_guide, now, sid),
+        )
+        updated_row = db.execute("SELECT * FROM platform_skills WHERE id=?", (sid,)).fetchone()
+        content_after = _serialize_skill_snapshot(updated_row)
+
+        rb_vid = f"skv_{int(time.time()*1000)}_{random.randint(100,999)}"
+        db.execute(
+            """
+            INSERT INTO skill_versions(id, skill_id, platform, content_before, content_after, change_note, updated_by, created_at)
+            VALUES(?,?,?,?,?,?,?,?)
+            """,
+            (
+                rb_vid,
+                sid,
+                restored_plat,
+                content_before,
+                content_after,
+                f"Rollback khôi phục từ phiên bản {vrow['id']}",
+                (updated_by or "mcp_agent").strip(),
+                now,
+            ),
+        )
+        vcnt = int(db.execute("SELECT COUNT(*) FROM skill_versions WHERE skill_id=?", (sid,)).fetchone()[0])
+    hydrated = _hydrate_skill_row(updated_row, latest_version_id=rb_vid, versions_count=vcnt)
+    return {
+        "ok": True,
+        "skill_id": sid,
+        "rolled_back_from_version_id": vrow["id"],
+        "new_version_id": rb_vid,
+        "skill": hydrated,
+    }
 
 
 def delete_platform_skill(skill_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
@@ -6137,6 +6457,491 @@ def fill_post_in_real_chrome(
         )
 
     return {"post_id": post_id, "profile": prof["name"], "chrome_profile_dir": prof["chrome_profile_dir"], "platform": plat, "notes": notes}
+
+
+# ---------------------------------------------------------------------------
+# v9.0 Hot Thread Radar (`threads_hot_feed`) & Daily Performance Summary for Gemini Web
+# ---------------------------------------------------------------------------
+
+VALID_HOT_THREAD_STATUSES = ("new", "drafted", "replied", "ignored")
+
+
+def _normalize_hot_thread_url(raw_url: str) -> str:
+    u = (raw_url or "").strip()
+    if not u:
+        return ""
+    u = u.split("#", 1)[0].strip()
+    if "?" in u:
+        base, qs = u.split("?", 1)
+        kept = [p for p in qs.split("&") if p and not p.lower().startswith(("xmt=", "utm_", "igshid=", "fbclid="))]
+        u = f"{base.rstrip('/')}?{'&'.join(kept)}" if kept else base.rstrip("/")
+    else:
+        u = u.rstrip("/")
+    return u
+
+
+def ingest_hot_threads(
+    items: list[dict[str, Any]],
+    profile_id: str = "",
+    channel_handle: str = "",
+    device_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Ingest scraped viral/hot Threads posts from Mac Chrome Extension into `threads_hot_feed`
+    (upserting by `post_url` UNIQUE while preserving existing `drafted_reply` & non-'new' status).
+    """
+    import hashlib
+
+    now = _now()
+    inserted_cnt = 0
+    updated_cnt = 0
+    saved_items: list[dict[str, Any]] = []
+
+    with get_db(db_path) as db:
+        explicit_pid = ""
+        if profile_id and profile_id.strip() and profile_id.strip().lower() != "auto":
+            resolved = _resolve_profile_id(db, profile_id)
+            if db.execute("SELECT 1 FROM profiles WHERE id=?", (resolved,)).fetchone():
+                explicit_pid = resolved
+
+        for raw in (items or []):
+            if not isinstance(raw, dict):
+                continue
+            post_url = _normalize_hot_thread_url(
+                str(raw.get("post_url") or raw.get("thread_url") or raw.get("url") or "")
+            )
+            if not post_url:
+                continue
+
+            ch_handle = str(
+                raw.get("channel_handle") or raw.get("account_name") or raw.get("channel_name") or channel_handle or ""
+            ).strip()
+            if ch_handle and not ch_handle.startswith("@") and " " not in ch_handle:
+                ch_handle = "@" + ch_handle
+
+            author_h = str(raw.get("author_handle") or raw.get("author") or "").strip()
+            if author_h and not author_h.startswith("@") and " " not in author_h:
+                author_h = "@" + author_h
+
+            content = str(raw.get("content") or raw.get("text") or raw.get("caption") or "").strip()
+            kw_raw = raw.get("keyword_matched") or raw.get("keyword") or raw.get("keywords") or ""
+            if isinstance(kw_raw, list):
+                kw_matched = ", ".join(str(x).strip() for x in kw_raw if str(x).strip())
+            else:
+                kw_matched = str(kw_raw).strip()
+
+            likes = max(0, int(raw.get("likes") or 0))
+            replies = max(0, int(raw.get("replies") or 0))
+            reposts = max(0, int(raw.get("reposts") or 0))
+            scraped_at = str(raw.get("scraped_at") or "").strip() or now
+
+            # Resolve target project (profile_id)
+            item_pid = ""
+            raw_item_pid = str(raw.get("profile_id") or "").strip()
+            if raw_item_pid and raw_item_pid.lower() != "auto":
+                cand = _resolve_profile_id(db, raw_item_pid)
+                if db.execute("SELECT 1 FROM profiles WHERE id=?", (cand,)).fetchone():
+                    item_pid = cand
+            if not item_pid:
+                item_pid = explicit_pid
+            if not item_pid:
+                r_pid, _, r_cname = resolve_incoming_asset_project(
+                    db,
+                    platform_name="threads",
+                    raw_name=ch_handle or kw_matched,
+                    raw_url="",
+                    device_id=str(raw.get("device_id") or device_id or ""),
+                    fallback_profile_id="",
+                )
+                item_pid = r_pid
+                if not ch_handle and r_cname.startswith("@"):
+                    ch_handle = r_cname
+
+            existing = db.execute("SELECT * FROM threads_hot_feed WHERE post_url=?", (post_url,)).fetchone()
+            req_status = str(raw.get("status") or "").strip().lower()
+            req_draft = str(raw.get("drafted_reply") or "").strip()
+
+            if existing:
+                hid = existing["id"]
+                next_status = existing["status"]
+                if req_status in VALID_HOT_THREAD_STATUSES and (req_status != "new" or existing["status"] == "new"):
+                    next_status = req_status
+                next_draft = req_draft if req_draft else (existing["drafted_reply"] or "")
+                if next_draft and next_status == "new":
+                    next_status = "drafted"
+
+                db.execute(
+                    """
+                    UPDATE threads_hot_feed
+                    SET profile_id = CASE WHEN ? != '' THEN ? ELSE profile_id END,
+                        channel_handle = CASE WHEN ? != '' THEN ? ELSE channel_handle END,
+                        author_handle = CASE WHEN ? != '' THEN ? ELSE author_handle END,
+                        content = CASE WHEN ? != '' THEN ? ELSE content END,
+                        keyword_matched = CASE WHEN ? != '' THEN ? ELSE keyword_matched END,
+                        likes = MAX(likes, ?),
+                        replies = MAX(replies, ?),
+                        reposts = MAX(reposts, ?),
+                        status = ?,
+                        drafted_reply = ?,
+                        scraped_at = ?
+                    WHERE post_url = ?
+                    """,
+                    (
+                        item_pid, item_pid,
+                        ch_handle, ch_handle,
+                        author_h, author_h,
+                        content, content,
+                        kw_matched, kw_matched,
+                        likes, replies, reposts,
+                        next_status, next_draft, scraped_at,
+                        post_url,
+                    ),
+                )
+                updated_cnt += 1
+            else:
+                url_hash = hashlib.sha1(post_url.encode("utf-8")).hexdigest()[:12]
+                hid = str(raw.get("id") or "").strip() or f"thot_{url_hash}"
+                if db.execute("SELECT 1 FROM threads_hot_feed WHERE id=?", (hid,)).fetchone():
+                    hid = f"thot_{url_hash}_{random.randint(100,999)}"
+                init_status = req_status if req_status in VALID_HOT_THREAD_STATUSES else ("drafted" if req_draft else "new")
+                db.execute(
+                    """
+                    INSERT INTO threads_hot_feed(
+                        id, profile_id, channel_handle, post_url, author_handle, content,
+                        keyword_matched, likes, replies, reposts, status, drafted_reply, scraped_at
+                    )
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    (
+                        hid, item_pid, ch_handle, post_url, author_h, content,
+                        kw_matched, likes, replies, reposts, init_status, req_draft, scraped_at,
+                    ),
+                )
+                inserted_cnt += 1
+
+            saved = db.execute("SELECT * FROM threads_hot_feed WHERE post_url=?", (post_url,)).fetchone()
+            if saved:
+                saved_items.append(dict(saved))
+
+    return {
+        "ok": True,
+        "ingested_count": len(saved_items),
+        "inserted_count": inserted_cnt,
+        "updated_count": updated_cnt,
+        "items": saved_items,
+    }
+
+
+def list_hot_threads(
+    profile_id: str = "",
+    status: str = "new",
+    channel_handle: str = "",
+    limit: int = 20,
+    include_unassigned: bool = True,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    lim = min(max(int(limit or 20), 1), 200)
+    st = (status or "").strip().lower()
+    ch_h = (channel_handle or "").strip().lower()
+    if ch_h and not ch_h.startswith("@"):
+        ch_h = "@" + ch_h
+
+    with get_db(db_path) as db:
+        clauses: list[str] = []
+        params: list[Any] = []
+        resolved_pid = ""
+        if profile_id and profile_id.strip() and profile_id.strip().lower() != "all":
+            resolved_pid = _resolve_profile_id(db, profile_id)
+            if include_unassigned:
+                clauses.append("(profile_id = ? OR COALESCE(profile_id, '') = '')")
+                params.append(resolved_pid)
+            else:
+                clauses.append("profile_id = ?")
+                params.append(resolved_pid)
+
+        if st and st != "all":
+            if st not in VALID_HOT_THREAD_STATUSES:
+                raise ValueError(f"Trạng thái '{st}' không hợp lệ. Chọn từ: {VALID_HOT_THREAD_STATUSES}")
+            clauses.append("status = ?")
+            params.append(st)
+
+        if ch_h:
+            clauses.append("LOWER(channel_handle) = ?")
+            params.append(ch_h)
+
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = db.execute(
+            f"""
+            SELECT * FROM threads_hot_feed
+            {where}
+            ORDER BY
+                CASE status WHEN 'new' THEN 0 WHEN 'drafted' THEN 1 WHEN 'replied' THEN 2 ELSE 3 END ASC,
+                (likes + replies * 3 + reposts * 2) DESC,
+                scraped_at DESC
+            LIMIT ?
+            """,
+            [*params, lim],
+        ).fetchall()
+
+        sum_clauses: list[str] = []
+        sum_params: list[Any] = []
+        if resolved_pid:
+            if include_unassigned:
+                sum_clauses.append("(profile_id = ? OR COALESCE(profile_id, '') = '')")
+            else:
+                sum_clauses.append("profile_id = ?")
+            sum_params.append(resolved_pid)
+        sum_where = ("WHERE " + " AND ".join(sum_clauses)) if sum_clauses else ""
+        cnt_rows = db.execute(
+            f"SELECT status, COUNT(*) AS cnt FROM threads_hot_feed {sum_where} GROUP BY status",
+            sum_params,
+        ).fetchall()
+        counts = {k: 0 for k in VALID_HOT_THREAD_STATUSES}
+        for cr in cnt_rows:
+            if cr["status"] in counts:
+                counts[cr["status"]] = int(cr["cnt"])
+        counts["total"] = sum(counts.values())
+
+    return {
+        "ok": True,
+        "profile_id": resolved_pid,
+        "status_filter": st or "all",
+        "summary": counts,
+        "items": [dict(r) for r in rows],
+    }
+
+
+def save_hot_thread_reply(
+    hot_id: str,
+    drafted_reply: str,
+    status: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Save Gemini Web / Anti's drafted bait/expert reply onto a `threads_hot_feed` item so Mac Extension can pick it up and post."""
+    hid = (hot_id or "").strip()
+    if not hid:
+        raise ValueError("Thiếu id của bài Hot Thread.")
+    clean_reply = (drafted_reply or "").strip()
+    req_st = (status or "").strip().lower()
+    if req_st:
+        if req_st not in VALID_HOT_THREAD_STATUSES:
+            raise ValueError(f"status phải thuộc {VALID_HOT_THREAD_STATUSES}")
+        next_status = req_st
+    else:
+        next_status = "drafted" if clean_reply else "ignored"
+
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM threads_hot_feed WHERE id=?", (hid,)).fetchone()
+        if not row:
+            norm_u = _normalize_hot_thread_url(hid)
+            if norm_u:
+                row = db.execute("SELECT * FROM threads_hot_feed WHERE post_url=?", (norm_u,)).fetchone()
+        if not row:
+            raise KeyError(f"Không tìm thấy Hot Thread '{hid}'.")
+        db.execute(
+            "UPDATE threads_hot_feed SET drafted_reply=?, status=? WHERE id=?",
+            (clean_reply, next_status, row["id"]),
+        )
+        updated = dict(db.execute("SELECT * FROM threads_hot_feed WHERE id=?", (row["id"],)).fetchone())
+    return {"ok": True, "item": updated}
+
+
+def get_daily_performance_summary(
+    profile_id: str = "",
+    days: int = 1,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    24h/N-day Performance & Learning Digest for Gemini Web / Anti:
+    Aggregates top engaging posts, flop/stalled posts, frequent customer questions in comments,
+    channel follower/view deltas, and viral Hot Threads hooks so AI can extract daily learnings into `[DAILY_LEARNINGS]`.
+    """
+    window_days = min(max(int(days or 1), 1), 30)
+    cutoff_dt = dt.datetime.now() - dt.timedelta(days=window_days)
+    cutoff_date = cutoff_dt.date().isoformat()
+    cutoff_iso = cutoff_dt.isoformat(timespec="seconds")
+
+    with get_db(db_path) as db:
+        resolved_pid = _resolve_profile_id(db, profile_id) if (profile_id and profile_id.strip()) else ""
+        p_clause = "AND profile_id = ?" if resolved_pid else ""
+        p_params = [resolved_pid] if resolved_pid else []
+
+        post_rows = db.execute(
+            f"""
+            SELECT * FROM posts
+            WHERE COALESCE(deleted_at, '') = '' {p_clause}
+              AND (scheduled_date >= ? OR updated_at >= ?)
+            ORDER BY updated_at DESC
+            LIMIT 80
+            """,
+            [*p_params, cutoff_date, cutoff_iso],
+        ).fetchall()
+        if len(post_rows) < 4:
+            post_rows = db.execute(
+                f"SELECT * FROM posts WHERE COALESCE(deleted_at, '') = '' {p_clause} ORDER BY updated_at DESC LIMIT 20",
+                p_params,
+            ).fetchall()
+
+        cmt_Clause = "WHERE created_at >= ?" + (" AND profile_id = ?" if resolved_pid else "")
+        cmt_params: list[Any] = [cutoff_iso, *p_params]
+        cmt_rows = db.execute(
+            f"SELECT * FROM social_comments_inbox {cmt_Clause} ORDER BY created_at DESC LIMIT 200",
+            cmt_params,
+        ).fetchall()
+        if not cmt_rows:
+            fallback_cmt_where = "WHERE profile_id = ?" if resolved_pid else ""
+            cmt_rows = db.execute(
+                f"SELECT * FROM social_comments_inbox {fallback_cmt_where} ORDER BY created_at DESC LIMIT 40",
+                p_params,
+            ).fetchall()
+
+        replies_by_post: dict[str, int] = {}
+        replies_by_channel: dict[str, int] = {}
+        for cr in cmt_rows:
+            if cr["post_id"]:
+                replies_by_post[cr["post_id"]] = replies_by_post.get(cr["post_id"], 0) + 1
+            if cr["channel_id"]:
+                replies_by_channel[cr["channel_id"]] = replies_by_channel.get(cr["channel_id"], 0) + 1
+
+        hot_where = "WHERE (profile_id = ? OR COALESCE(profile_id, '') = '')" if resolved_pid else ""
+        hot_rows = db.execute(
+            f"""
+            SELECT id, profile_id, channel_handle, author_handle, content, keyword_matched, likes, replies, reposts, status, post_url, scraped_at
+            FROM threads_hot_feed
+            {hot_where}
+            ORDER BY (likes + replies * 3 + reposts * 2) DESC, scraped_at DESC
+            LIMIT 8
+            """,
+            p_params,
+        ).fetchall()
+
+    # Score posts to separate top performers vs flop/underperforming posts
+    metrics_dash = get_channel_metrics_dashboard(profile_id=resolved_pid, days=max(2, window_days + 1), db_path=db_path)
+    ch_delta_map = {
+        c["channel_id"]: int((c.get("delta_1d") or {}).get("views", 0)) + int((c.get("delta_1d") or {}).get("followers", 0)) * 5
+        for c in (metrics_dash.get("channels") or [])
+    }
+
+    scored_posts: list[dict[str, Any]] = []
+    today_iso = dt.date.today().isoformat()
+    for pr in post_rows:
+        hp = _hydrate_post(pr)
+        p_cmts = replies_by_post.get(hp["id"], 0)
+        ch_boost = max(0, ch_delta_map.get(hp.get("channel_id", ""), 0))
+        audit = audit_post_content(hp.get("caption", ""), hp["platform"], db_path=db_path)
+        status_weight = 25 if hp["status"] == "posted" else (10 if hp["status"] in ("approved", "filled") else 0)
+        engagement_score = p_cmts * 20 + status_weight + min(40, ch_boost // 25) - len(audit.get("warnings") or []) * 8
+        first_line = ((hp.get("caption") or "").splitlines() or [""])[0][:140]
+        scored_posts.append({
+            "id": hp["id"],
+            "ref_code": hp.get("ref_code", ""),
+            "profile_id": hp["profile_id"],
+            "platform": hp["platform"],
+            "pillar": hp.get("pillar", ""),
+            "title": hp.get("title", ""),
+            "hook_first_line": first_line,
+            "status": hp["status"],
+            "scheduled_date": hp.get("scheduled_date", ""),
+            "comments_count": p_cmts,
+            "thread_parts_count": len((hp.get("platform_meta") or {}).get("thread_parts") or []),
+            "audit_warnings": audit.get("warnings") or [],
+            "performance_score": engagement_score,
+        })
+
+    scored_posts.sort(key=lambda x: x["performance_score"], reverse=True)
+    top_posts = [p for p in scored_posts if p["performance_score"] > 0][:5]
+    flop_candidates = [
+        p for p in reversed(scored_posts)
+        if (p["status"] in ("posted", "filled") and p["comments_count"] == 0)
+        or (p["scheduled_date"] and p["scheduled_date"] < today_iso and p["status"] != "posted")
+        or len(p["audit_warnings"]) > 0
+    ][:5]
+
+    # Cluster customer comment topics / frequent questions
+    topic_buckets = {
+        "gia_chi_phi": {"label": "Hỏi giá / chi phí liệu trình", "keywords": ("giá", "bao nhiêu", "chi phí", "bn tiền"), "count": 0},
+        "kich_ung_phuc_hoi": {"label": "Da kích ứng / đỏ rát / phục hồi sau peel", "keywords": ("kích ứng", "đỏ", "rát", "bong", "peel", "phục hồi", "b5"), "count": 0},
+        "mun_tham": {"label": "Mụn ẩn / mụn viêm / thâm sạm", "keywords": ("mụn", "thâm", "sạm", "nám", "lỗ chân lông", "dầu"), "count": 0},
+        "dat_lich_dia_chi": {"label": "Đặt lịch soi da / hỏi địa chỉ", "keywords": ("đặt lịch", "địa chỉ", "ở đâu", "soi da", "cuối tuần", "giờ mở"), "count": 0},
+        "san_pham_hoat_chat": {"label": "Tư vấn hoạt chất / sản phẩm đang dùng", "keywords": ("kem", "serum", "sữa rửa mặt", "chống nắng", "retinol", "aha", "bha"), "count": 0},
+    }
+    sample_questions: list[dict[str, Any]] = []
+    medical_cnt = 0
+    for cr in cmt_rows:
+        txt = (cr["comment_text"] or "").strip()
+        low = txt.lower()
+        if cr["risk_level"] == "medical_sales":
+            medical_cnt += 1
+        for bucket in topic_buckets.values():
+            if any(k in low for k in bucket["keywords"]):
+                bucket["count"] += 1
+        if "?" in txt or cr["risk_level"] == "medical_sales" or len(sample_questions) < 10:
+            if len(sample_questions) < 15:
+                sample_questions.append({
+                    "comment_id": cr["id"],
+                    "profile_id": cr["profile_id"],
+                    "platform": cr["platform"],
+                    "channel_name": cr["channel_name"],
+                    "author_handle": cr["author_handle"],
+                    "comment_text": txt,
+                    "risk_level": cr["risk_level"],
+                    "status": cr["status"],
+                })
+
+    ranked_topics = sorted(
+        [{"topic": b["label"], "count": b["count"]} for b in topic_buckets.values() if b["count"] > 0],
+        key=lambda x: x["count"],
+        reverse=True,
+    )
+
+    skills_summary = [
+        {
+            "skill_id": s["id"],
+            "platform": s["platform"],
+            "name": s["name"],
+            "has_daily_learnings": bool(s.get("daily_learnings")),
+            "latest_version_id": s.get("latest_version_id", ""),
+            "versions_count": s.get("versions_count", 0),
+        }
+        for s in list_platform_skills(db_path=db_path)
+    ]
+
+    return {
+        "generated_at": _now(),
+        "profile_id": resolved_pid or "all",
+        "window_days": window_days,
+        "cutoff_iso": cutoff_iso,
+        "top_posts": top_posts,
+        "flop_posts": flop_candidates,
+        "customer_comments_summary": {
+            "total_comments_analyzed": len(cmt_rows),
+            "medical_or_sales_inquiries": medical_cnt,
+            "top_question_topics": ranked_topics,
+            "sample_questions": sample_questions,
+        },
+        "channel_growth": [
+            {
+                "profile_id": c.get("profile_id", ""),
+                "channel_id": c.get("channel_id", ""),
+                "platform": c.get("platform", ""),
+                "name": c.get("name", ""),
+                "followers": c.get("followers", 0),
+                "views": c.get("views", 0),
+                "delta_1d": c.get("delta_1d") or {},
+                "delta_7d": c.get("delta_7d") or {},
+                "health": c.get("health", ""),
+            }
+            for c in (metrics_dash.get("channels") or [])
+        ],
+        "hot_threads_radar": [dict(r) for r in hot_rows],
+        "active_skills": skills_summary,
+        "skill_update_guide": (
+            "Để cập nhật bài học mới vào Skill mà KHÔNG làm hỏng phần cốt lõi [CORE], hãy gọi "
+            "hub_upsert_skill(skill_id=..., platform=..., name=..., daily_learnings='...', append_daily=True, overwrite_core=False). "
+            "Nếu cần hoàn tác, gọi hub_rollback_skill(skill_id=..., version_id=...)."
+        ),
+    }
 
 
 # ---------------------------------------------------------------------------
