@@ -586,7 +586,7 @@ async function executeRemoteCommand(cmd, cfg) {
 
   if (action === "run_platform_script" && payload?.task) {
     const delegated = new Set([
-      "view_page", "scrape_comments", "reply_comment",
+      "view_page", "scrape_comments", "scrape_hot_feed", "reply_comment",
       "check_scheduled_posts", "schedule_post",
       "deep_scan_channels", "scrape_notifications", "switch_channel"
     ]);
@@ -696,6 +696,10 @@ async function executeRemoteCommand(cmd, cfg) {
       await waitMs(2500);
     }
     return await sendTabMessage(tid, { action: "SCRAPE_COMMENTS", payload });
+  }
+
+  if (action === "scrape_hot_feed") {
+    return await runThreadsHotFeedRadar(cfg, payload);
   }
 
   if (action === "reply_comment") {
@@ -827,6 +831,146 @@ function ensureAlarms() {
   chrome.alarms.create("ch_auto_scrape", { periodInMinutes: 15 });
 }
 
+async function ingestHotThreads(cfg, items, channelHandle = "") {
+  if (!Array.isArray(items) || !items.length || !cfg?.hub_url) {
+    return { ok: false, skipped: true };
+  }
+  const base = cfg.hub_url.replace(/\/+$/, "");
+  const body = {
+    device_id: cfg.device_id || "",
+    profile_id: cfg.bound_profile_id || "auto",
+    channel_handle: channelHandle || items[0]?.account_name || "",
+    items,
+  };
+  try {
+    const r = await fetch(`${base}/api/threads/hot-feed/ingest`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(cfg.auth_token ? { "Authorization": `Bearer ${cfg.auth_token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const data = await r.json().catch(() => ({}));
+    return { ok: true, server_response: data };
+  } catch (err) {
+    // Queue in local_hub.db outbox if server offline or endpoint not deployed yet
+    fetch("http://127.0.0.1:8897/_local/hub/enqueue", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        method: "POST",
+        path: "/api/threads/hot-feed/ingest",
+        payload: body,
+        auth_token: cfg.auth_token || "",
+        note: `hot_threads_${items.length}`,
+      }),
+    }).catch(() => {});
+    return { ok: false, queued_offline: true, error: String(err) };
+  }
+}
+
+async function runThreadsHotFeedRadar(cfg, opts = {}) {
+  const keywords = Array.isArray(opts.keywords)
+    ? opts.keywords.map(k => String(k || "").trim()).filter(Boolean)
+    : (typeof opts.keyword === "string" && opts.keyword.trim() ? [opts.keyword.trim()] : []);
+  const limit = Math.min(Math.max(Number(opts.limit) || 25, 1), 60);
+  const scrollRounds = Math.min(Math.max(Number(opts.scroll_rounds ?? 2), 0), 5);
+  const minLikes = Number(opts.min_likes) || 0;
+  const minReplies = Number(opts.min_replies) || 0;
+
+  const tempTabs = [];
+  const merged = new Map();
+  let channelHandle = "";
+
+  const mergeBatch = (res) => {
+    if (res?.account_name && !channelHandle) channelHandle = res.account_name;
+    for (const item of (res?.items || [])) {
+      const prev = merged.get(item.post_url);
+      if (!prev || item.engagement_score > prev.engagement_score) {
+        merged.set(item.post_url, item);
+      }
+    }
+  };
+
+  try {
+    if (opts.url) {
+      const tab = await chrome.tabs.create({ url: opts.url, active: false });
+      tempTabs.push(tab.id);
+      await waitForTabComplete(tab.id, 14000);
+      await waitMs(2500);
+      const res = await sendTabMessage(tab.id, {
+        action: "SCRAPE_HOT_FEED",
+        payload: { keywords, require_keyword: opts.require_keyword, min_likes: minLikes, min_replies: minReplies, limit, scroll_rounds: scrollRounds },
+      }).catch(() => null);
+      mergeBatch(res);
+    } else if (keywords.length && opts.use_current_tab !== true) {
+      for (const kw of keywords.slice(0, 4)) {
+        const searchUrl = `https://www.threads.com/search?q=${encodeURIComponent(kw)}&serp_type=default`;
+        const tab = await chrome.tabs.create({ url: searchUrl, active: false });
+        tempTabs.push(tab.id);
+        await waitForTabComplete(tab.id, 14000);
+        await waitMs(2800);
+        const res = await sendTabMessage(tab.id, {
+          action: "SCRAPE_HOT_FEED",
+          payload: { keywords: [kw], require_keyword: false, min_likes: minLikes, min_replies: minReplies, limit, scroll_rounds: scrollRounds },
+        }).catch(() => null);
+        if (res?.items) {
+          for (const it of res.items) {
+            if (!it.keyword_matched) it.keyword_matched = kw;
+          }
+        }
+        mergeBatch(res);
+      }
+    } else {
+      const openTh = await chrome.tabs.query({ url: ["*://*.threads.net/*", "*://*.threads.com/*"] });
+      let targetId = openTh.find(t => /^https:\/\/www\.threads\.(com|net)\/(\?.*)?$/i.test(t.url || ""))?.id || openTh[0]?.id;
+      if (!targetId) {
+        const tab = await chrome.tabs.create({ url: "https://www.threads.com/", active: false });
+        tempTabs.push(tab.id);
+        targetId = tab.id;
+        await waitForTabComplete(tab.id, 14000);
+        await waitMs(2800);
+      }
+      const res = await sendTabMessage(targetId, {
+        action: "SCRAPE_HOT_FEED",
+        payload: { keywords, require_keyword: Boolean(opts.require_keyword), min_likes: minLikes, min_replies: minReplies, limit, scroll_rounds: scrollRounds },
+      }).catch(() => null);
+      mergeBatch(res);
+    }
+  } finally {
+    for (const tid of tempTabs) {
+      chrome.tabs.remove(tid).catch(() => {});
+    }
+  }
+
+  const items = [...merged.values()]
+    .sort((a, b) => b.engagement_score - a.engagement_score)
+    .slice(0, limit);
+
+  await chrome.storage.local.set({
+    ch_v3_threads_hot_feed: {
+      scraped_at: new Date().toISOString(),
+      channel_handle: channelHandle,
+      keywords,
+      count: items.length,
+      items,
+    },
+  });
+
+  const ingest = items.length ? await ingestHotThreads(cfg, items, channelHandle) : { ok: true, skipped: true };
+  return {
+    ok: true,
+    platform: "threads",
+    channel_handle: channelHandle,
+    keywords,
+    count: items.length,
+    items,
+    ingest,
+  };
+}
+
 async function passiveThreadsRadarSweep() {
   try {
     const cfg = await getCfg();
@@ -834,6 +978,8 @@ async function passiveThreadsRadarSweep() {
     const thTabs = await chrome.tabs.query({ url: ["*://*.threads.net/*", "*://*.threads.com/*"] });
     if (!thTabs.length) return;
     const collected = [];
+    const hotCollected = [];
+    const hotKeywords = Array.isArray(cfg.hot_keywords) ? cfg.hot_keywords : [];
     for (const tab of thTabs) {
       const notif = await sendTabMessage(tab.id, { action: "SCRAPE_NOTIFICATIONS" }).catch(() => null);
       if (Array.isArray(notif?.replies) && notif.replies.length) {
@@ -844,22 +990,39 @@ async function passiveThreadsRadarSweep() {
         if (Array.isArray(cmts?.comments) && cmts.comments.length) {
           collected.push(...cmts.comments);
         }
+      } else if (/threads\.(com|net)\/($|\?|search)/i.test(tab.url || "")) {
+        // Passively grab hot posts from already-open For You or Search tabs (0 scrolls, zero disruption)
+        const hot = await sendTabMessage(tab.id, {
+          action: "SCRAPE_HOT_FEED",
+          payload: { keywords: hotKeywords, min_likes: 15, min_replies: 3, limit: 12, scroll_rounds: 0 },
+        }).catch(() => null);
+        if (Array.isArray(hot?.items) && hot.items.length) {
+          hotCollected.push(...hot.items);
+        }
       }
     }
-    if (!collected.length) return;
-    const base = cfg.hub_url.replace(/\/+$/, "");
-    await fetch(`${base}/api/threads/comments/ingest`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${cfg.auth_token}`,
-      },
-      body: JSON.stringify({
-        device_id: cfg.device_id || "",
-        profile_id: "auto",
-        items: collected,
-      }),
-    });
+    if (collected.length) {
+      const base = cfg.hub_url.replace(/\/+$/, "");
+      await fetch(`${base}/api/threads/comments/ingest`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${cfg.auth_token}`,
+        },
+        body: JSON.stringify({
+          device_id: cfg.device_id || "",
+          profile_id: "auto",
+          items: collected,
+        }),
+      }).catch(() => {});
+    }
+    if (hotCollected.length) {
+      const dedup = new Map();
+      for (const h of hotCollected) {
+        if (!dedup.has(h.post_url)) dedup.set(h.post_url, h);
+      }
+      await ingestHotThreads(cfg, [...dedup.values()].slice(0, 15));
+    }
   } catch (_) {}
 }
 
@@ -917,6 +1080,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.action === "SCRAPE_NOW") {
     getCfg()
       .then(cfg => scrapeNotificationsAndData(cfg, { open_background: msg.openBackground !== false }))
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg?.action === "SCRAPE_HOT_FEED_NOW") {
+    getCfg()
+      .then(cfg => runThreadsHotFeedRadar(cfg || { hub_url: "http://127.0.0.1:8896" }, msg.payload || {}))
       .then(res => sendResponse(res))
       .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;

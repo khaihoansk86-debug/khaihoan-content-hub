@@ -66,6 +66,14 @@
       return true;
     }
 
+    if (req.action === "SCRAPE_HOT_FEED") {
+      const run = driver?.scrapeHotFeed
+        ? driver.scrapeHotFeed(req.payload || {})
+        : Promise.resolve({ ok: false, error: `Chưa hỗ trợ scrapeHotFeed trên nền tảng ${plat || "unknown"}`, items: [] });
+      run.then(res => sendResponse(res)).catch(err => sendResponse({ ok: false, error: err.message, items: [] }));
+      return true;
+    }
+
     if (req.action === "REPLY_COMMENT") {
       const run = driver?.replyComment
         ? driver.replyComment(req.payload || {})

@@ -113,7 +113,10 @@
     await C.waitMs(900);
     const dialogRoot = document.querySelector('div[role="dialog"]') || document;
     const box = dialogRoot.querySelector('div[role="textbox"][contenteditable="true"], div[contenteditable="true"]');
-    if (!box) return { ok: false, error: "Không tìm thấy ô trả lời trên Threads" };
+    if (!box) {
+      if (C.reportDomDrift) C.reportDomDrift("threads", "reply_comment", "reply_textbox");
+      return { ok: false, error: "Không tìm thấy ô trả lời trên Threads" };
+    }
     box.focus();
     const ok = document.execCommand("insertText", false, reply_text);
     if (!ok) {
@@ -123,9 +126,164 @@
     if (auto_submit) {
       await C.waitMs(500);
       const posted = C.clickButtonByText(["post", "đăng"], dialogRoot);
+      if (!posted && C.reportDomDrift) C.reportDomDrift("threads", "reply_comment", "post_submit_btn");
       return { ok: true, submitted: !!posted, reply_text };
     }
     return { ok: true, submitted: false, reply_text };
+  }
+
+  function stripDiacritics(str) {
+    return String(str || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/đ/g, "d")
+      .replace(/Đ/g, "D")
+      .toLowerCase();
+  }
+
+  function parseActionCount(container, labelPatterns) {
+    const svgs = [...container.querySelectorAll("svg[aria-label]")];
+    for (const svg of svgs) {
+      const lbl = (svg.getAttribute("aria-label") || "").toLowerCase();
+      if (!labelPatterns.some(p => lbl.includes(p))) continue;
+      const btn = svg.closest('div[role="button"], button, a');
+      if (!btn) continue;
+      const txt = (btn.innerText || "").replace(/\s+/g, " ").trim();
+      const m = txt.match(/([\d.,]+\s*[KMBkmb]?)/);
+      if (m) return C.parseHumanCount(m[1]);
+    }
+    return 0;
+  }
+
+  function extractHotPostsOnce(ownAcc, keywords, requireKeyword, minLikes, minReplies) {
+    const ownClean = (ownAcc || "").toLowerCase().replace(/^@/, "");
+    const kwList = (Array.isArray(keywords) ? keywords : [])
+      .map(k => String(k || "").trim())
+      .filter(Boolean);
+    const kwNorm = kwList.map(k => {
+      const norm = stripDiacritics(k);
+      const tokens = norm.split(/\s+/).filter(t => t.length >= 2);
+      return { raw: k, norm, tokens };
+    });
+
+    const postLinks = [...document.querySelectorAll('a[href*="/post/"]')];
+    const results = [];
+    const seen = new Set();
+
+    for (const link of postLinks) {
+      const rawHref = link.getAttribute("href") || "";
+      const pm = rawHref.match(/\/(@[a-zA-Z0-9._]+)\/post\/([a-zA-Z0-9_-]+)/);
+      if (!pm) continue;
+      const author = pm[1];
+      const postId = pm[2];
+      const postUrl = `https://www.threads.com/${author}/post/${postId}`;
+      if (seen.has(postUrl)) continue;
+      if (ownClean && author.toLowerCase().replace(/^@/, "") === ownClean) continue;
+
+      const card = link.closest('div[data-pressable-container="true"], article') || link.parentElement?.parentElement?.parentElement;
+      if (!card) continue;
+
+      // Extract clean body text from card
+      const lines = (card.innerText || "")
+        .split("\n")
+        .map(s => s.trim())
+        .filter(Boolean);
+      const authorNoAt = author.replace(/^@/, "").toLowerCase();
+      const filteredLines = lines.filter(ln => {
+        const low = ln.toLowerCase();
+        if (low === authorNoAt || low === author.toLowerCase()) return false;
+        if (/^(follow|following|theo dõi|đang theo dõi|translated|xem bản dịch|see translation|verified|đã xác minh)$/i.test(low)) return false;
+        if (/^\d+\s*(?:s|m|h|d|w|giây|phút|giờ|ngày|tuần)$/i.test(low)) return false;
+        if (/^[\d.,]+\s*[KMBkmb]?$/.test(low)) return false;
+        return true;
+      });
+      const content = filteredLines.join(" ").replace(/\s+/g, " ").trim().slice(0, 600);
+      if (content.length < 15) continue;
+
+      const timeEl = card.querySelector("time");
+      const timeLabel = (timeEl?.innerText || timeEl?.getAttribute("datetime") || "").trim();
+
+      const likes = parseActionCount(card, ["like", "thích"]);
+      const replies = parseActionCount(card, ["reply", "trả lời", "comment", "bình luận"]);
+      const reposts = parseActionCount(card, ["repost", "đăng lại"]);
+
+      if (minLikes > 0 && likes < minLikes && replies < minReplies) continue;
+      if (minReplies > 0 && replies < minReplies && likes < minLikes) continue;
+
+      let keywordMatched = "";
+      if (kwNorm.length) {
+        const contentNorm = stripDiacritics(content);
+        const hit = kwNorm.find(k =>
+          contentNorm.includes(k.norm) || (k.tokens.length > 1 && k.tokens.every(tok => contentNorm.includes(tok)))
+        );
+        if (hit) keywordMatched = hit.raw;
+        else if (requireKeyword) continue;
+      }
+
+      seen.add(postUrl);
+      const score = replies * 3 + likes + reposts * 2 + (keywordMatched ? 50 : 0);
+      results.push({
+        platform: "threads",
+        post_url: postUrl,
+        author_handle: author,
+        content,
+        keyword_matched: keywordMatched,
+        likes,
+        replies,
+        reposts,
+        time_label: timeLabel,
+        engagement_score: score,
+        account_name: ownAcc,
+        scraped_from: window.location.href,
+      });
+    }
+    return results;
+  }
+
+  async function scrapeHotFeed(opts = {}) {
+    const authState = C.detectAuthState();
+    const ownAcc = detectAccountName(authState);
+    const keywords = Array.isArray(opts.keywords)
+      ? opts.keywords
+      : (typeof opts.keyword === "string" && opts.keyword.trim() ? [opts.keyword.trim()] : []);
+    const requireKeyword = Boolean(opts.require_keyword);
+    const minLikes = Number(opts.min_likes) || 0;
+    const minReplies = Number(opts.min_replies) || 0;
+    const limit = Math.min(Math.max(Number(opts.limit) || 25, 1), 60);
+    const scrollRounds = Math.min(Math.max(Number(opts.scroll_rounds ?? 2), 0), 5);
+
+    const merged = new Map();
+    const collect = () => {
+      const batch = extractHotPostsOnce(ownAcc, keywords, requireKeyword, minLikes, minReplies);
+      for (const item of batch) {
+        const prev = merged.get(item.post_url);
+        if (!prev || item.engagement_score > prev.engagement_score) {
+          merged.set(item.post_url, item);
+        }
+      }
+    };
+
+    collect();
+    for (let i = 0; i < scrollRounds; i++) {
+      window.scrollBy({ top: Math.round(window.innerHeight * 1.4), behavior: "instant" });
+      await C.waitMs(1100);
+      collect();
+      if (merged.size >= limit * 2) break;
+    }
+
+    const items = [...merged.values()]
+      .sort((a, b) => b.engagement_score - a.engagement_score)
+      .slice(0, limit);
+
+    return {
+      ok: true,
+      platform: "threads",
+      auth_state: authState,
+      account_name: ownAcc,
+      url: window.location.href,
+      count: items.length,
+      items,
+    };
   }
 
   function scrapeMetrics() {
@@ -226,6 +384,7 @@
     detectAccountName,
     scrapeNotifications,
     scrapeComments,
+    scrapeHotFeed,
     replyComment,
     scrapeMetrics,
     injectPost,
