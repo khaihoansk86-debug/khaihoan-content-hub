@@ -13,7 +13,7 @@
     // Fallback: only if currently on OWN profile page (has "Edit profile" / "Chỉnh sửa trang cá nhân" button)
     const body = (document.body?.innerText || "").slice(0, 1200);
     if (/Edit profile|Chỉnh sửa trang cá nhân/i.test(body)) {
-      const m = window.location.pathname.match(/^\/(@[a-zA-Z0-9._]+)\/?$/);
+      const m = window.location.pathname.match(/^\/(@[a-zA-Z0-9._]+)(?:\/|$)/);
       if (m) return m[1];
     }
     return "";
@@ -102,14 +102,19 @@
     const scope = root || document.querySelector('div[role="dialog"]') || document;
     const targets = texts.map(t => String(t).toLowerCase().trim());
     const btns = [...scope.querySelectorAll('div[role="button"], button')];
-    for (const btn of btns) {
-      if (btn.getAttribute("aria-disabled") === "true" || btn.disabled) continue;
+    const matches = btns.filter(btn => {
+      if (btn.getAttribute("aria-disabled") === "true" || btn.disabled) return false;
       const txt = (btn.innerText || btn.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
-      if (targets.includes(txt)) {
-        btn.scrollIntoView({ behavior: "instant", block: "center" });
-        btn.click();
-        return btn;
+      return targets.includes(txt);
+    });
+    const btn = matches.length ? matches[matches.length - 1] : null;
+    if (btn) {
+      btn.scrollIntoView({ behavior: "instant", block: "center" });
+      btn.focus();
+      for (const ev of ["pointerdown", "mousedown", "mouseup", "click"]) {
+        btn.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window }));
       }
+      return btn;
     }
     return null;
   }
@@ -140,10 +145,15 @@
       box.dispatchEvent(new Event("input", { bubbles: true }));
     }
     if (auto_submit) {
-      await C.waitMs(500);
-      const posted = clickExactDialogButton(["post", "đăng"], dialogRoot) || C.clickButtonByText(["post", "đăng"], dialogRoot);
-      if (!posted && C.reportDomDrift) C.reportDomDrift("threads", "reply_comment", "post_submit_btn");
-      return { ok: true, submitted: !!posted, reply_text };
+      await C.waitMs(600);
+      const posted = clickExactDialogButton(["post", "đăng"], dialogRoot);
+      if (!posted) {
+        if (C.reportDomDrift) C.reportDomDrift("threads", "reply_comment", "post_submit_btn");
+        return { ok: false, submitted: false, error: "Không tìm thấy nút Post/Đăng trong khung trả lời", reply_text };
+      }
+      await C.waitMs(1800);
+      const dialogStillOpen = Boolean(document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]'));
+      return { ok: !dialogStillOpen, submitted: !dialogStillOpen, clicked_post: true, dialog_still_open: dialogStillOpen, reply_text };
     }
     return { ok: true, submitted: false, reply_text };
   }
@@ -394,12 +404,14 @@
     }
     let submitted = false;
     if (auto_submit || platform_meta?.auto_submit) {
-      await C.waitMs(600);
+      await C.waitMs(700);
       const dialogRoot = document.querySelector('div[role="dialog"]') || document;
       const postBtn = clickExactDialogButton(["post", "đăng"], dialogRoot);
       if (postBtn) {
-        submitted = true;
-        notes.push("✓ Đã bấm nút Post/Đăng thành công.");
+        await C.waitMs(1800);
+        const stillOpen = Boolean(document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]'));
+        submitted = !stillOpen;
+        notes.push(submitted ? "✓ Đã bấm Post/Đăng và đóng khung thành công." : "⚠ Đã bấm Post nhưng khung soạn bài vẫn còn mở — kiểm tra lại.");
       } else {
         if (C.reportDomDrift) C.reportDomDrift("threads", "inject_post", "dialog_post_btn");
         notes.push("⚠ Không tìm thấy nút Post/Đăng trong khung soạn bài.");

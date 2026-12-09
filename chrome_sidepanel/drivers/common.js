@@ -73,11 +73,20 @@
   function clickButtonByText(needles, root = document) {
     const list = (Array.isArray(needles) ? needles : [needles]).map(s => s.toLowerCase().trim());
     const candidates = [...root.querySelectorAll('button, div[role="button"], a[role="button"], span[role="button"], a')];
+    const getTxt = (c) => (c.innerText || c.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
+    // Pass 1: exact match first (prevents "Post" from matching "Ghost posts" or "Repost")
     for (const needle of list) {
-      const el = candidates.find(c => {
-        const t = (c.innerText || c.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
-        return t === needle || t.includes(needle);
-      });
+      const el = candidates.find(c => getTxt(c) === needle);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.focus();
+        el.click();
+        return el;
+      }
+    }
+    // Pass 2: substring fallback
+    for (const needle of list) {
+      const el = candidates.find(c => getTxt(c).includes(needle));
       if (el) {
         el.scrollIntoView({ behavior: "smooth", block: "center" });
         el.focus();
