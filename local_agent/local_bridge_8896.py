@@ -29,7 +29,12 @@ CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bridge_c
 CHANNELS_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile_channels.json")
 PENDING_SCANS: dict = {}
 
-CHROME_DIR = os.path.expanduser("~/Library/Application Support/Google/Chrome")
+if os.name == "nt":
+    CHROME_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "User Data")
+elif sys.platform == "darwin":
+    CHROME_DIR = os.path.expanduser("~/Library/Application Support/Google/Chrome")
+else:
+    CHROME_DIR = os.path.expanduser("~/.config/google-chrome")
 
 
 def profile_has_extension(profile_dir: str) -> bool:
@@ -128,18 +133,35 @@ _STATIC_HW = None
 def get_machine_info():
     global _STATIC_HW
     if _STATIC_HW is None:
-        ram_bytes = int(_sh(["sysctl", "-n", "hw.memsize"]) or 0)
-        hostname = socket.gethostname().replace(".local", "").strip() or "Mac"
-        _STATIC_HW = {
-            "computer_name": _sh(["scutil", "--get", "ComputerName"]) or hostname,
-            "hostname": hostname,
-            "model": _sh(["sysctl", "-n", "hw.model"]),
-            "chip": _sh(["sysctl", "-n", "machdep.cpu.brand_string"]),
-            "ram_gb": round(ram_bytes / (1024**3)) if ram_bytes else 0,
-            "os_version": f"macOS {_sh(['sw_vers', '-productVersion'])}".strip(),
-            "os_user": getpass.getuser(),
-        }
-    lan_ip = _sh(["ipconfig", "getifaddr", "en0"]) or _sh(["ipconfig", "getifaddr", "en1"])
+        hostname = socket.gethostname().replace(".local", "").strip() or ("Windows-PC" if os.name == "nt" else "Mac")
+        if os.name == "nt":
+            _STATIC_HW = {
+                "computer_name": os.environ.get("COMPUTERNAME") or hostname,
+                "hostname": hostname,
+                "model": "Windows Workstation",
+                "chip": os.environ.get("PROCESSOR_IDENTIFIER", ""),
+                "ram_gb": 0,
+                "os_version": f"Windows {sys.getwindowsversion().major}",
+                "os_user": getpass.getuser(),
+            }
+        else:
+            ram_bytes = int(_sh(["sysctl", "-n", "hw.memsize"]) or 0)
+            _STATIC_HW = {
+                "computer_name": _sh(["scutil", "--get", "ComputerName"]) or hostname,
+                "hostname": hostname,
+                "model": _sh(["sysctl", "-n", "hw.model"]),
+                "chip": _sh(["sysctl", "-n", "machdep.cpu.brand_string"]),
+                "ram_gb": round(ram_bytes / (1024**3)) if ram_bytes else 0,
+                "os_version": f"macOS {_sh(['sw_vers', '-productVersion'])}".strip(),
+                "os_user": getpass.getuser(),
+            }
+    if os.name == "nt":
+        try:
+            lan_ip = socket.gethostbyname(socket.gethostname())
+        except Exception:
+            lan_ip = ""
+    else:
+        lan_ip = _sh(["ipconfig", "getifaddr", "en0"]) or _sh(["ipconfig", "getifaddr", "en1"])
     return {**_STATIC_HW, "lan_ip": lan_ip}
 
 
@@ -317,12 +339,22 @@ def open_chrome_profile(profile_dir: str, url: str = ""):
     valid_dirs = {p["chrome_profile_dir"] for p in read_chrome_profiles()}
     if profile_dir not in valid_dirs:
         return {"ok": False, "error": f"Profile không tồn tại: {profile_dir}"}
-    if os.path.exists(CHROME_BIN):
+    if os.name == "nt":
+        candidates = [
+            os.path.join(os.environ.get("PROGRAMFILES", ""), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.environ.get("PROGRAMFILES(X86)", ""), "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "Application", "chrome.exe"),
+        ]
+        exe = next((p for p in candidates if p and os.path.isfile(p)), "chrome")
+        args = [exe, f"--profile-directory={profile_dir}"]
+        if url and url.startswith(("http://", "https://")):
+            args.append(url)
+        subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif os.path.exists(CHROME_BIN):
         args = [CHROME_BIN, f"--profile-directory={profile_dir}"]
         if url and url.startswith(("http://", "https://")):
             args.append(url)
         subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        # Bring Chrome to front cleanly
         subprocess.Popen(["osascript", "-e", 'tell application "Google Chrome" to activate'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         args = ["open", "-na", "Google Chrome", "--args", f"--profile-directory={profile_dir}"]
@@ -330,6 +362,36 @@ def open_chrome_profile(profile_dir: str, url: str = ""):
             args.append(url)
         subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return {"ok": True, "opened": profile_dir, "url": url}
+
+
+def batch_sweep_all_chrome_profiles(open_extension_profiles: bool = False, hub_url: str = "", auth_token: str = "") -> dict:
+    """Sweep ALL Chrome Profiles on this workstation in 1 batch (Threads/TikTok/FB/IG), ready for Server AI Routing!"""
+    profiles = read_chrome_profiles()
+    total_channels = 0
+    woken = []
+    for p in profiles:
+        pdir = p["chrome_profile_dir"]
+        chs = p.get("channels") or []
+        if chs:
+            save_profile_channels(pdir, chs)
+        total_channels += len(chs)
+        has_ext = profile_has_extension(pdir)
+        p["has_extension"] = has_ext
+        if open_extension_profiles and has_ext:
+            PENDING_SCANS[pdir] = {
+                "dir": pdir,
+                "hub_url": hub_url or "http://127.0.0.1:8896",
+                "auth_token": auth_token or "",
+            }
+            open_chrome_profile(pdir)
+            woken.append(pdir)
+    return {
+        "ok": True,
+        "profiles_count": len(profiles),
+        "channels_count": total_channels,
+        "woken_profiles": woken,
+        "profiles": profiles,
+    }
 
 
 def resolve_chrome_profile(device_id: str):
@@ -582,6 +644,10 @@ async def handle_client(
                     client_writer.write(build_http_json(res))
                 elif parsed.path == "/_local/chrome-profiles":
                     client_writer.write(build_http_json({"profiles": read_chrome_profiles()}))
+                elif parsed.path == "/_local/batch-scan-all":
+                    open_ext = (qs.get("open_ext") or ["0"])[0] == "1"
+                    res = await asyncio.to_thread(batch_sweep_all_chrome_profiles, open_ext)
+                    client_writer.write(build_http_json(res))
                 elif parsed.path == "/_local/open-profile":
                     pdir = (qs.get("dir") or [""])[0]
                     client_writer.write(build_http_json(open_chrome_profile(pdir)))
@@ -689,6 +755,16 @@ async def handle_local_api(
                 client_writer.write(build_http_json(resolve_chrome_profile(dev_id)))
             elif parsed.path == "/_local/chrome-profiles":
                 client_writer.write(build_http_json({"profiles": read_chrome_profiles()}))
+            elif parsed.path == "/_local/batch-scan-all":
+                payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}") if method == "POST" else {}
+                open_ext = bool(payload.get("open_extension_profiles")) or ((qs.get("open_ext") or ["0"])[0] == "1")
+                res = await asyncio.to_thread(
+                    batch_sweep_all_chrome_profiles,
+                    open_ext,
+                    str(payload.get("hub_url") or ""),
+                    str(payload.get("auth_token") or ""),
+                )
+                client_writer.write(build_http_json(res))
             elif parsed.path == "/_local/open-profile":
                 pdir = (qs.get("dir") or [""])[0]
                 url = (qs.get("url") or [""])[0]

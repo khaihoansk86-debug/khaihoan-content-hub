@@ -501,6 +501,54 @@ async function executeRemoteCommand(cmd, cfg) {
     return await deepScanAllChannels(cfg, payload?.sync_to_profile !== false);
   }
 
+  if (action === "sweep_all_machine_profiles") {
+    // 1. Deep-scan current open Chrome Profile DOM first
+    const curScan = await deepScanAllChannels(cfg, false).catch(() => ({ channels: [] }));
+    // 2. Ask local bridge (:8897) to sweep ALL Chrome Profiles (Threads/TikTok/FB) on this machine in 1 batch
+    let batchProfiles = [];
+    for (const lb of ["http://127.0.0.1:8897", base]) {
+      try {
+        const br = await fetch(`${lb}/_local/batch-scan-all`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            open_extension_profiles: Boolean(payload?.open_extension_profiles),
+            hub_url: base,
+            auth_token: cfg.auth_token,
+          }),
+        });
+        if (br.ok) {
+          const bData = await br.json();
+          if (Array.isArray(bData.profiles) && bData.profiles.length) {
+            batchProfiles = bData.profiles;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+    if (!batchProfiles.length) {
+      batchProfiles = [{
+        stable_device_id: cfg.device_id,
+        chrome_profile_dir: cfg.chrome_profile_dir || "Default",
+        chrome_profile_name: cfg.chrome_profile_name || cfg.machine_label || "Chrome Profile",
+        machine_name: cfg.machine_name || "Máy Content",
+        channels: curScan.channels || [],
+      }];
+    }
+    // 3. Push the entire multi-profile batch to Server so AI splits & routes channels across Projects!
+    const ingestRes = await fetch(`${base}/api/routing/ingest-fleet-scan`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${cfg.auth_token}`,
+      },
+      body: JSON.stringify({ profiles: batchProfiles }),
+    });
+    const ingestJson = await ingestRes.json().catch(() => ({}));
+    await scanAllTabsAndSync(`Quét hàng loạt ${batchProfiles.length} Chrome Profile`);
+    return { ok: true, profiles_swept: batchProfiles.length, server_routing: ingestJson };
+  }
+
   if (action === "scrape_notifications" || action === "scrape_channel_data") {
     return await scrapeNotificationsAndData(cfg, {
       open_background: payload?.open_background !== false,
@@ -808,7 +856,7 @@ async function passiveThreadsRadarSweep() {
       },
       body: JSON.stringify({
         device_id: cfg.device_id || "",
-        profile_id: cfg.bound_profile_id || "",
+        profile_id: "auto",
         items: collected,
       }),
     });

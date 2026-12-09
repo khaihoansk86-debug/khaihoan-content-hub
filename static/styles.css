@@ -3900,3 +3900,64 @@
         grid-template-columns: 1fr;
       }
     }
+
+    /* -------------------------------------------------------------
+       v8.0 MULTI-PROJECT AI ROUTING & META BM MASTER TOKEN VAULT
+       ------------------------------------------------------------- */
+    .routing-deck-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+      gap: 14px;
+      align-items: stretch;
+    }
+    @media (max-width: 1020px) {
+      .routing-deck-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    .routing-mode-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .routing-mode-badge.ai {
+      background: rgba(16, 185, 129, 0.15);
+      color: #6ee7b7;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+    .routing-mode-badge.manual {
+      background: rgba(168, 85, 247, 0.18);
+      color: #e9d5ff;
+      border: 1px solid rgba(168, 85, 247, 0.42);
+    }
+    .routing-mode-badge.unassigned {
+      background: rgba(245, 158, 11, 0.16);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.38);
+    }
+    .routing-bm-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      background: #131622;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      flex-wrap: wrap;
+    }
+    .fleet-subview-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      background: #131622;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 8px 11px;
+    }

@@ -97,6 +97,10 @@ TOOLS: list[types.Tool] = [
                 "chrome_profile_name": {"type": "string"},
                 "eagle_tag": {"type": "string"},
                 "brand_voice": {"type": "string"},
+                "routing_keywords": {
+                    "type": "string",
+                    "description": "Từ khóa cách nhau dấu phẩy để AI tự nhận diện kênh/Fanpage/@threads thuộc dự án này (vd: khai hoan, derma, phan thiet)",
+                },
                 "accounts": {"type": "object", "description": "VD: {\"fb\":\"Tên Page\",\"ig\":\"@handle\",\"threads\":\"@handle\"}"},
                 "urls": {"type": "object"},
                 "channels": {"type": "array", "items": {"type": "object"}, "description": "Danh sách kênh chi tiết {id, platform, name, url, persona, device_id, chrome_profile_dir, active}"},
@@ -489,6 +493,7 @@ TOOLS: list[types.Tool] = [
             "Hỗ trợ action: list_tabs (xem tất cả tab), open_url (mở/chuyển URL), read_page (đọc nội dung + nút bấm + ô nhập trên trang), "
             "inject_post (bơm bài từ Content Hub gồm ảnh/video + caption vào ô đăng bài), click_or_type (bấm nút theo selector/button_text hoặc gõ chữ), "
             "switch_channel (chuyển/mở đúng kênh hoặc composer fb/threads/ig/tiktok), deep_scan_channels (quét toàn bộ Fanpage FB + asset_id + @handle Threads/TikTok/IG), "
+            "sweep_all_machine_profiles (quét hàng loạt TẤT CẢ Chrome Profile trên máy trạm và đẩy về Server để AI tự chia vào từng Dự án), "
             "scrape_notifications (cào thông báo & tin nhắn chưa đọc), scrape_channel_data (cào chỉ số followers/views/likes/pages), "
             "run_platform_script (chạy driver đổ bài theo nền tảng)."
         ),
@@ -505,6 +510,7 @@ TOOLS: list[types.Tool] = [
                         "click_or_type",
                         "switch_channel",
                         "deep_scan_channels",
+                        "sweep_all_machine_profiles",
                         "scrape_notifications",
                         "scrape_channel_data",
                         "run_platform_script",
@@ -656,6 +662,40 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_auto_route_assets",
+        description=(
+            "Định Tuyến AI Đa Dự Án (AI-First + Tôn trọng Khóa Tay): Xem toàn bộ Kho Tài Sản Kênh (Fanpage từ BM Master Token & "
+            "hàng loạt @threads/@tiktok từ Chrome Multi-Profile Sweep) và tự động phân luồng vào đúng Dự án (Dự án 1, 2, 3...). "
+            "Truyền assignments=[{asset_key, profile_id, reason, persona}] để Anti gán ngữ nghĩa cho các kênh tên khó, tuyệt đối không ghi đè kênh Admin đã khóa tay (routing_mode='manual')."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "rerun_heuristics": {"type": "boolean", "description": "True (mặc định) = chạy bộ chấm điểm thương hiệu/từ khóa tự động trước"},
+                "assignments": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Danh sách {asset_key, profile_id, reason, persona} do Anti phân loại ngữ nghĩa",
+                },
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_sync_meta_bm_pages",
+        description=(
+            "Kho Token Tổng Meta BM (1 System User Token -> Nhiều Dự Án): Quét danh sách toàn bộ Fanpage từ Meta Business Manager (/v21.0/me/accounts), "
+            "tự tách Page Access Token con cho từng Fanpage và chạy Định tuyến AI chia về từng Dự án tương ứng."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "bm_id": {"type": "string", "description": "ID kết nối BM cụ thể (để trống = đồng bộ tất cả BM đã lưu)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 
@@ -675,7 +715,11 @@ async def _dispatch_async(name: str, args: dict) -> object:
             accounts=args.get("accounts"),
             urls=args.get("urls"),
             channels=args.get("channels"),
+            routing_keywords=args.get("routing_keywords"),
         )
+        if args.get("routing_keywords") is not None:
+            with hub.get_db() as db:
+                hub.auto_route_social_assets(db)
         await broadcast_event("profiles_updated", res)
         return res
     if name == "hub_open_chrome_profile":
@@ -954,6 +998,30 @@ async def _dispatch_async(name: str, args: dict) -> object:
         )
         await broadcast_event("posts_updated", {"crossposted_reels": res["created_count"]})
         return res
+    if name == "hub_auto_route_assets":
+        res = hub.apply_ai_asset_routes(
+            assignments=args.get("assignments") if isinstance(args.get("assignments"), list) else None,
+            rerun_heuristics=bool(args.get("rerun_heuristics", True)),
+        )
+        res["projects"] = [
+            {"id": p["id"], "name": p["name"], "eagle_tag": p.get("eagle_tag", ""), "routing_keywords": p.get("routing_keywords", "")}
+            for p in hub.list_profiles()
+        ]
+        await broadcast_event("profiles_updated", {"ai_routed": res["ai_applied"]})
+        return res
+    if name == "hub_sync_meta_bm_pages":
+        bm_id = str(args.get("bm_id") or "").strip()
+        if bm_id:
+            res = await asyncio.to_thread(hub.sync_meta_bm_pages, bm_id)
+            await broadcast_event("profiles_updated", res)
+            return res
+        bms = hub.list_meta_bm_connections()
+        synced_results = []
+        for b in bms:
+            synced_results.append(await asyncio.to_thread(hub.sync_meta_bm_pages, b["id"]))
+        out = {"ok": True, "bm_synced_count": len(synced_results), "results": synced_results, "pool": hub.list_social_assets_pool()["summary"]}
+        await broadcast_event("profiles_updated", {"bm_synced_count": len(synced_results)})
+        return out
     if name == "hub_list_connected_chromes":
         return {"devices": hub.list_device_bindings()}
     if name == "hub_get_telemetry_report":
@@ -1277,6 +1345,8 @@ async def api_state(request):
         "telemetry": _filter_telemetry_for_user(user, hub.get_telemetry_report()) if has_content else {},
         "channel_metrics": _filter_channel_metrics_for_user(user, hub.get_channel_metrics_dashboard(days=14)) if has_content else {},
         "threads_inbox": _filter_threads_inbox_for_user(user, hub.get_threads_inbox_summary()) if has_content else {},
+        "asset_pool_summary": hub.list_social_assets_pool()["summary"] if auth.can_manage_profiles(user) else {},
+        "meta_bms": hub.list_meta_bm_connections() if auth.can_manage_profiles(user) else [],
         "skills": hub.list_platform_skills() if has_content else [],
         "knowledge_categories": hub.list_knowledge_categories() if has_content else [],
         "knowledge": hub.list_knowledge() if has_content else [],
@@ -1321,7 +1391,11 @@ async def api_profiles(request):
             urls=body.get("urls"),
             channels=body.get("channels"),
             owner_user_ids=body.get("owner_user_ids") if is_mgr else None,
+            routing_keywords=body.get("routing_keywords"),
         )
+        if body.get("routing_keywords") is not None:
+            with hub.get_db() as db:
+                hub.auto_route_social_assets(db)
         if is_mgr and isinstance(body.get("owner_user_ids"), list):
             res = hub.set_profile_owners(res["id"], body["owner_user_ids"])
         hub.log_activity(user["display_name"], "upsert_profile", "profile", res["id"], f"Cập nhật dự án {res['name']}", user_id=user["id"])
@@ -2537,26 +2611,47 @@ async def api_threads_comments_ingest(request):
         raw_pid = str(body.get("profile_id") or "").strip()
         device_id = str(body.get("device_id") or "").strip()
         known_pids = {p["id"] for p in hub.list_profiles()}
-        pid = raw_pid if raw_pid in known_pids else ""
-        if not pid and device_id:
-            devs = hub.list_device_bindings()
-            matched_dev = next((d for d in devs if d.get("device_id") == device_id and d.get("profile_id") in known_pids), None)
-            if matched_dev:
-                pid = matched_dev["profile_id"]
-        if not pid:
-            allowed_profs = [p["id"] for p in hub.list_profiles() if auth.can_access_profile(user, p["id"])]
-            if not allowed_profs:
-                return JSONResponse({"error": "Không tìm thấy Dự án hợp lệ để nhận comment."}, status_code=400)
-            pid = allowed_profs[0]
-        if not auth.can_access_profile(user, pid):
-            return JSONResponse({"error": "Không có quyền đẩy comment vào Dự án này."}, status_code=403)
         items = body.get("items") if isinstance(body.get("items"), list) else ([body] if body.get("comment_text") else [])
-        res = hub.ingest_social_comments(profile_id=pid, items=items, device_id=device_id, platform_default="threads")
-        if res["new_count"] > 0:
-            await broadcast_event(
-                "threads_comment_alert",
-                {"profile_id": pid, "new_count": res["new_count"], "preview": (res["created"][0].get("comment_text") or "")[:90]},
-            )
+
+        if raw_pid.lower() == "auto":
+            target_pid = "auto"
+        elif raw_pid in known_pids:
+            if not auth.can_access_profile(user, raw_pid):
+                return JSONResponse({"error": "Không có quyền đẩy comment vào Dự án này."}, status_code=403)
+            target_pid = raw_pid
+        else:
+            # Resolve fallback project if item has no explicit @handle, while still letting resolve_incoming_asset_project split by @handle
+            has_item_handles = any(isinstance(x, dict) and (x.get("account_name") or x.get("channel_name") or x.get("thread_url") or x.get("url")) for x in items)
+            if has_item_handles and len(known_pids) > 1:
+                target_pid = "auto"
+            else:
+                pid = ""
+                if device_id:
+                    devs = hub.list_device_bindings()
+                    matched_dev = next((d for d in devs if d.get("device_id") == device_id and d.get("profile_id") in known_pids), None)
+                    if matched_dev:
+                        pid = matched_dev["profile_id"]
+                if not pid:
+                    allowed_profs = [p["id"] for p in hub.list_profiles() if auth.can_access_profile(user, p["id"])]
+                    if not allowed_profs:
+                        return JSONResponse({"error": "Không tìm thấy Dự án hợp lệ để nhận comment."}, status_code=400)
+                    pid = allowed_profs[0]
+                if not auth.can_access_profile(user, pid):
+                    return JSONResponse({"error": "Không có quyền đẩy comment vào Dự án này."}, status_code=403)
+                target_pid = pid
+
+        res = hub.ingest_social_comments(profile_id=target_pid, items=items, device_id=device_id, platform_default="threads")
+        for b_pid, cnt in (res.get("routed_by_profile") or {}).items():
+            if cnt > 0:
+                first_in_p = next((c for c in res.get("created", []) if c.get("profile_id") == b_pid), {})
+                await broadcast_event(
+                    "threads_comment_alert",
+                    {"profile_id": b_pid, "new_count": cnt, "preview": (first_in_p.get("comment_text") or "")[:90]},
+                )
+        if not auth.can_manage_users(user):
+            vis_created = [c for c in (res.get("created") or []) if auth.can_access_profile(user, c.get("profile_id", ""))]
+            vis_routed = {k: v for k, v in (res.get("routed_by_profile") or {}).items() if auth.can_access_profile(user, k)}
+            res = {**res, "created": vis_created, "new_count": len(vis_created), "routed_by_profile": vis_routed}
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -2642,6 +2737,196 @@ async def api_tiktok_crosspost_reels(request):
         )
         hub.log_activity(user["display_name"], "crosspost_reels", "post", src["id"], f"Bắn chéo {res['created_count']} bài FB Reels", user_id=user["id"])
         await broadcast_event("posts_updated", {"crossposted_reels": res["created_count"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+# ---------------------------------------------------------------------------
+# v8.0 Multi-Project AI-First + Manual-Override Asset Routing & BM Token Vault APIs
+# ---------------------------------------------------------------------------
+
+async def api_routing_assets_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được xem Kho Tài Sản & Định Tuyến Đa Dự Án."}, status_code=403)
+    plat = request.query_params.get("platform", "").strip()
+    pid = request.query_params.get("profile_id", "").strip()
+    pool = hub.list_social_assets_pool(platform_name=plat, assigned_profile_id=pid)
+    bms = hub.list_meta_bm_connections()
+    return JSONResponse({**pool, "meta_bms": bms})
+
+
+async def api_routing_asset_set(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được thay đổi định tuyến kênh."}, status_code=403)
+    try:
+        body = await request.json()
+        if body.get("rerun_ai"):
+            res = hub.apply_ai_asset_routes(
+                assignments=body.get("assignments") if isinstance(body.get("assignments"), list) else None,
+                rerun_heuristics=True,
+            )
+            hub.log_activity(user["display_name"], "ai_route_assets", "routing", "all", f"Chạy lại Định tuyến AI ({res['summary']['ai_routed']} kênh AI)", user_id=user["id"])
+            await broadcast_event("profiles_updated", {"routing_updated": True})
+            return JSONResponse(res)
+
+        asset_key = str(body.get("asset_key") or "").strip()
+        if not asset_key:
+            return JSONResponse({"error": "Thiếu asset_key."}, status_code=400)
+        assigned_pid = str(body.get("assigned_profile_id") or "").strip()
+        mode = str(body.get("routing_mode") or "manual").strip().lower()
+        res = hub.set_asset_routing(
+            asset_key=asset_key,
+            assigned_profile_id=assigned_pid,
+            routing_mode=mode,
+            reason=str(body.get("reason") or ""),
+            persona=str(body.get("persona") or ""),
+        )
+        hub.log_activity(
+            user["display_name"],
+            f"route_{mode}",
+            "routing",
+            asset_key,
+            f"{'✋ Khóa tay' if mode == 'manual' else '🤖 Trả về AI'}: {asset_key} -> {assigned_pid or 'Chưa gán'}",
+            user_id=user["id"],
+        )
+        await broadcast_event("profiles_updated", {"asset_key": asset_key, "assigned_profile_id": assigned_pid, "routing_mode": mode})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_routing_ingest_fleet_scan(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        batch = body.get("profiles") if isinstance(body.get("profiles"), list) else []
+        res = hub.ingest_fleet_scanned_profiles(batch)
+        hub.log_activity(
+            user["display_name"],
+            "fleet_batch_scan",
+            "routing",
+            "chrome_fleet",
+            f"Quét loạt {res['profiles_swept']} Chrome Profile ({res['assets_ingested']} kênh) -> AI tự chia dự án",
+            user_id=user["id"],
+        )
+        await broadcast_event("devices_updated", {"profiles_swept": res["profiles_swept"]})
+        await broadcast_event("profiles_updated", {"assets_ingested": res["assets_ingested"]})
+        if not auth.can_manage_profiles(user):
+            return JSONResponse({"ok": True, "profiles_swept": res["profiles_swept"], "assets_ingested": res["assets_ingested"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_routing_trigger_fleet_sweep(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được phát lệnh quét toàn đội máy."}, status_code=403)
+    try:
+        all_devs = [d for d in hub.list_device_bindings() if d.get("is_online")]
+        # Deduplicate by physical machine_name so 1 Extension per machine sweeps ALL Chrome Profiles on that machine in 1 shot
+        seen_machines: set[str] = set()
+        target_devs = []
+        for d in all_devs:
+            mkey = (str(d.get("machine_name") or "").strip().lower()) or d["device_id"]
+            if mkey in seen_machines:
+                continue
+            seen_machines.add(mkey)
+            target_devs.append(d)
+        queued = []
+        for d in target_devs:
+            cmd = hub.enqueue_ext_command(
+                action="sweep_all_machine_profiles",
+                payload={},
+                device_id=d["device_id"],
+                profile_id=d.get("profile_id", ""),
+                created_by=user["username"],
+            )
+            queued.append({"device_id": d["device_id"], "machine_name": d.get("machine_name", ""), "command_id": cmd["id"]})
+        return JSONResponse({
+            "ok": True,
+            "queued_machines": len(queued),
+            "queued": queued,
+            "note": (
+                f"📡 Đã phát lệnh quét 1 loạt TẤT CẢ Chrome Profile xuống {len(queued)} máy trạm đang online."
+                if queued else
+                "Chưa có máy trạm từ xa nào mở Extension online (nếu đang mở ngay trên máy này, trình duyệt đã quét trực tiếp qua Local Bridge :8897)."
+            ),
+        })
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_routing_bm_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được kết nối System User Token của Meta BM."}, status_code=403)
+    try:
+        body = await request.json()
+        res = await asyncio.to_thread(
+            hub.upsert_meta_bm_connection,
+            label=str(body.get("label") or "Meta Business Manager Tổng"),
+            access_token=str(body.get("access_token") or ""),
+            bm_id=str(body.get("id") or ""),
+            sync_now=bool(body.get("sync_now", True)),
+        )
+        sync_info = res.get("sync") or {}
+        hub.log_activity(
+            user["display_name"],
+            "bm_connect",
+            "meta_bm",
+            res["bm"]["id"],
+            f"Kết nối BM '{res['bm']['label']}' -> tách {sync_info.get('pages_discovered', 0)} Fanpage & AI chia dự án",
+            user_id=user["id"],
+        )
+        await broadcast_event("profiles_updated", {"bm_id": res["bm"]["id"]})
+        await broadcast_event("devices_updated", {"bm_id": res["bm"]["id"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_routing_bm_sync(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được đồng bộ Fanpage từ Meta BM."}, status_code=403)
+    try:
+        bm_id = request.path_params["bm_id"]
+        res = await asyncio.to_thread(hub.sync_meta_bm_pages, bm_id)
+        hub.log_activity(user["display_name"], "bm_sync", "meta_bm", bm_id, f"Đồng bộ {res['pages_discovered']} Fanpage từ BM", user_id=user["id"])
+        await broadcast_event("profiles_updated", res)
+        await broadcast_event("devices_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_routing_bm_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được gỡ kết nối Meta BM."}, status_code=403)
+    try:
+        bm_id = request.path_params["bm_id"]
+        res = hub.delete_meta_bm_connection(bm_id)
+        hub.log_activity(user["display_name"], "bm_delete", "meta_bm", bm_id, "Xóa kết nối Meta BM", user_id=user["id"])
+        await broadcast_event("profiles_updated", res)
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -3154,6 +3439,13 @@ routes = [
     Route("/api/threads/comments/{cid}/reply", api_threads_comment_reply, methods=["POST"]),
     Route("/api/threads/radar-scan", api_threads_radar_scan, methods=["POST"]),
     Route("/api/tiktok/crosspost-reels", api_tiktok_crosspost_reels, methods=["POST"]),
+    Route("/api/routing/assets", api_routing_assets_list, methods=["GET"]),
+    Route("/api/routing/assets/route", api_routing_asset_set, methods=["POST"]),
+    Route("/api/routing/ingest-fleet-scan", api_routing_ingest_fleet_scan, methods=["POST"]),
+    Route("/api/routing/trigger-fleet-sweep", api_routing_trigger_fleet_sweep, methods=["POST"]),
+    Route("/api/routing/bm", api_routing_bm_upsert, methods=["POST"]),
+    Route("/api/routing/bm/{bm_id}/sync", api_routing_bm_sync, methods=["POST"]),
+    Route("/api/routing/bm/{bm_id}", api_routing_bm_delete, methods=["DELETE"]),
     Route("/api/posts", api_posts, methods=["POST"]),
     Route("/api/posts/batch", api_posts_batch_create, methods=["POST"]),
     Route("/api/posts/trash", api_posts_trash, methods=["GET"]),

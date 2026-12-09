@@ -28,7 +28,7 @@ const $ = id => document.getElementById(id);
     function getActivePillar(page = CURRENT_PAGE) {
       if (page === 'it_home' || page === 'dev') return 'it';
       if (page === 'operation') return 'operation';
-      if (page === 'fleet') return 'fleet';
+      if (page === 'fleet' || page === 'routing_hub') return 'fleet';
       if (page === 'private_notes') return 'private_notes';
       if (page === 'admin_users') return 'admin';
       return 'content';
@@ -641,9 +641,13 @@ const $ = id => document.getElementById(id);
         } else if (pillar === 'admin') {
           if ($('sidebarSupportLabel')) $('sidebarSupportLabel').textContent = 'QUẢN TRỊ HỆ THỐNG';
           $('sidebarSupportList').innerHTML = `
-            <div class="nav-item active" onclick="selectWorkspaceView('admin_users')">
+            <div class="nav-item ${CURRENT_PAGE === 'admin_users' ? 'active' : ''}" onclick="selectWorkspaceView('admin_users')">
               <i data-lucide="users"></i>
               <span>Nhân sự &amp; Phân quyền</span>
+            </div>
+            <div class="nav-item ${CURRENT_PAGE === 'routing_hub' ? 'active' : ''}" onclick="selectWorkspaceView('routing_hub')">
+              <i data-lucide="git-fork"></i>
+              <span>Định tuyến AI &amp; Kho BM</span>
             </div>
             <div class="nav-item" onclick="openAdminLogsDrawer()">
               <i data-lucide="shield-check"></i>
@@ -692,7 +696,16 @@ const $ = id => document.getElementById(id);
           byMachine.get(mName).push(d);
         }
         const isAllFleet = CURRENT_PAGE === 'fleet' && !FLEET_SELECTED_MACHINE;
+        const unassignedAssetsCnt = Number((STATE.asset_pool_summary || {}).unassigned || 0);
         fleetMount.innerHTML = `
+          ${isMgr ? `
+            <div class="sb-tree-item ${CURRENT_PAGE === 'routing_hub' ? 'active' : ''}" onclick="selectWorkspaceView('routing_hub')" style="margin-bottom:4px;border:1px solid rgba(168,85,247,0.3);background:${CURRENT_PAGE === 'routing_hub' ? 'rgba(168,85,247,0.18)' : 'rgba(168,85,247,0.06)'};">
+              <span class="sb-tree-caret">·</span>
+              <span>🧠</span>
+              <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#e9d5ff;font-weight:600;">Định tuyến AI &amp; Kho BM</span>
+              ${unassignedAssetsCnt > 0 ? `<span class="mod-live-badge" title="${unassignedAssetsCnt} kênh chờ phân dự án">${unassignedAssetsCnt}</span>` : `<span class="sb-cnt-badge">${Number((STATE.asset_pool_summary || {}).total || 0)}</span>`}
+            </div>
+          ` : ''}
           <div class="sb-tree-item ${isAllFleet ? 'active' : ''}" onclick="selectFleetDeviceFromSidebar('', '')">
             <span class="sb-tree-caret">·</span>
             <span>🖥️</span>
@@ -883,7 +896,7 @@ const $ = id => document.getElementById(id);
     function renderCurrentPage() {
       const all = STATE.all_posts || STATE.posts || [];
       let posts = all;
-      const isShop = !['home', 'it_home', 'fleet', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
+      const isShop = !['home', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
 
       $('shopSubTabsWrap').style.display = isShop ? 'flex' : 'none';
       if (isShop) {
@@ -914,6 +927,14 @@ const $ = id => document.getElementById(id);
         $('pageHeaderDesc').textContent = 'Theo dõi từng máy nhân viên → từng Chrome Profile đang mở → các Page Facebook/Threads/TikTok/IG bên trong và gắn vào Tiệm/Content.';
         $('planControlsMount').style.display = 'none';
         renderFleetWorkspaceView();
+        return;
+      } else if (CURRENT_PAGE === 'routing_hub') {
+        $('breadcrumbCurrent').textContent = 'Định tuyến AI & Kho Token BM';
+        $('pageHeaderIcon').innerHTML = '🧠';
+        $('pageHeaderTitle').textContent = 'Định Tuyến AI Đa Dự Án & Kho Token Tổng Meta BM';
+        $('pageHeaderDesc').textContent = '1 System User Token BM tự tách Fanpage về nhiều Dự án · Extension quét 1 loạt Chrome Profile (Threads/TikTok/FB) rồi Server dùng AI tự chia dự án (hỗ trợ khóa tay cho trường hợp đặc biệt).';
+        $('planControlsMount').style.display = 'none';
+        renderRoutingHubView();
         return;
       } else if (CURRENT_PAGE === 'studio') {
         $('breadcrumbCurrent').textContent = 'Kho Tri Thức & Skill';
@@ -1455,8 +1476,11 @@ const $ = id => document.getElementById(id);
               ⚠️ Chưa phân công <b>(${unassignedCnt})</b>
             </button>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <input class="filter-select" style="width:185px;padding:5px 10px;font-size:12px;" placeholder="🔍 Tìm tên dự án..." value="${esc(HOME_PAGE_SEARCH)}" oninput="HOME_PAGE_SEARCH=this.value;renderHomeOverview(STATE.all_posts||STATE.posts||[])">
+            <button type="button" class="btn-notion" style="padding:6px 11px;font-size:12px;color:#e9d5ff;border-color:rgba(168,85,247,0.45);background:rgba(168,85,247,0.13);" onclick="selectWorkspaceView('routing_hub')" title="Quản lý 1 Token tổng Meta BM cho nhiều dự án &amp; Quét loạt Chrome Profile để AI tự định tuyến kênh">
+              🧠 Định tuyến AI &amp; Kho BM${Number((STATE.asset_pool_summary || {}).unassigned || 0) > 0 ? ` <span class="mod-live-badge" style="margin-left:3px;">${STATE.asset_pool_summary.unassigned}</span>` : ''}
+            </button>
             <button type="button" class="btn-notion primary" style="padding:6px 12px;font-size:12px;" onclick="promptAddShop()">
               <i data-lucide="plus"></i> Tạo Dự án mới
             </button>
@@ -1974,8 +1998,26 @@ const $ = id => document.getElementById(id);
         }).join('')
         : '<div class="brand-voice-card" style="text-align:center;color:var(--text-dim);padding:32px;">Chưa có Máy / Chrome Profile nào khớp bộ lọc. Hãy mở Chrome Extension SidePanel trên máy nhân viên và đăng nhập để tự đồng bộ về đây.</div>';
 
+      const poolSum = STATE.asset_pool_summary || {};
+      const fleetTopTabsHtml = isMgr ? `
+        <div class="fleet-subview-bar">
+          <button type="button" class="btn-notion primary" onclick="selectFleetDeviceFromSidebar('', '')">
+            🖥️ Máy Trạm &amp; Chrome Profiles (${devs.length})
+          </button>
+          <button type="button" class="btn-notion" style="color:#e9d5ff;border-color:rgba(168,85,247,0.45);background:rgba(168,85,247,0.12);" onclick="selectWorkspaceView('routing_hub')">
+            🧠 Định Tuyến AI Đa Dự Án &amp; Kho Token Tổng BM (${Number(poolSum.total || 0)} kênh${Number(poolSum.unassigned || 0) > 0 ? ` · 🟡 ${poolSum.unassigned} chờ gán` : ''})
+          </button>
+          <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-notion" style="padding:5px 10px;font-size:11.5px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="triggerBatchFleetSweepAll()">
+              📡 Quét 1 Loạt Mọi Chrome Profile
+            </button>
+          </div>
+        </div>
+      ` : '';
+
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:14px;">
+          ${fleetTopTabsHtml}
           <div class="brand-voice-card" style="padding:12px 14px;gap:10px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
               ${machineTabsHtml}
@@ -2029,6 +2071,396 @@ const $ = id => document.getElementById(id);
         });
         toast('Đã xóa kênh khỏi Profile Chrome');
         await loadData();
+      } catch (e) { toast(e.message); }
+    };
+
+    // -----------------------------------------------------------------
+    // v8.0 MULTI-PROJECT AI-FIRST + MANUAL-OVERRIDE ROUTING HUB & BM MASTER TOKEN VAULT
+    // -----------------------------------------------------------------
+    let ROUTING_HUB_CACHE = { summary: {}, assets: [], meta_bms: [], loading: false };
+    let ROUTING_FILTER_MODE = 'all'; // 'all' | 'unassigned' | 'ai' | 'manual' | 'fb' | 'threads' | 'tiktok'
+    let ROUTING_SEARCH = '';
+
+    window.loadRoutingHubData = async (renderAfter = true) => {
+      try {
+        ROUTING_HUB_CACHE.loading = true;
+        const res = await req('/api/routing/assets');
+        ROUTING_HUB_CACHE = {
+          summary: res.summary || {},
+          assets: res.assets || [],
+          meta_bms: res.meta_bms || [],
+          loading: false,
+        };
+        STATE.asset_pool_summary = ROUTING_HUB_CACHE.summary;
+        STATE.meta_bms = ROUTING_HUB_CACHE.meta_bms;
+        if (renderAfter && CURRENT_PAGE === 'routing_hub') {
+          _drawRoutingHubDom();
+        }
+      } catch (e) {
+        ROUTING_HUB_CACHE.loading = false;
+        toast(e.message);
+      }
+    };
+
+    function renderRoutingHubView() {
+      const mount = $('dbViewMount');
+      const isMgr = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
+      if (!isMgr) {
+        mount.innerHTML = '<div class="brand-voice-card" style="padding:28px;text-align:center;color:var(--text-muted);">Chỉ Admin hoặc Manager mới có quyền quản lý Kho Token Tổng BM &amp; Định Tuyến Đa Dự Án.</div>';
+        return;
+      }
+      _drawRoutingHubDom();
+      loadRoutingHubData(true);
+    }
+
+    function _drawRoutingHubDom() {
+      const mount = $('dbViewMount');
+      if (!mount || CURRENT_PAGE !== 'routing_hub') return;
+      const sum = ROUTING_HUB_CACHE.summary || STATE.asset_pool_summary || {};
+      const assets = ROUTING_HUB_CACHE.assets || [];
+      const bms = ROUTING_HUB_CACHE.meta_bms?.length ? ROUTING_HUB_CACHE.meta_bms : (STATE.meta_bms || []);
+      const profiles = STATE.profiles || [];
+      const devs = STATE.devices || [];
+
+      const q = (ROUTING_SEARCH || '').trim().toLowerCase();
+      const filteredAssets = assets.filter(a => {
+        if (ROUTING_FILTER_MODE === 'unassigned' && a.assigned_profile_id) return false;
+        if (ROUTING_FILTER_MODE === 'ai' && !(a.routing_mode === 'ai' && a.assigned_profile_id)) return false;
+        if (ROUTING_FILTER_MODE === 'manual' && a.routing_mode !== 'manual') return false;
+        if (['fb', 'threads', 'tiktok', 'ig'].includes(ROUTING_FILTER_MODE) && a.platform !== ROUTING_FILTER_MODE) return false;
+        if (q) {
+          const hay = `${a.platform} ${a.name} ${a.external_id || ''} ${a.url || ''} ${a.machine_name || ''} ${a.chrome_profile_name || ''} ${a.assigned_profile_name || ''} ${a.routing_reason || ''}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      const fbCnt = assets.filter(a => a.platform === 'fb').length;
+      const thCnt = assets.filter(a => a.platform === 'threads').length;
+      const ttCnt = assets.filter(a => a.platform === 'tiktok').length;
+
+      const bmListHtml = bms.length ? bms.map(b => `
+        <div class="routing-bm-row">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+              <strong style="font-size:13px;color:var(--text);">🔑 ${esc(b.label)}</strong>
+              <code style="font-size:11px;color:#6ee7b7;background:rgba(16,185,129,0.12);padding:1px 6px;border-radius:4px;">${esc(b.token_preview || '***')}</code>
+              <span class="pill fb" style="font-size:10.5px;">${Number(b.pages_count || 0)} Fanpage</span>
+            </div>
+            <div style="font-size:11px;color:var(--text-dim);margin-top:3px;">
+              Đồng bộ cuối: ${b.last_synced_at ? esc(b.last_synced_at.replace('T', ' ').slice(0, 16)) : 'Chưa đồng bộ'}
+            </div>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;color:#93c5fd;" onclick="syncExistingMetaBm('${esc(b.id)}')">🔄 Quét &amp; Chia lại</button>
+            <button type="button" class="btn-notion danger" style="padding:4px 8px;font-size:11px;" onclick="deleteExistingMetaBm('${esc(b.id)}', '${esc(b.label)}')">Gỡ</button>
+          </div>
+        </div>
+      `).join('') : '<div style="font-size:11.5px;color:var(--text-dim);padding:8px 10px;background:#12141e;border:1px dashed var(--border);border-radius:var(--radius-md);">Chưa gắn Token tổng Meta BM nào. Dán 1 System User Token ở trên để tự kéo &amp; chia toàn bộ Fanpage về các Dự án.</div>';
+
+      const rowsHtml = filteredAssets.length ? filteredAssets.map(a => {
+        const isManual = a.routing_mode === 'manual';
+        const isAssigned = !!a.assigned_profile_id;
+        const badgeCls = isManual ? 'manual' : (isAssigned ? 'ai' : 'unassigned');
+        const badgeTxt = isManual
+          ? '✋ Định tuyến tay (Khóa)'
+          : (isAssigned ? `🤖 AI định tuyến (${Number(a.routing_confidence || 90)}%)` : '🟡 Chờ phân dự án');
+
+        let sourceHtml = '';
+        if (a.source === 'meta_bm_token') {
+          sourceHtml = `<span style="color:#93c5fd;font-weight:600;">🔑 Meta BM Tổng</span>${a.category ? `<div style="font-size:10.5px;color:var(--text-dim);">${esc(a.category)}</div>` : ''}`;
+        } else if (a.source === 'chrome_fleet_scan' || a.chrome_profile_dir || a.machine_name) {
+          sourceHtml = `<span style="color:#c4b5fd;font-weight:600;">💻 ${esc(a.machine_name || 'Máy trạm')}</span><div style="font-size:10.5px;color:var(--text-dim);">Chrome: ${esc(a.chrome_profile_name || a.chrome_profile_dir || 'Default')}</div>`;
+        } else {
+          sourceHtml = `<span style="color:var(--text-muted);">📁 Kênh trong Dự án</span>`;
+        }
+
+        return `
+          <tr>
+            <td>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span class="pill ${esc(a.platform)}" style="flex-shrink:0;">${esc((a.platform || '').toUpperCase())}</span>
+                <div style="min-width:0;">
+                  <div style="font-weight:600;font-size:13px;color:var(--text);display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span>${esc(a.name)}</span>
+                    ${a.has_token ? `<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(16,185,129,0.16);color:#6ee7b7;border:1px solid rgba(16,185,129,0.35);" title="Đã tự động tách Page Access Token con — đăng ngầm Graph API + First Comment không cần mở Chrome">🔑 Token con</span>` : ''}
+                  </div>
+                  <div style="font-size:11px;color:var(--text-dim);display:flex;gap:6px;align-items:center;">
+                    ${a.external_id ? `<code>${esc(a.external_id)}</code>` : ''}
+                    ${a.url ? `<a href="${esc(a.url)}" target="_blank" style="color:#60a5fa;text-decoration:none;">Mở kênh ↗</a>` : ''}
+                  </div>
+                </div>
+              </div>
+            </td>
+            <td style="font-size:12px;">${sourceHtml}</td>
+            <td>
+              <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+                <span class="routing-mode-badge ${badgeCls}">${badgeTxt}</span>
+                <span style="font-size:11px;color:var(--text-muted);line-height:1.35;">${esc(a.routing_reason || '')}</span>
+              </div>
+            </td>
+            <td style="min-width:230px;">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <select class="filter-select" style="flex:1;font-size:12px;padding:5px 8px;border-color:${isManual ? 'rgba(168,85,247,0.55)' : (isAssigned ? 'rgba(16,185,129,0.35)' : 'rgba(245,158,11,0.5)')};" onchange="setManualAssetRoute('${esc(a.asset_key)}', this.value)" title="Đổi Dự án tại đây sẽ kích hoạt Khóa Tay (✋) để AI không bao giờ tự ghi đè trường hợp đặc biệt này">
+                  <option value="" ${!a.assigned_profile_id ? 'selected' : ''}>-- Chưa gán Dự án --</option>
+                  ${profiles.map(p => `<option value="${esc(p.id)}" ${a.assigned_profile_id === p.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
+                </select>
+                ${isManual ? `
+                  <button type="button" class="btn-notion" style="padding:4px 7px;font-size:11px;color:#6ee7b7;white-space:nowrap;" title="Mở khóa tay và trả kênh này về cho AI tự định tuyến" onclick="unlockAssetBackToAi('${esc(a.asset_key)}')">
+                    🤖 Trả AI
+                  </button>
+                ` : ''}
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('') : `
+        <tr>
+          <td colspan="4" style="text-align:center;padding:30px;color:var(--text-dim);">
+            Chưa có tài sản kênh nào khớp bộ lọc. Hãy dán <b>Token tổng Meta BM</b> hoặc bấm <b>📡 Quét 1 Loạt Mọi Chrome Profile</b> ở trên.
+          </td>
+        </tr>
+      `;
+
+      mount.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div class="fleet-subview-bar">
+            <button type="button" class="btn-notion" onclick="selectFleetDeviceFromSidebar('', '')">
+              🖥️ Máy Trạm &amp; Chrome Profiles (${devs.length})
+            </button>
+            <button type="button" class="btn-notion primary" style="background:rgba(168,85,247,0.28);border-color:rgba(168,85,247,0.6);color:#f3e8ff;" onclick="selectWorkspaceView('routing_hub')">
+              🧠 Định Tuyến AI Đa Dự Án &amp; Kho Token Tổng BM (${Number(sum.total || 0)})
+            </button>
+            <button type="button" class="btn-notion" style="margin-left:auto;padding:5px 10px;font-size:11.5px;" onclick="selectWorkspaceView('home')">
+              ← Về Catalogue Dự án
+            </button>
+          </div>
+
+          <div class="home-kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(185px,1fr));">
+            <div class="home-kpi-card clickable" onclick="ROUTING_FILTER_MODE='all';_drawRoutingHubDom()">
+              <div class="kpi-top"><span>TỔNG TÀI SẢN KÊNH</span><i data-lucide="layers" style="color:#60a5fa;"></i></div>
+              <div class="kpi-val" style="color:#60a5fa;">${Number(sum.total || 0)}</div>
+              <div class="kpi-sub">${fbCnt} FB · ${thCnt} Threads · ${ttCnt} TikTok</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="ROUTING_FILTER_MODE='ai';_drawRoutingHubDom()">
+              <div class="kpi-top"><span>🤖 AI TỰ ĐỊNH TUYẾN</span><i data-lucide="cpu" style="color:#34d399;"></i></div>
+              <div class="kpi-val" style="color:#34d399;">${Number(sum.ai_routed || 0)}</div>
+              <div class="kpi-sub">Tự khớp tên Brand &amp; từ khóa dự án</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="ROUTING_FILTER_MODE='manual';_drawRoutingHubDom()">
+              <div class="kpi-top"><span>✋ ĐỊNH TUYẾN TAY (KHÓA)</span><i data-lucide="lock" style="color:#c084fc;"></i></div>
+              <div class="kpi-val" style="color:#c084fc;">${Number(sum.manual_locked || 0)}</div>
+              <div class="kpi-sub">Case đặc biệt — AI không bao giờ đè</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="ROUTING_FILTER_MODE='unassigned';_drawRoutingHubDom()">
+              <div class="kpi-top"><span>🟡 CHỜ PHÂN LOẠI</span><i data-lucide="help-circle" style="color:#fbbf24;"></i></div>
+              <div class="kpi-val" style="color:${Number(sum.unassigned || 0) > 0 ? '#fbbf24' : 'var(--text)'};">${Number(sum.unassigned || 0)}</div>
+              <div class="kpi-sub">Kênh tên lạ chờ Anti hoặc Admin chốt</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="ROUTING_FILTER_MODE='fb';_drawRoutingHubDom()">
+              <div class="kpi-top"><span>🔑 FANPAGE CÓ TOKEN CON</span><i data-lucide="key-round" style="color:#6ee7b7;"></i></div>
+              <div class="kpi-val" style="color:#6ee7b7;">${Number(sum.tokenized_fb || 0)}</div>
+              <div class="kpi-sub">Tách từ ${bms.length} System User Token BM</div>
+            </div>
+          </div>
+
+          <div class="routing-deck-grid">
+            <!-- CARD 1: CENTRAL META BM MASTER TOKEN SPLITTER -->
+            <div class="brand-voice-card" style="gap:10px;">
+              <div>
+                <h3 style="margin:0 0 4px 0;font-size:15px;font-weight:700;">🔑 1. Kho Token Tổng Meta BM (1 Token → Tự Chia Nhiều Dự Án)</h3>
+                <div style="font-size:12px;color:var(--text-muted);line-height:1.45;">
+                  Dán <b>1 System User Access Token</b> của Business Manager. Server tự gọi Graph API lấy toàn bộ Fanpage kèm <b>Page Token con riêng từng Page</b>, rồi AI tự chia vào <b>Dự án 1, 2, 3</b> (nhân sự dự án nào chỉ đăng được Page dự án đó, tuyệt đối không lộ Token tổng).
+                </div>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1.3fr auto;gap:8px;align-items:center;">
+                <input id="bmInputLabel" class="brand-input" style="font-size:12px;" placeholder="Tên BM (vd: BM Tổng Khải Hoàn)">
+                <input id="bmInputToken" type="password" class="brand-input" style="font-size:12px;" placeholder="Dán System User Token (EAA...)">
+                <button type="button" class="btn-notion primary" style="white-space:nowrap;font-size:12px;" onclick="connectAndSyncMetaBm()">
+                  ⚡ Quét &amp; Chia Dự Án
+                </button>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:7px;">
+                ${bmListHtml}
+              </div>
+            </div>
+
+            <!-- CARD 2: BATCH MULTI-PROFILE CHROME SWEEP (THREADS / TIKTOK / FB) -->
+            <div class="brand-voice-card" style="gap:10px;justify-content:space-between;">
+              <div>
+                <h3 style="margin:0 0 4px 0;font-size:15px;font-weight:700;">📡 2. Quét 1 Loạt Chrome Profile (Threads / TikTok) → Phân Trên Server</h3>
+                <div style="font-size:12px;color:var(--text-muted);line-height:1.45;">
+                  Extension + Local Bridge tự động quét <b>1 loạt tất cả Chrome Profile</b> (<code>Default</code>, <code>Profile 1..N</code>) trên máy trạm để gom toàn bộ <code>@threads</code>, <code>@tiktok</code>, Fanpage đẩy về Server. Server tự phân vào từng Dự án và <b>tự tách riêng luồng Comment Radar Threads &amp; Chỉ số Page</b> không bao giờ lẫn giữa Dự án 1 &amp; Dự án 2!
+                </div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn-notion primary" style="font-size:12px;padding:7px 12px;" onclick="triggerBatchFleetSweepAll()">
+                  📡 Quét 1 Loạt Mọi Chrome Profile Ngay
+                </button>
+                <button type="button" class="btn-notion" style="font-size:12px;padding:7px 12px;color:#6ee7b7;border-color:rgba(16,185,129,0.4);" onclick="rerunServerAiRouting()">
+                  🤖 Chạy Lại Định Tuyến AI
+                </button>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-dim);background:#12141e;border:1px solid var(--border-subtle);border-radius:var(--radius-md);padding:9px 11px;line-height:1.5;">
+                💡 <b>Mẹo cho kênh tên đặc biệt:</b> Vào từng Dự án → <b>Kênh, Token &amp; Voice</b> điền <i>Từ khóa nhận diện AI</i>, hoặc nhắn Anti <code>"phân loại các kênh chưa rõ dự án"</code> (Anti dùng <code>hub_auto_route_assets</code>), hoặc chọn tay ở cột phải bên dưới để khóa cứng <b>✋</b>.
+              </div>
+            </div>
+          </div>
+
+          <!-- CARD 3: AI-FIRST + MANUAL OVERRIDE ROUTING MATRIX -->
+          <div class="brand-voice-card" style="gap:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <button type="button" class="ch-plat-tab ${ROUTING_FILTER_MODE === 'all' ? 'active' : ''}" onclick="ROUTING_FILTER_MODE='all';_drawRoutingHubDom()">Tất cả (${assets.length})</button>
+                <button type="button" class="ch-plat-tab ${ROUTING_FILTER_MODE === 'unassigned' ? 'active' : ''}" onclick="ROUTING_FILTER_MODE='unassigned';_drawRoutingHubDom()">🟡 Chưa rõ dự án (${Number(sum.unassigned || 0)})</button>
+                <button type="button" class="ch-plat-tab ${ROUTING_FILTER_MODE === 'ai' ? 'active' : ''}" onclick="ROUTING_FILTER_MODE='ai';_drawRoutingHubDom()">🤖 AI định tuyến (${Number(sum.ai_routed || 0)})</button>
+                <button type="button" class="ch-plat-tab ${ROUTING_FILTER_MODE === 'manual' ? 'active' : ''}" onclick="ROUTING_FILTER_MODE='manual';_drawRoutingHubDom()">✋ Định tuyến tay (${Number(sum.manual_locked || 0)})</button>
+                <button type="button" class="ch-plat-tab ${ROUTING_FILTER_MODE === 'fb' ? 'active' : ''}" onclick="ROUTING_FILTER_MODE='fb';_drawRoutingHubDom()">📘 FB (${fbCnt})</button>
+                <button type="button" class="ch-plat-tab ${ROUTING_FILTER_MODE === 'threads' ? 'active' : ''}" onclick="ROUTING_FILTER_MODE='threads';_drawRoutingHubDom()">🧵 Threads (${thCnt})</button>
+                <button type="button" class="ch-plat-tab ${ROUTING_FILTER_MODE === 'tiktok' ? 'active' : ''}" onclick="ROUTING_FILTER_MODE='tiktok';_drawRoutingHubDom()">🎬 TikTok (${ttCnt})</button>
+              </div>
+              <input id="routingSearchInput" class="filter-select" style="width:230px;padding:5px 10px;font-size:12px;" placeholder="🔍 Tìm tên Page, @threads, máy..." value="${esc(ROUTING_SEARCH)}" oninput="ROUTING_SEARCH=this.value;_drawRoutingHubDom();const el=$('routingSearchInput');if(el){el.focus();el.setSelectionRange(el.value.length,el.value.length);}">
+            </div>
+
+            <div class="notion-table-wrap">
+              <table class="notion-table">
+                <thead>
+                  <tr>
+                    <th>Tài sản Kênh (Fanpage / @threads / @tiktok)</th>
+                    <th>Nguồn quét</th>
+                    <th>Trạng thái &amp; Lý do Định tuyến</th>
+                    <th>Dự án đảm nhiệm (Chọn tay = Khóa ✋)</th>
+                  </tr>
+                </thead>
+                <tbody>${rowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      `;
+      refreshIcons();
+    }
+
+    window.connectAndSyncMetaBm = async () => {
+      const label = ($('bmInputLabel')?.value || '').trim() || 'Meta Business Manager Tổng';
+      const access_token = ($('bmInputToken')?.value || '').trim();
+      if (!access_token) return toast('Hãy dán System User Access Token của Meta BM!');
+      try {
+        toast('⏳ Đang kết nối Meta Graph API & tách Fanpage cho các Dự án...');
+        const res = await req('/api/routing/bm', {
+          method: 'POST',
+          body: JSON.stringify({ label, access_token, sync_now: true }),
+        });
+        if ($('bmInputToken')) $('bmInputToken').value = '';
+        const pagesCnt = res.sync?.pages_discovered || 0;
+        const routedCnt = res.sync?.routing?.routed_count || 0;
+        toast(`✅ Đã kéo ${pagesCnt} Fanpage từ BM & AI tự chia ${routedCnt} kênh về các Dự án!`);
+        await loadData();
+        await loadRoutingHubData(true);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.syncExistingMetaBm = async bmId => {
+      try {
+        toast('🔄 Đang quét lại danh sách Fanpage từ Meta BM...');
+        const res = await req(`/api/routing/bm/${encodeURIComponent(bmId)}/sync`, { method: 'POST', body: '{}' });
+        toast(`✅ Đã đồng bộ ${res.pages_discovered || 0} Fanpage (AI chia ${res.routing?.routed_count || 0} kênh, giữ nguyên ${res.routing?.manual_locked_count || 0} khóa tay)!`);
+        await loadData();
+        await loadRoutingHubData(true);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.deleteExistingMetaBm = async (bmId, label) => {
+      if (!confirm(`Gỡ kết nối BM "${label}" khỏi kho Token tổng? (Các kênh đã gắn trong Dự án vẫn được giữ nguyên)`)) return;
+      try {
+        await req(`/api/routing/bm/${encodeURIComponent(bmId)}`, { method: 'DELETE' });
+        toast(`🗑️ Đã gỡ kết nối BM "${label}"`);
+        await loadData();
+        await loadRoutingHubData(true);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.triggerBatchFleetSweepAll = async () => {
+      let localSwept = 0;
+      toast('📡 Đang quét hàng loạt toàn bộ Chrome Profile & đẩy lên Server để AI phân dự án...');
+      // 1. Direct local workstation sweep via Local Bridge (:8897 or :8896) if running on this machine
+      for (const base of ['http://127.0.0.1:8897', 'http://127.0.0.1:8896']) {
+        try {
+          const r = await _fetchWithTimeout(`${base}/_local/batch-scan-all`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }, 3500);
+          if (r && r.ok) {
+            const d = await r.json();
+            if (d && d.ok && Array.isArray(d.profiles) && d.profiles.length) {
+              const ing = await req('/api/routing/ingest-fleet-scan', {
+                method: 'POST',
+                body: JSON.stringify({ profiles: d.profiles }),
+              });
+              localSwept = Number(ing.profiles_swept || d.profiles.length);
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+      // 2. Also broadcast sweep_all_machine_profiles to all remote online Chrome Extension machines
+      try {
+        const remoteRes = await req('/api/routing/trigger-fleet-sweep', { method: 'POST', body: '{}' });
+        const remCnt = Number(remoteRes.queued_machines || 0);
+        if (localSwept > 0 || remCnt > 0) {
+          toast(`✅ Đã quét ${localSwept ? `${localSwept} Chrome Profile máy này` : ''}${localSwept && remCnt ? ' + ' : ''}${remCnt ? `phát lệnh tới ${remCnt} máy trạm online` : ''} -> AI tự chia dự án!`);
+        } else {
+          toast(remoteRes.note || 'Chưa phát hiện máy trạm mở Local Bridge (:8897) hoặc Chrome Extension online.');
+        }
+        await loadData();
+        if (CURRENT_PAGE === 'routing_hub') await loadRoutingHubData(true);
+        if (remCnt > 0) {
+          setTimeout(async () => {
+            await loadData();
+            if (CURRENT_PAGE === 'routing_hub') await loadRoutingHubData(true);
+          }, 4500);
+        }
+      } catch (e) { toast(e.message); }
+    };
+
+    window.rerunServerAiRouting = async () => {
+      try {
+        const res = await req('/api/routing/assets/route', {
+          method: 'POST',
+          body: JSON.stringify({ rerun_ai: true }),
+        });
+        toast(`🤖 AI đã định tuyến tự động ${res.summary?.ai_routed || 0} kênh (tôn trọng ${res.summary?.manual_locked || 0} kênh khóa tay, còn ${res.summary?.unassigned || 0} kênh chờ gán)!`);
+        await loadData();
+        await loadRoutingHubData(true);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.setManualAssetRoute = async (assetKey, assignedProfileId) => {
+      try {
+        await req('/api/routing/assets/route', {
+          method: 'POST',
+          body: JSON.stringify({
+            asset_key: assetKey,
+            assigned_profile_id: assignedProfileId,
+            routing_mode: 'manual',
+          }),
+        });
+        toast(assignedProfileId ? '✋ Đã gán & khóa tay kênh vào Dự án (AI sẽ không tự ghi đè)!' : '✋ Đã gỡ kênh khỏi Dự án & khóa tay!');
+        await loadData();
+        await loadRoutingHubData(true);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.unlockAssetBackToAi = async assetKey => {
+      try {
+        await req('/api/routing/assets/route', {
+          method: 'POST',
+          body: JSON.stringify({
+            asset_key: assetKey,
+            assigned_profile_id: '',
+            routing_mode: 'ai',
+          }),
+        });
+        toast('🤖 Đã mở khóa tay & trả kênh về cho AI tự định tuyến!');
+        await loadData();
+        await loadRoutingHubData(true);
       } catch (e) { toast(e.message); }
     };
 
@@ -3136,6 +3568,11 @@ const $ = id => document.getElementById(id);
               <textarea id="editBrandVoice" class="notion-textarea-canvas" style="min-height:140px;" placeholder="Ví dụ: Giọng văn dịu dàng, chuyên gia da liễu...">${esc(shop.brand_voice || '')}</textarea>
             </div>
 
+            <div class="brand-field-group">
+              <label><i data-lucide="cpu" style="color:#34d399;"></i> Từ khóa để AI tự nhận diện kênh thuộc Dự án này (cách nhau dấu phẩy):</label>
+              <input id="editRoutingKeywords" class="brand-input" value="${esc(shop.routing_keywords || '')}" placeholder="VD: khai hoan, derma, phan thiet — giúp AI tự chia Fanpage từ BM Tổng &amp; @threads quét loạt về đúng Dự án này">
+            </div>
+
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
               <div class="brand-field-group">
                 <label><i data-lucide="tag"></i> Thẻ Tag kho ảnh Eagle:</label>
@@ -3162,6 +3599,7 @@ const $ = id => document.getElementById(id);
             brand_voice: shop.brand_voice,
             eagle_tag: shop.eagle_tag,
             chrome_profile_dir: shop.chrome_profile_dir,
+            routing_keywords: shop.routing_keywords || '',
             channels: updatedChannels,
           }),
         });
@@ -3226,10 +3664,11 @@ const $ = id => document.getElementById(id);
             brand_voice: $('editBrandVoice').value,
             eagle_tag: $('editEagleTag').value,
             chrome_profile_dir: $('editChromeDir').value,
+            routing_keywords: $('editRoutingKeywords') ? $('editRoutingKeywords').value : (shop.routing_keywords || ''),
             channels: shop.channels || [],
           })
         });
-        toast('✅ Đã lưu cấu hình và Brand Voice thành công!');
+        toast('✅ Đã lưu cấu hình, Từ khóa Định tuyến AI và Brand Voice thành công!');
         loadData();
       } catch (e) { toast('Lỗi lưu: ' + e.message); }
     };
@@ -5568,7 +6007,7 @@ const $ = id => document.getElementById(id);
     // CREATE NEW DOC
     // -------------------------------------------------------------
     async function createNewPostDoc(defaultDate = '') {
-      const nonShopPages = ['home', 'it_home', 'fleet', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      const nonShopPages = ['home', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
       const targetProf = !nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : (STATE.profiles[0]?.id || '');
       if (!targetProf) {
         toast('Hãy tạo ít nhất 1 Dự án trước khi thêm bài mới!');
@@ -5622,7 +6061,7 @@ const $ = id => document.getElementById(id);
     window.createNewPostForDate = dStr => createNewPostDoc(dStr);
 
     window.batchApproveCurrentView = async () => {
-      const nonShopPages = ['home', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      const nonShopPages = ['home', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
       const targetProf = !nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : '';
       const promptMsg = targetProf 
         ? `Phê duyệt toàn bộ bài đang chờ duyệt của tiệm này?`
@@ -5763,7 +6202,7 @@ const $ = id => document.getElementById(id);
     // -------------------------------------------------------------
     function _resolveActiveDispatchProfileId(explicitPid = '') {
       if (explicitPid) return explicitPid;
-      const nonShop = ['home', 'it_home', 'fleet', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      const nonShop = ['home', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
       if (!nonShop.includes(CURRENT_PAGE)) return CURRENT_PAGE;
       return (STATE.profiles && STATE.profiles[0] && STATE.profiles[0].id) || '';
     }
@@ -5899,6 +6338,7 @@ const $ = id => document.getElementById(id);
       const staffCandidates = (STATE.users || []).filter(u => ['content', 'editor', 'manager', 'admin'].includes(u.role));
       openQuickModal('📁 Tạo Dự Án Content Mới', `
         <input id="qmShopName" class="brand-input" placeholder="Tên Dự án / Thương hiệu (vd: Khải Hoàn Derma)">
+        <input id="qmShopKeywords" class="brand-input" placeholder="🤖 Từ khóa để AI tự nhận diện Fanpage/@threads (vd: khai hoan, derma)">
         <input id="qmShopDir" class="brand-input" value="Default" placeholder="Nhãn Chrome Profile gắn kèm (vd: Profile 1, Marketing)">
         <input id="qmShopEagle" class="brand-input" placeholder="Tag kho ảnh Eagle (tùy chọn, vd: khaihoan)">
         <div style="font-size:11.5px;color:var(--text-muted);font-weight:600;margin-top:4px;">1. Các kênh social của dự án:</div>
@@ -5929,6 +6369,7 @@ const $ = id => document.getElementById(id);
       const name = ($('qmShopName')?.value || '').trim();
       if (!name) return toast('Nhập tên Dự án Content!');
       const dir = ($('qmShopDir')?.value || 'Default').trim();
+      const routing_keywords = ($('qmShopKeywords')?.value || '').trim();
       const pid = name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || ('shop_' + Date.now());
       const eagle_tag = ($('qmShopEagle')?.value || pid).trim();
       const plats = [...document.querySelectorAll('.qm-shop-plat:checked')].map(el => el.value);
@@ -5937,7 +6378,7 @@ const $ = id => document.getElementById(id);
       try {
         await req('/api/profiles', {
           method: 'POST',
-          body: JSON.stringify({ id: pid, name, chrome_profile_dir: dir, eagle_tag, channels, owner_user_ids }),
+          body: JSON.stringify({ id: pid, name, chrome_profile_dir: dir, eagle_tag, routing_keywords, channels, owner_user_ids }),
         });
         closeQuickModal();
         toast(`✅ Đã tạo Dự án "${name}" (${channels.length} kênh)!`);

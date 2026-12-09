@@ -341,6 +341,39 @@ def get_db(db_path: Path = DB_PATH):
             updated_at TEXT NOT NULL,
             UNIQUE(profile_id, platform, dedupe_hash)
         );
+
+        CREATE TABLE IF NOT EXISTS meta_bm_connections (
+            id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            access_token TEXT NOT NULL,
+            business_name TEXT DEFAULT '',
+            pages_count INTEGER NOT NULL DEFAULT 0,
+            last_synced_at TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS social_assets_pool (
+            asset_key TEXT PRIMARY KEY,
+            platform TEXT NOT NULL,
+            external_id TEXT DEFAULT '',
+            name TEXT NOT NULL,
+            url TEXT DEFAULT '',
+            category TEXT DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'chrome_fleet_scan',
+            bm_id TEXT DEFAULT '',
+            access_token TEXT DEFAULT '',
+            device_id TEXT DEFAULT '',
+            chrome_profile_dir TEXT DEFAULT '',
+            chrome_profile_name TEXT DEFAULT '',
+            machine_name TEXT DEFAULT '',
+            assigned_profile_id TEXT DEFAULT '',
+            channel_id TEXT DEFAULT '',
+            routing_mode TEXT NOT NULL DEFAULT 'ai',
+            routing_confidence INTEGER NOT NULL DEFAULT 0,
+            routing_reason TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
         """
     )
     # Lightweight schema migrations for existing databases
@@ -365,6 +398,7 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE profiles ADD COLUMN channels_json TEXT DEFAULT '[]'",
         "ALTER TABLE profiles ADD COLUMN owner_user_ids_json TEXT DEFAULT '[]'",
         "ALTER TABLE profiles ADD COLUMN code_prefix TEXT DEFAULT ''",
+        "ALTER TABLE profiles ADD COLUMN routing_keywords TEXT DEFAULT ''",
         "ALTER TABLE dev_tasks ADD COLUMN repo_id TEXT DEFAULT ''",
         "ALTER TABLE dev_tasks ADD COLUMN branch_name TEXT DEFAULT ''",
         "ALTER TABLE dev_tasks ADD COLUMN checklist_json TEXT DEFAULT '[]'",
@@ -595,6 +629,7 @@ def _hydrate_profile(row: sqlite3.Row) -> dict[str, Any]:
     except Exception:
         d["owner_user_ids"] = []
     d["code_prefix"] = (d.get("code_prefix") or "").strip().upper() or _derive_code_prefix(d.get("id", ""), d.get("name", ""))
+    d["routing_keywords"] = (d.get("routing_keywords") or "").strip()
     d["channels"] = channels
     d["accounts"] = accounts
     d["urls"] = urls
@@ -618,6 +653,7 @@ def upsert_profile(
     urls: dict[str, str] | None = None,
     channels: list[dict[str, Any]] | None = None,
     owner_user_ids: list[str] | None = None,
+    routing_keywords: str | None = None,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     pid = profile_id.strip()
@@ -634,6 +670,8 @@ def upsert_profile(
         final_accounts = {**prev_accounts, **(accounts or {})}
         final_urls = {**prev_urls, **(urls or {})} if existing else merged_urls
         final_owners = [str(u).strip() for u in owner_user_ids if str(u).strip()] if isinstance(owner_user_ids, list) else prev_owners
+        prev_rkw = (existing["routing_keywords"] or "") if existing and "routing_keywords" in existing.keys() else ""
+        final_rkw = str(routing_keywords).strip() if routing_keywords is not None else prev_rkw
         if channels is not None:
             prev_by_id = {str(pc.get("id") or ""): pc for pc in prev_channels if isinstance(pc, dict) and pc.get("id")}
             prev_by_name = {f"{pc.get('platform','')}::{str(pc.get('name','')).lower()}": pc for pc in prev_channels if isinstance(pc, dict)}
@@ -674,8 +712,8 @@ def upsert_profile(
             final_channels = prev_channels
         db.execute(
             """
-            INSERT INTO profiles(id, name, chrome_profile_dir, chrome_profile_name, eagle_tag, brand_voice, accounts_json, urls_json, channels_json, owner_user_ids_json, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO profiles(id, name, chrome_profile_dir, chrome_profile_name, eagle_tag, brand_voice, accounts_json, urls_json, channels_json, owner_user_ids_json, routing_keywords, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 name=excluded.name,
                 chrome_profile_dir=excluded.chrome_profile_dir,
@@ -686,6 +724,7 @@ def upsert_profile(
                 urls_json=excluded.urls_json,
                 channels_json=excluded.channels_json,
                 owner_user_ids_json=excluded.owner_user_ids_json,
+                routing_keywords=excluded.routing_keywords,
                 updated_at=excluded.updated_at
             """,
             (
@@ -699,6 +738,7 @@ def upsert_profile(
                 json.dumps(final_urls, ensure_ascii=False),
                 json.dumps(final_channels, ensure_ascii=False),
                 json.dumps(final_owners, ensure_ascii=False),
+                final_rkw,
                 _now(),
             ),
         )
@@ -774,6 +814,10 @@ def delete_profile(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
         try:
             db.execute("DELETE FROM channel_metrics_daily WHERE profile_id=?", (pid,))
             db.execute("DELETE FROM social_comments_inbox WHERE profile_id=?", (pid,))
+            db.execute(
+                "UPDATE social_assets_pool SET assigned_profile_id='', channel_id='', routing_reason='Dự án cũ đã xóa — chờ AI phân lại', updated_at=? WHERE assigned_profile_id=?",
+                (now, pid),
+            )
         except sqlite3.OperationalError:
             pass
         deleted_posts = db.execute("DELETE FROM posts WHERE profile_id=?", (pid,)).rowcount
@@ -2607,8 +2651,28 @@ def sync_device_binding(
                             (mp_machine, json.dumps(final_minfo, ensure_ascii=False), mp_cdir, mp_cname, mp_label, mp_did),
                         )
 
-        # Do NOT auto-append device heartbeat accounts into profiles.channels_json
-        # (prevents third-party TikTok/Threads accounts viewed while browsing from polluting shop channels).
+        # Auto-ingest batch of Chrome Profiles & discovered channels into Central Asset Pool so AI routes them across Projects!
+        fleet_batch_entries = []
+        if final_channels:
+            fleet_batch_entries.append({
+                "stable_device_id": did,
+                "chrome_profile_dir": final_cdir,
+                "chrome_profile_name": final_cname,
+                "machine_name": final_machine,
+                "channels": final_channels,
+            })
+        if isinstance(machine_profiles, list):
+            for mp in machine_profiles:
+                if isinstance(mp, dict) and isinstance(mp.get("channels"), list) and mp["channels"]:
+                    fleet_batch_entries.append(mp)
+        if fleet_batch_entries:
+            try:
+                routed_cnt = _ingest_fleet_batch_on_conn(db, fleet_batch_entries)
+                if routed_cnt > 0:
+                    channels_changed = True
+            except Exception:
+                pass
+
         row = db.execute("SELECT * FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
     res = _hydrate_device(row)
     res["channels_updated"] = channels_changed
@@ -3811,20 +3875,25 @@ def _auto_ingest_device_channel_metrics(
     device_channels: list[dict[str, Any]] | None = None,
     device_accounts: dict[str, str] | None = None,
 ) -> None:
-    target_pid = (profile_id or "").strip()
-    if not target_pid:
-        first_p = conn.execute("SELECT id FROM profiles ORDER BY id LIMIT 1").fetchone()
-        if not first_p:
-            return
-        target_pid = first_p["id"]
-    prow = conn.execute("SELECT channels_json FROM profiles WHERE id=?", (target_pid,)).fetchone()
-    if not prow:
-        return
-    try:
-        prof_channels = json.loads(prow["channels_json"] or "[]")
-    except Exception:
-        prof_channels = []
     today_str = dt.date.today().isoformat()
+
+    def _record_one(pl_code: str, raw_name: str, raw_url: str, flw: int, vws: int, lks: int, pcnt: int = 0, eng: int = 0) -> None:
+        if flw <= 0 and vws <= 0 and lks <= 0 and pcnt <= 0 and eng <= 0:
+            return
+        resolved_pid, resolved_cid, resolved_cname = resolve_incoming_asset_project(
+            conn,
+            platform_name=pl_code,
+            raw_name=raw_name,
+            raw_url=raw_url,
+            device_id=device_id,
+            fallback_profile_id=profile_id,
+        )
+        if not resolved_pid:
+            return
+        _upsert_daily_metric_row(
+            conn, today_str, resolved_pid, resolved_cid, resolved_cname,
+            pl_code, device_id, flw, vws, lks, pcnt, eng,
+        )
 
     # 1. Explicit per-channel metrics list if extension sent metrics["channel_metrics"]
     ch_list = metrics.get("channel_metrics") if isinstance(metrics.get("channel_metrics"), list) else []
@@ -3836,22 +3905,12 @@ def _auto_ingest_device_channel_metrics(
             continue
         if isinstance(cm.get("pages"), list) and cm["pages"]:
             for pg in cm["pages"]:
-                if not isinstance(pg, dict):
-                    continue
-                pg_cid, pg_cname = _match_metric_entry_to_channel(pl, str(pg.get("name") or ""), str(pg.get("url") or ""), prof_channels)
-                _upsert_daily_metric_row(
-                    conn, today_str, target_pid, pg_cid, pg_cname, pl, device_id,
-                    int(pg.get("followers") or 0), int(pg.get("views") or 0), int(pg.get("likes") or 0),
-                )
+                if isinstance(pg, dict):
+                    _record_one(pl, str(pg.get("name") or ""), str(pg.get("url") or ""), int(pg.get("followers") or 0), int(pg.get("views") or 0), int(pg.get("likes") or 0))
         cm_name = str(cm.get("name") or cm.get("account_name") or "").strip()
         cm_flw, cm_vws, cm_lks = int(cm.get("followers") or 0), int(cm.get("views") or 0), int(cm.get("likes") or 0)
-        if (cm_name or not cm.get("pages")) and (cm_flw > 0 or cm_vws > 0 or cm_lks > 0):
-            cid, cname = _match_metric_entry_to_channel(pl, cm_name, str(cm.get("url") or ""), prof_channels)
-            _upsert_daily_metric_row(
-                conn, today_str, target_pid, cid, cname, pl, device_id,
-                cm_flw, cm_vws, cm_lks,
-                int(cm.get("posts_count") or 0), int(cm.get("engagement") or 0),
-            )
+        if cm_name or not cm.get("pages"):
+            _record_one(pl, cm_name, str(cm.get("url") or ""), cm_flw, cm_vws, cm_lks, int(cm.get("posts_count") or 0), int(cm.get("engagement") or 0))
 
     # 2. Platform-keyed metrics from extension drivers (fb, threads, tiktok, ig)
     for k, m in metrics.items():
@@ -3860,19 +3919,11 @@ def _auto_ingest_device_channel_metrics(
             continue
         if isinstance(m.get("pages"), list) and m["pages"]:
             for pg in m["pages"]:
-                if not isinstance(pg, dict):
-                    continue
-                cid, cname = _match_metric_entry_to_channel(pl, str(pg.get("name") or ""), str(pg.get("url") or ""), prof_channels)
-                _upsert_daily_metric_row(
-                    conn, today_str, target_pid, cid, cname, pl, device_id,
-                    int(pg.get("followers") or 0), int(pg.get("views") or 0), int(pg.get("likes") or 0),
-                )
+                if isinstance(pg, dict):
+                    _record_one(pl, str(pg.get("name") or ""), str(pg.get("url") or ""), int(pg.get("followers") or 0), int(pg.get("views") or 0), int(pg.get("likes") or 0))
         acc_name = str(m.get("account_name") or (device_accounts or {}).get(pl) or "").strip()
         acc_url = str(m.get("url") or "").strip()
-        flw, vws, lks = int(m.get("followers") or 0), int(m.get("views") or 0), int(m.get("likes") or 0)
-        if flw > 0 or vws > 0 or lks > 0:
-            cid, cname = _match_metric_entry_to_channel(pl, acc_name, acc_url, prof_channels)
-            _upsert_daily_metric_row(conn, today_str, target_pid, cid, cname, pl, device_id, flw, vws, lks)
+        _record_one(pl, acc_name, acc_url, int(m.get("followers") or 0), int(m.get("views") or 0), int(m.get("likes") or 0))
 
 
 def record_channel_metrics_snapshot(
@@ -4659,25 +4710,40 @@ def _auto_ingest_device_threads_comments(
     notifications: dict[str, Any],
     device_accounts: dict[str, str] | None = None,
 ) -> int:
-    target_pid = (profile_id or "").strip()
-    if not target_pid:
-        first_p = conn.execute("SELECT id FROM profiles ORDER BY id LIMIT 1").fetchone()
-        if not first_p:
-            return 0
-        target_pid = first_p["id"]
     th_block = notifications.get("threads") if isinstance(notifications.get("threads"), dict) else {}
     raw_items: list[dict[str, Any]] = []
     acc_name = str(th_block.get("account_name") or (device_accounts or {}).get("threads") or "").strip()
     base_url = str(th_block.get("url") or "").strip()
     for it in (th_block.get("replies") or th_block.get("items") or []):
         if isinstance(it, dict):
-            raw_items.append({"platform": "threads", "account_name": acc_name, "url": it.get("url") or base_url, **it})
+            raw_items.append({"platform": "threads", "account_name": it.get("account_name") or acc_name, "url": it.get("thread_url") or it.get("url") or base_url, **it})
     if isinstance(notifications.get("social_comments"), list):
         raw_items.extend([x for x in notifications["social_comments"] if isinstance(x, dict)])
     if not raw_items:
         return 0
-    created = _ingest_comments_on_conn(conn, target_pid, raw_items, device_id=device_id, platform_default="threads")
-    return len(created)
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for item in raw_items:
+        pl = str(item.get("platform") or "threads").strip().lower()
+        r_pid, r_cid, r_cname = resolve_incoming_asset_project(
+            conn,
+            platform_name=pl,
+            raw_name=str(item.get("channel_name") or item.get("account_name") or acc_name or ""),
+            raw_url=str(item.get("thread_url") or item.get("url") or base_url or ""),
+            device_id=str(item.get("device_id") or device_id or ""),
+            fallback_profile_id=profile_id,
+        )
+        if not r_pid:
+            continue
+        enriched = dict(item)
+        if r_cid and not enriched.get("channel_id"):
+            enriched["channel_id"] = r_cid
+        if r_cname and not enriched.get("channel_name"):
+            enriched["channel_name"] = r_cname
+        buckets.setdefault(r_pid, []).append(enriched)
+    total_created = 0
+    for b_pid, b_items in buckets.items():
+        total_created += len(_ingest_comments_on_conn(conn, b_pid, b_items, device_id=device_id, platform_default="threads"))
+    return total_created
 
 
 def ingest_social_comments(
@@ -4687,11 +4753,51 @@ def ingest_social_comments(
     platform_default: str = "threads",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    prof = get_profile(profile_id, db_path=db_path)
-    pid = prof["id"]
+    explicit_pid = ""
+    if profile_id and profile_id.strip() and profile_id.strip().lower() != "auto":
+        explicit_pid = get_profile(profile_id, db_path=db_path)["id"]
+    created_all: list[dict[str, Any]] = []
+    routed_by_profile: dict[str, int] = {}
+    skipped_unrouted = 0
     with get_db(db_path) as db:
-        created = _ingest_comments_on_conn(db, pid, items, device_id=device_id, platform_default=platform_default)
-    return {"ok": True, "profile_id": pid, "new_count": len(created), "created": created}
+        buckets: dict[str, list[dict[str, Any]]] = {}
+        for raw in (items or []):
+            if not isinstance(raw, dict):
+                continue
+            pl = str(raw.get("platform") or platform_default or "threads").strip().lower()
+            raw_acc = str(raw.get("channel_name") or raw.get("account_name") or "").strip()
+            raw_url = str(raw.get("thread_url") or raw.get("url") or "").strip()
+            item_dev = str(raw.get("device_id") or device_id or "").strip()
+            # Server-side multi-project split: if item carries an account_name/url/device belonging to a specific project, route to THAT project!
+            r_pid, r_cid, r_cname = resolve_incoming_asset_project(
+                db,
+                platform_name=pl,
+                raw_name=raw_acc,
+                raw_url=raw_url,
+                device_id=item_dev,
+                fallback_profile_id=explicit_pid,
+            )
+            if not r_pid:
+                skipped_unrouted += 1
+                continue
+            enriched = dict(raw)
+            if r_cid and not enriched.get("channel_id"):
+                enriched["channel_id"] = r_cid
+            if r_cname and not enriched.get("channel_name"):
+                enriched["channel_name"] = r_cname
+            buckets.setdefault(r_pid, []).append(enriched)
+        for b_pid, b_items in buckets.items():
+            c_list = _ingest_comments_on_conn(db, b_pid, b_items, device_id=device_id, platform_default=platform_default)
+            created_all.extend(c_list)
+            routed_by_profile[b_pid] = len(c_list)
+    return {
+        "ok": True,
+        "profile_id": explicit_pid or (next(iter(routed_by_profile.keys()), "")),
+        "routed_by_profile": routed_by_profile,
+        "skipped_unrouted": skipped_unrouted,
+        "new_count": len(created_all),
+        "created": created_all,
+    }
 
 
 def list_social_comments(
@@ -4929,6 +5035,862 @@ def cross_post_video_to_fb_reels(
         )
         created.append(reel_post)
     return {"ok": True, "source_post_id": src["id"], "cluster_id": cid, "created_count": len(created), "posts": created}
+
+
+# ---------------------------------------------------------------------------
+# v8.0 Multi-Project AI-First + Manual-Override Asset Pool & BM Master Token Splitter
+# ---------------------------------------------------------------------------
+
+GENERIC_BRAND_STOPWORDS = {
+    "nha", "thuoc", "spa", "clinic", "skincare", "beauty", "shop", "store",
+    "tiem", "page", "fanpage", "official", "chinh", "hang", "viet", "nam",
+    "vn", "vietnam", "tiktok", "threads", "facebook", "fb", "ig", "cham",
+    "soc", "da", "chuan", "khoa", "duoc", "my", "pham", "centro", "center",
+}
+
+
+def _norm_ascii_text(txt: str) -> str:
+    import re
+    import unicodedata
+
+    raw = (txt or "").replace("đ", "d").replace("Đ", "D")
+    nfd = unicodedata.normalize("NFD", raw)
+    stripped = "".join(c for c in nfd if unicodedata.category(c) != "Mn")
+    return re.sub(r"[^a-z0-9]+", " ", stripped.lower()).strip()
+
+
+def _extract_handle_from_name_or_url(plat: str, raw_name: str, raw_url: str) -> str:
+    import re
+
+    u = (raw_url or "").strip()
+    if "@" in u:
+        h = u.split("@", 1)[1].split("/")[0].split("?")[0].strip().lower()
+        if h:
+            return "@" + h
+    n = (raw_name or "").strip()
+    if n.startswith("@") and len(n) > 1:
+        return "@" + n[1:].split()[0].lower()
+    if plat in ("threads", "tiktok", "ig") and re.match(r"^[a-zA-Z0-9._]{2,40}$", n):
+        return "@" + n.lower()
+    return ""
+
+
+def _build_asset_key(plat: str, external_id: str = "", name: str = "", url: str = "") -> str:
+    import re
+
+    p = (plat or "fb").strip().lower()
+    ext = (external_id or "").strip()
+    if p == "fb" and ext and ext.isdigit():
+        return f"fb:id:{ext}"
+    handle = _extract_handle_from_name_or_url(p, name, url)
+    if handle:
+        return f"{p}:{handle.lower()}"
+    clean_u = (url or "").split("?")[0].split("#")[0].rstrip("/").lower()
+    if clean_u and not clean_u.endswith(("facebook.com", "threads.com", "threads.net", "tiktok.com", "instagram.com", "/latest/composer", "/upload")):
+        slug = re.sub(r"^https?://(?:www\.|m\.)?", "", clean_u)
+        return f"{p}:url:{slug[:90]}"
+    norm_n = re.sub(r"\s+", "_", _norm_ascii_text(name or ext or p))[:64]
+    return f"{p}:name:{norm_n or 'unknown'}"
+
+
+def _extract_project_distinctive_tokens(prof_row: dict[str, Any], all_prof_rows: list[dict[str, Any]]) -> tuple[list[str], str, list[str]]:
+    """Return (explicit_phrases, compact_brand_stem, distinctive_tokens) for a Project."""
+    raw_kw = str(prof_row.get("routing_keywords") or "").strip()
+    explicit_phrases = [_norm_ascii_text(x) for x in raw_kw.split(",") if _norm_ascii_text(x)]
+    name_norm = _norm_ascii_text(prof_row.get("name") or "")
+    id_norm = _norm_ascii_text(prof_row.get("id") or "")
+    tag_norm = _norm_ascii_text(prof_row.get("eagle_tag") or "")
+
+    # Identify words that uniquely distinguish this project from sibling projects
+    my_words = [w for w in f"{name_norm} {id_norm} {tag_norm}".split() if len(w) >= 2]
+    other_words: set[str] = set()
+    for op in all_prof_rows:
+        if op["id"] == prof_row["id"]:
+            continue
+        other_words.update(_norm_ascii_text(f"{op.get('name','')} {op.get('id','')} {op.get('eagle_tag','')}").split())
+
+    distinctive = []
+    for w in my_words:
+        if w in distinctive or w in GENERIC_BRAND_STOPWORDS:
+            continue
+        if w not in other_words or len(all_prof_rows) == 1:
+            distinctive.append(w)
+
+    # Compact stem e.g. "khaihoan" from first 2 non-generic words of project name or id
+    core_words = [w for w in name_norm.split() if w not in GENERIC_BRAND_STOPWORDS][:2] or id_norm.split()[:2]
+    compact_stem = "".join(core_words) if len("".join(core_words)) >= 4 else ""
+    return explicit_phrases, compact_stem, distinctive
+
+
+def score_asset_for_project(
+    asset: dict[str, Any],
+    prof_row: dict[str, Any],
+    all_prof_rows: list[dict[str, Any]],
+    bound_device_profile_map: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """AI Heuristic + Semantic Brand-Stem Matcher returning (confidence 0..100, human reason)."""
+    plat = str(asset.get("platform") or "").lower()
+    aname_raw = str(asset.get("name") or "")
+    aurl_raw = str(asset.get("url") or "").lower().rstrip("/")
+    aext = str(asset.get("external_id") or "").strip()
+    acomp_label = _norm_ascii_text(f"{asset.get('chrome_profile_name','')} {asset.get('machine_name','')}")
+
+    hay_spaced = _norm_ascii_text(f"{aname_raw} {aext} {aurl_raw}")
+    hay_compact = hay_spaced.replace(" ", "")
+    handle = _extract_handle_from_name_or_url(plat, aname_raw, aurl_raw).lstrip("@")
+
+    # 1. Exact existing channel match inside this project (Page ID, URL, or @handle)
+    try:
+        p_chs = json.loads(prof_row.get("channels_json") or "[]")
+    except Exception:
+        p_chs = []
+    for ch in p_chs:
+        if ch.get("platform") != plat:
+            continue
+        ch_pid = str(ch.get("page_id") or ch.get("asset_id") or "").strip()
+        ch_url = str(ch.get("url") or "").lower().rstrip("/")
+        ch_handle = _extract_handle_from_name_or_url(plat, str(ch.get("name") or ""), ch_url).lstrip("@")
+        if (aext and ch_pid and aext == ch_pid) or (handle and ch_handle and handle == ch_handle):
+            return 98, f"🤖 AI khớp kênh đã có trong dự án '{prof_row['name']}'"
+        if aurl_raw and ch_url and aurl_raw == ch_url and not ch_url.endswith(("facebook.com", "threads.com", "tiktok.com")):
+            return 97, f"🤖 AI khớp URL kênh trong dự án '{prof_row['name']}'"
+        if aname_raw and _norm_ascii_text(ch.get("name") or "") == _norm_ascii_text(aname_raw):
+            return 96, f"🤖 AI khớp tên kênh '{aname_raw}' trong dự án '{prof_row['name']}'"
+
+    explicit_phrases, compact_stem, distinctive = _extract_project_distinctive_tokens(prof_row, all_prof_rows)
+    score = 0
+    matched_clues: list[str] = []
+
+    # 2. Explicit routing_keywords match (highest semantic priority!)
+    for ph in explicit_phrases:
+        ph_comp = ph.replace(" ", "")
+        if (len(ph) >= 3 and f" {ph} " in f" {hay_spaced} ") or (len(ph_comp) >= 4 and ph_comp in hay_compact):
+            score = max(score, 90)
+            matched_clues.append(f"từ khóa '{ph}'")
+
+    # 3. Compact brand stem match (e.g. 'khaihoan' inside '@nhathuockhaihoan.skincare' or 'Dược mỹ phẩm Khải Hoàn Derma')
+    if compact_stem and compact_stem in hay_compact:
+        score = max(score, 88)
+        matched_clues.append(f"gốc thương hiệu '{compact_stem}'")
+
+    # 4. Distinctive token overlap
+    hit_tokens = [w for w in distinctive if len(w) >= 3 and (f" {w} " in f" {hay_spaced} " or (len(w) >= 5 and w in hay_compact))]
+    if hit_tokens:
+        tok_score = min(84, 48 + 20 * len(hit_tokens))
+        if tok_score > score:
+            score = tok_score
+        matched_clues.append("tên '" + " ".join(hit_tokens[:3]) + "'")
+
+    # 5. Chrome Profile name / bound device affinity
+    dev_id = str(asset.get("device_id") or "").strip()
+    if dev_id and bound_device_profile_map and bound_device_profile_map.get(dev_id) == prof_row["id"]:
+        # Only boost if there's only 1 project OR no conflicting brand name; modest boost when multi-project
+        boost = 62 if len(all_prof_rows) == 1 else 28
+        if score + boost > score:
+            score = min(92, score + boost)
+            matched_clues.append(f"Chrome Profile đang gắn '{prof_row['name']}'")
+    elif compact_stem and compact_stem in acomp_label.replace(" ", ""):
+        score = min(90, score + 30)
+        matched_clues.append("tên Chrome Profile")
+
+    if score <= 0:
+        return 0, ""
+    return score, f"🤖 AI tự định tuyến theo {', '.join(dict.fromkeys(matched_clues))} ({score}%)"
+
+
+def _sync_routed_asset_into_profiles(conn: sqlite3.Connection, asset_row: dict[str, Any], prev_profile_id: str = "") -> str:
+    """Materialize an assigned asset (+ its child Page Token / Chrome device_id) into the target project's channels_json and remove from old project if moved."""
+    target_pid = str(asset_row.get("assigned_profile_id") or "").strip()
+    plat = str(asset_row.get("platform") or "fb").lower()
+    ext_id = str(asset_row.get("external_id") or "").strip()
+    aname = str(asset_row.get("name") or "").strip()
+    aurl = str(asset_row.get("url") or "").strip() or PLATFORMS.get(plat, {}).get("composer_url", "")
+    atok = str(asset_row.get("access_token") or "").strip()
+    adev = str(asset_row.get("device_id") or "").strip()
+    acdir = str(asset_row.get("chrome_profile_dir") or "").strip()
+    ahandle = _extract_handle_from_name_or_url(plat, aname, aurl).lstrip("@")
+    now = _now()
+
+    def _same_channel(c: dict[str, Any]) -> bool:
+        if c.get("platform") != plat:
+            return False
+        if asset_row.get("channel_id") and c.get("id") == asset_row["channel_id"]:
+            return True
+        c_pid = str(c.get("page_id") or c.get("asset_id") or "").strip()
+        if ext_id and ext_id.isdigit() and c_pid == ext_id:
+            return True
+        c_url = str(c.get("url") or "").lower().rstrip("/")
+        if aurl and c_url and aurl.lower().rstrip("/") == c_url and not c_url.endswith(("facebook.com", "threads.com", "tiktok.com")):
+            return True
+        c_handle = _extract_handle_from_name_or_url(plat, str(c.get("name") or ""), c_url).lstrip("@")
+        if ahandle and c_handle and ahandle == c_handle:
+            return True
+        if aname and _norm_ascii_text(c.get("name") or "") == _norm_ascii_text(aname):
+            return True
+        return False
+
+    # 1. Remove from previous or other profiles if moved/unassigned
+    all_profs = conn.execute("SELECT id, channels_json FROM profiles").fetchall()
+    for pr in all_profs:
+        if pr["id"] == target_pid:
+            continue
+        if prev_profile_id and pr["id"] != prev_profile_id:
+            continue
+        try:
+            chs = json.loads(pr["channels_json"] or "[]")
+        except Exception:
+            chs = []
+        filtered = [c for c in chs if not _same_channel(c)]
+        if len(filtered) != len(chs):
+            conn.execute("UPDATE profiles SET channels_json=?, updated_at=? WHERE id=?", (json.dumps(filtered, ensure_ascii=False), now, pr["id"]))
+
+    if not target_pid:
+        return ""
+
+    t_row = conn.execute("SELECT id, channels_json, accounts_json FROM profiles WHERE id=?", (target_pid,)).fetchone()
+    if not t_row:
+        return ""
+    try:
+        t_chs = json.loads(t_row["channels_json"] or "[]")
+    except Exception:
+        t_chs = []
+    try:
+        t_accs = json.loads(t_row["accounts_json"] or "{}")
+    except Exception:
+        t_accs = {}
+
+    import re
+    matched_idx = next((i for i, c in enumerate(t_chs) if _same_channel(c)), -1)
+    if matched_idx >= 0:
+        cur_c = dict(t_chs[matched_idx])
+        cid = str(cur_c.get("id") or f"ch_{plat}_{int(time.time()*1000)}")
+        cur_c["id"] = cid
+        cur_c["name"] = aname or cur_c.get("name") or plat.upper()
+        if aurl:
+            cur_c["url"] = aurl
+        if ext_id and ext_id.isdigit():
+            cur_c["page_id"] = ext_id
+            cur_c["asset_id"] = ext_id
+        if atok:
+            cur_c["access_token"] = atok
+        if adev and not cur_c.get("device_id"):
+            cur_c["device_id"] = adev
+        if acdir and not cur_c.get("chrome_profile_dir"):
+            cur_c["chrome_profile_dir"] = acdir
+        cur_c["active"] = True
+        t_chs[matched_idx] = cur_c
+    else:
+        slug = re.sub(r"[^a-z0-9]+", "_", _norm_ascii_text(ext_id or ahandle or aname or plat)).strip("_")[:32]
+        cid = f"ch_{plat}_{slug or int(time.time()*1000)}"
+        if any(c.get("id") == cid for c in t_chs):
+            cid = f"{cid}_{random.randint(10,99)}"
+        t_chs.append({
+            "id": cid,
+            "platform": plat,
+            "name": aname or plat.upper(),
+            "url": aurl,
+            "active": True,
+            "persona": "",
+            "device_id": adev,
+            "chrome_profile_dir": acdir,
+            "asset_id": ext_id if ext_id.isdigit() else "",
+            "page_id": ext_id if ext_id.isdigit() else "",
+            "access_token": atok,
+            "reply_mode": "copilot",
+        })
+    t_accs[plat] = aname or t_accs.get(plat, "")
+    conn.execute(
+        "UPDATE profiles SET channels_json=?, accounts_json=?, updated_at=? WHERE id=?",
+        (json.dumps(t_chs, ensure_ascii=False), json.dumps(t_accs, ensure_ascii=False), now, target_pid),
+    )
+    conn.execute("UPDATE social_assets_pool SET channel_id=?, updated_at=? WHERE asset_key=?", (cid, now, asset_row["asset_key"]))
+    return cid
+
+
+def _seed_existing_profile_channels_into_pool(conn: sqlite3.Connection) -> None:
+    """Ensure channels already inside profiles.channels_json are registered in social_assets_pool."""
+    prows = conn.execute("SELECT id, name, channels_json FROM profiles").fetchall()
+    now = _now()
+    for pr in prows:
+        try:
+            chs = json.loads(pr["channels_json"] or "[]")
+        except Exception:
+            chs = []
+        for ch in chs:
+            if not isinstance(ch, dict) or ch.get("active") is False:
+                continue
+            pl = str(ch.get("platform") or "").lower()
+            if pl not in PLATFORMS:
+                continue
+            ext_id = str(ch.get("page_id") or ch.get("asset_id") or _extract_handle_from_name_or_url(pl, ch.get("name", ""), ch.get("url", ""))).strip()
+            akey = _build_asset_key(pl, ext_id, ch.get("name", ""), ch.get("url", ""))
+            exists = conn.execute("SELECT asset_key FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
+            if not exists:
+                conn.execute(
+                    """
+                    INSERT INTO social_assets_pool(
+                        asset_key, platform, external_id, name, url, source, access_token,
+                        device_id, chrome_profile_dir, assigned_profile_id, channel_id,
+                        routing_mode, routing_confidence, routing_reason, updated_at
+                    )
+                    VALUES(?,?,?,?,?,'profile_seed',?,?,?,?,?,'ai',98,?,?)
+                    """,
+                    (
+                        akey, pl, ext_id, str(ch.get("name") or ""), str(ch.get("url") or ""),
+                        str(ch.get("access_token") or ""), str(ch.get("device_id") or ""),
+                        str(ch.get("chrome_profile_dir") or ""), pr["id"], str(ch.get("id") or ""),
+                        f"🤖 Kênh đang hoạt động trong dự án '{pr['name']}'", now,
+                    ),
+                )
+
+
+def auto_route_social_assets(conn: sqlite3.Connection, only_unassigned: bool = False) -> dict[str, Any]:
+    """
+    AI-First Multi-Project Asset Router:
+    - Evaluates all discovered FB Pages (from BM Master Token) and Threads/TikTok/IG accounts (from Chrome Multi-Profile Sweep).
+    - NEVER overwrites rows where `routing_mode == 'manual'` (Admin manual lock for special edge cases).
+    - Automatically routes high-confidence matches into their target Project and syncs child Page Tokens / Chrome device_ids!
+    """
+    _seed_existing_profile_channels_into_pool(conn)
+    prof_rows = [dict(r) for r in conn.execute("SELECT id, name, eagle_tag, channels_json, routing_keywords FROM profiles ORDER BY id").fetchall()]
+    if not prof_rows:
+        return {"routed_count": 0, "unassigned_count": 0, "manual_locked_count": 0}
+    dev_map = {
+        r["device_id"]: r["profile_id"]
+        for r in conn.execute("SELECT device_id, profile_id FROM profile_bindings WHERE COALESCE(profile_id, '') != ''").fetchall()
+    }
+    assets = [dict(r) for r in conn.execute("SELECT * FROM social_assets_pool ORDER BY platform, name").fetchall()]
+    now = _now()
+    routed_cnt = 0
+    manual_cnt = 0
+    unassigned_cnt = 0
+
+    for a in assets:
+        if a.get("routing_mode") == "manual":
+            manual_cnt += 1
+            if a.get("assigned_profile_id"):
+                _sync_routed_asset_into_profiles(conn, a)
+            continue
+        if only_unassigned and a.get("assigned_profile_id"):
+            continue
+
+        scored: list[tuple[int, str, dict[str, Any]]] = []
+        for pr in prof_rows:
+            sc, reason = score_asset_for_project(a, pr, prof_rows, dev_map)
+            scored.append((sc, reason, pr))
+        scored.sort(key=lambda x: x[0], reverse=True)
+
+        best_sc, best_reason, best_pr = scored[0]
+        second_sc = scored[1][0] if len(scored) > 1 else 0
+        prev_pid = str(a.get("assigned_profile_id") or "")
+
+        # Threshold logic: strict margin when 2–3 projects exist so ambiguous pages never leak into the wrong project!
+        min_conf = 52 if len(prof_rows) == 1 else 58
+        min_margin = 0 if len(prof_rows) == 1 else 14
+        if best_sc >= min_conf and (best_sc - second_sc) >= min_margin:
+            new_pid = best_pr["id"]
+            conn.execute(
+                """
+                UPDATE social_assets_pool
+                SET assigned_profile_id=?, routing_mode='ai', routing_confidence=?, routing_reason=?, updated_at=?
+                WHERE asset_key=?
+                """,
+                (new_pid, best_sc, best_reason, now, a["asset_key"]),
+            )
+            updated_a = dict(conn.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (a["asset_key"],)).fetchone())
+            _sync_routed_asset_into_profiles(conn, updated_a, prev_profile_id=prev_pid if prev_pid != new_pid else "")
+            routed_cnt += 1
+        else:
+            ambig_note = (
+                f"🟡 Tên kênh gần ngang nhau giữa '{best_pr['name']}' ({best_sc}%) & '{scored[1][2]['name']}' ({second_sc}%) — chờ AI/Admin chốt"
+                if (len(scored) > 1 and best_sc >= 40)
+                else "🟡 Chưa khớp từ khóa dự án nào — gọi Anti phân loại hoặc gán tay 1 lần"
+            )
+            conn.execute(
+                """
+                UPDATE social_assets_pool
+                SET assigned_profile_id=?, routing_confidence=?, routing_reason=?, updated_at=?
+                WHERE asset_key=?
+                """,
+                (prev_pid, best_sc, ambig_note if not prev_pid else a.get("routing_reason", ambig_note), now, a["asset_key"]),
+            )
+            if not prev_pid:
+                unassigned_cnt += 1
+
+    return {"routed_count": routed_cnt, "manual_locked_count": manual_cnt, "unassigned_count": unassigned_cnt}
+
+
+def resolve_incoming_asset_project(
+    conn: sqlite3.Connection,
+    platform_name: str,
+    raw_name: str = "",
+    raw_url: str = "",
+    device_id: str = "",
+    fallback_profile_id: str = "",
+) -> tuple[str, str, str]:
+    """
+    Reverse-route an incoming Threads comment or scraped Page metric to its exact `(profile_id, channel_id, channel_name)` across 2–3 Projects!
+    Priority:
+      1. Exact asset_key / @handle / URL match in `social_assets_pool` (honoring Manual Lock & AI Route).
+      2. Exact channel match across ALL `profiles.channels_json` (even if scanned from a shared multi-profile Mac!).
+      3. High-confidence AI match against project brand stems / routing_keywords.
+      4. `device_id` -> `profile_bindings.profile_id` / `fallback_profile_id` ONLY when `raw_name`/`raw_url` doesn't contradict another project.
+    """
+    pl = (platform_name or "threads").strip().lower()
+    clean_name = (raw_name or "").strip()
+    clean_url = (raw_url or "").strip()
+    handle = _extract_handle_from_name_or_url(pl, clean_name, clean_url).lstrip("@")
+
+    # 1. Check social_assets_pool first
+    if clean_name or clean_url:
+        akey = _build_asset_key(pl, handle and f"@{handle}" or "", clean_name, clean_url)
+        arow = conn.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
+        if arow and arow["assigned_profile_id"]:
+            return arow["assigned_profile_id"], arow["channel_id"] or akey, arow["name"] or clean_name
+        if arow and arow["routing_mode"] == "manual" and not arow["assigned_profile_id"]:
+            return "", "", clean_name
+
+    # 2. Check all profiles' channels_json for exact @handle, URL, or Page name match
+    prows = [dict(r) for r in conn.execute("SELECT id, name, eagle_tag, channels_json, routing_keywords FROM profiles ORDER BY id").fetchall()]
+    if not prows:
+        return "", "", clean_name
+
+    clean_u_norm = clean_url.split("?")[0].rstrip("/").lower()
+    for pr in prows:
+        try:
+            chs = json.loads(pr.get("channels_json") or "[]")
+        except Exception:
+            chs = []
+        for ch in chs:
+            if ch.get("platform") != pl or ch.get("active") is False:
+                continue
+            cn = str(ch.get("name") or "").strip()
+            cu = str(ch.get("url") or "").split("?")[0].rstrip("/").lower()
+            ch_h = _extract_handle_from_name_or_url(pl, cn, cu).lstrip("@")
+            if (handle and ch_h and handle == ch_h) or (clean_u_norm and cu and clean_u_norm == cu and not cu.endswith(("facebook.com", "threads.com", "tiktok.com"))) or (clean_name and _norm_ascii_text(cn) == _norm_ascii_text(clean_name)):
+                return pr["id"], str(ch.get("id") or ""), cn
+            if device_id and ch.get("device_id") == device_id and not handle and not clean_name:
+                return pr["id"], str(ch.get("id") or ""), cn
+
+    # 3. AI score across projects if handle/name was provided
+    if clean_name or clean_url:
+        temp_asset = {"platform": pl, "name": clean_name, "url": clean_url, "external_id": f"@{handle}" if handle else "", "device_id": device_id}
+        scored = sorted([(score_asset_for_project(temp_asset, pr, prows)[0], pr) for pr in prows], key=lambda x: x[0], reverse=True)
+        best_sc, best_pr = scored[0]
+        second_sc = scored[1][0] if len(scored) > 1 else 0
+        if best_sc >= 58 and (best_sc - second_sc) >= 14:
+            try:
+                b_chs = json.loads(best_pr.get("channels_json") or "[]")
+            except Exception:
+                b_chs = []
+            cid, cname = _match_metric_entry_to_channel(pl, clean_name, clean_url, b_chs)
+            return best_pr["id"], cid, cname
+        # If multiple projects exist and an explicit unknown @handle came in with 0 match, don't pollute fallback project unless caller explicitly specified fallback_profile_id!
+        if len(prows) > 1 and (handle or clean_name) and not fallback_profile_id:
+            return "", "", clean_name
+
+    # 4. Fallback to explicit profile_id or device's bound profile_id
+    fb_pid = (fallback_profile_id or "").strip()
+    if not fb_pid and device_id:
+        drow = conn.execute("SELECT profile_id FROM profile_bindings WHERE device_id=?", (device_id,)).fetchone()
+        if drow and drow["profile_id"]:
+            fb_pid = drow["profile_id"]
+    if not fb_pid and len(prows) == 1:
+        fb_pid = prows[0]["id"]
+    if not fb_pid:
+        return "", "", clean_name
+
+    target_pr = next((p for p in prows if p["id"] == fb_pid), None)
+    if not target_pr:
+        return "", "", clean_name
+    try:
+        t_chs = json.loads(target_pr.get("channels_json") or "[]")
+    except Exception:
+        t_chs = []
+    cid, cname = _match_metric_entry_to_channel(pl, clean_name, clean_url, t_chs)
+    return fb_pid, cid, cname
+
+
+def _ingest_fleet_batch_on_conn(conn: sqlite3.Connection, profiles_batch: list[dict[str, Any]]) -> int:
+    """Ingest a batch of scanned Chrome Profiles (and all Threads/TikTok/FB channels inside them) into social_assets_pool and run AI Auto-Router."""
+    now = _now()
+    upserted = 0
+    for mp in (profiles_batch or []):
+        if not isinstance(mp, dict):
+            continue
+        dev_id = str(mp.get("stable_device_id") or mp.get("device_id") or "").strip()
+        cdir = str(mp.get("chrome_profile_dir") or "").strip()
+        cname = str(mp.get("chrome_profile_name") or cdir).strip()
+        mname = str(mp.get("machine_name") or "").strip()
+        for ch in (mp.get("channels") or []):
+            if not isinstance(ch, dict):
+                continue
+            pl = str(ch.get("platform") or "").strip().lower()
+            if pl not in PLATFORMS:
+                continue
+            raw_name = str(ch.get("name") or "").strip()
+            raw_url = str(ch.get("url") or "").strip()
+            if not raw_name or raw_name.lower() in ("facebook", "threads", "tiktok", "instagram", "home", "trang chủ"):
+                continue
+            ext_id = str(ch.get("page_id") or ch.get("asset_id") or _extract_handle_from_name_or_url(pl, raw_name, raw_url)).strip()
+            akey = _build_asset_key(pl, ext_id, raw_name, raw_url)
+            prev = conn.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
+            if prev:
+                conn.execute(
+                    """
+                    UPDATE social_assets_pool
+                    SET name=CASE WHEN ? != '' THEN ? ELSE name END,
+                        url=CASE WHEN ? != '' THEN ? ELSE url END,
+                        device_id=CASE WHEN ? != '' THEN ? ELSE device_id END,
+                        chrome_profile_dir=CASE WHEN ? != '' THEN ? ELSE chrome_profile_dir END,
+                        chrome_profile_name=CASE WHEN ? != '' THEN ? ELSE chrome_profile_name END,
+                        machine_name=CASE WHEN ? != '' THEN ? ELSE machine_name END,
+                        updated_at=?
+                    WHERE asset_key=?
+                    """,
+                    (raw_name, raw_name, raw_url, raw_url, dev_id, dev_id, cdir, cdir, cname, cname, mname, mname, now, akey),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO social_assets_pool(
+                        asset_key, platform, external_id, name, url, source,
+                        device_id, chrome_profile_dir, chrome_profile_name, machine_name,
+                        routing_mode, updated_at
+                    )
+                    VALUES(?,?,?,?,?,'chrome_fleet_scan',?,?,?,?,'ai',?)
+                    """,
+                    (akey, pl, ext_id, raw_name, raw_url, dev_id, cdir, cname, mname, now),
+                )
+            upserted += 1
+    if upserted > 0:
+        auto_route_social_assets(conn)
+    return upserted
+
+
+def ingest_fleet_scanned_profiles(profiles_batch: list[dict[str, Any]], db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Public batch endpoint handler: Chrome Extension / Local Bridge sweeps N Chrome Profiles -> Server ingests & AI-routes all channels across Projects."""
+    with get_db(db_path) as db:
+        now = _now()
+        for mp in (profiles_batch or []):
+            if not isinstance(mp, dict):
+                continue
+            did = str(mp.get("stable_device_id") or mp.get("device_id") or "").strip()
+            if not did:
+                continue
+            mname = str(mp.get("machine_name") or "Máy Content").strip()
+            cdir = str(mp.get("chrome_profile_dir") or "").strip()
+            cname = str(mp.get("chrome_profile_name") or cdir).strip()
+            mlabel = str(mp.get("machine_label") or f"{mname} · {cname}").strip()
+            minfo = mp.get("machine_info") if isinstance(mp.get("machine_info"), dict) else {}
+            mchs = mp.get("channels") if isinstance(mp.get("channels"), list) else []
+            ex = db.execute("SELECT device_id FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
+            if not ex:
+                db.execute(
+                    """
+                    INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, machine_name, machine_info_json, chrome_profile_dir, chrome_profile_name, channels_json, accounts_json, active_platform, active_url, auth_state, last_action, notifications_json, metrics_json, telemetry_updated_at, last_seen_at, updated_at)
+                    VALUES(?,'','','',?,?,?,?,?,?,'{}','','','ok',?,'{}','{}','','2000-01-01T00:00:00',?)
+                    """,
+                    (did, mlabel, mname, json.dumps(minfo, ensure_ascii=False), cdir, cname, json.dumps(mchs, ensure_ascii=False), f"Quét hàng loạt ({len(mchs)} kênh)", now),
+                )
+            elif mchs:
+                db.execute(
+                    "UPDATE profile_bindings SET machine_name=?, chrome_profile_dir=?, chrome_profile_name=?, machine_label=?, channels_json=?, updated_at=? WHERE device_id=?",
+                    (mname, cdir, cname, mlabel, json.dumps(mchs, ensure_ascii=False), now, did),
+                )
+        ingested = _ingest_fleet_batch_on_conn(db, profiles_batch)
+        summary = auto_route_social_assets(db)
+    return {"ok": True, "profiles_swept": len(profiles_batch or []), "assets_ingested": ingested, "routing": summary}
+
+
+def list_meta_bm_connections(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    with get_db(db_path) as db:
+        rows = db.execute("SELECT * FROM meta_bm_connections ORDER BY created_at DESC").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        tok = str(d.pop("access_token", "") or "")
+        d["has_token"] = bool(tok)
+        d["token_preview"] = f"{tok[:6]}...{tok[-4:]}" if len(tok) > 12 else ("***" if tok else "")
+        out.append(d)
+    return out
+
+
+def upsert_meta_bm_connection(
+    label: str,
+    access_token: str = "",
+    bm_id: str = "",
+    sync_now: bool = True,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Save 1 Meta Business Manager System User Token and optionally pull & AI-route all managed Fanpages across Projects."""
+    now = _now()
+    cid = (bm_id or "").strip() or f"bm_{int(time.time()*1000)}_{random.randint(10,99)}"
+    clean_label = (label or "").strip() or "Meta Business Manager Tổng"
+    clean_tok = (access_token or "").strip()
+    with get_db(db_path) as db:
+        prev = db.execute("SELECT * FROM meta_bm_connections WHERE id=?", (cid,)).fetchone()
+        if not clean_tok and prev:
+            clean_tok = prev["access_token"]
+        if not clean_tok:
+            raise ValueError("Cần dán System User Access Token của Meta Business Manager.")
+        db.execute(
+            """
+            INSERT INTO meta_bm_connections(id, label, access_token, business_name, pages_count, last_synced_at, created_at, updated_at)
+            VALUES(?,?,?,'',0,'',?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                label=excluded.label,
+                access_token=excluded.access_token,
+                updated_at=excluded.updated_at
+            """,
+            (cid, clean_label, clean_tok, now, now),
+        )
+    sync_res = None
+    if sync_now:
+        sync_res = sync_meta_bm_pages(cid, db_path=db_path)
+    conns = [c for c in list_meta_bm_connections(db_path=db_path) if c["id"] == cid]
+    return {"ok": True, "bm": conns[0] if conns else {"id": cid, "label": clean_label}, "sync": sync_res}
+
+
+def sync_meta_bm_pages(bm_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """
+    Use 1 Meta BM System User Token to fetch ALL Fanpages (`/v21.0/me/accounts`),
+    split out each Fanpage's dedicated child `Page Access Token`, and run AI Auto-Router across all Projects!
+    """
+    with get_db(db_path) as db:
+        bm = db.execute("SELECT * FROM meta_bm_connections WHERE id=?", (bm_id.strip(),)).fetchone()
+        if not bm:
+            raise KeyError(f"Không tìm thấy nguồn BM '{bm_id}'.")
+        master_tok = str(bm["access_token"] or "").strip()
+
+    resp = _graph_api_request(
+        "https://graph.facebook.com/v21.0/me/accounts",
+        method="GET",
+        form_fields={"fields": "id,name,access_token,category,link,followers_count,fan_count", "limit": "100", "access_token": master_tok},
+    )
+    pages = resp.get("data") if isinstance(resp.get("data"), list) else []
+    now = _now()
+    today_str = dt.date.today().isoformat()
+
+    with get_db(db_path) as db:
+        for pg in pages:
+            if not isinstance(pg, dict) or not pg.get("id"):
+                continue
+            page_id = str(pg["id"]).strip()
+            pname = str(pg.get("name") or page_id).strip()
+            plink = str(pg.get("link") or f"https://www.facebook.com/{page_id}").strip()
+            pcat = str(pg.get("category") or "").strip()
+            child_tok = str(pg.get("access_token") or master_tok).strip()
+            akey = _build_asset_key("fb", page_id, pname, plink)
+
+            # Check if an existing URL/name-based FB asset in pool matches this page name so we merge cleanly without duplicating!
+            existing = db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
+            if not existing:
+                by_name = db.execute(
+                    "SELECT * FROM social_assets_pool WHERE platform='fb' AND LOWER(name)=LOWER(?)",
+                    (pname,),
+                ).fetchone()
+                if by_name:
+                    old_key = by_name["asset_key"]
+                    db.execute(
+                        "UPDATE social_assets_pool SET asset_key=?, external_id=?, url=?, category=?, source='meta_bm_token', bm_id=?, access_token=?, updated_at=? WHERE asset_key=?",
+                        (akey, page_id, plink, pcat, bm["id"], child_tok, now, old_key),
+                    )
+                    existing = db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
+
+            if existing:
+                db.execute(
+                    """
+                    UPDATE social_assets_pool
+                    SET external_id=?, name=?, url=?, category=?, source='meta_bm_token', bm_id=?, access_token=?, updated_at=?
+                    WHERE asset_key=?
+                    """,
+                    (page_id, pname, plink, pcat, bm["id"], child_tok, now, akey),
+                )
+            else:
+                db.execute(
+                    """
+                    INSERT INTO social_assets_pool(
+                        asset_key, platform, external_id, name, url, category, source, bm_id, access_token, routing_mode, updated_at
+                    )
+                    VALUES(?,'fb',?,?,?,?,'meta_bm_token',?,?,'ai',?)
+                    """,
+                    (akey, page_id, pname, plink, pcat, bm["id"], child_tok, now),
+                )
+
+        routing_summary = auto_route_social_assets(db)
+
+        # Also record initial followers/likes metrics for routed pages right away!
+        for pg in pages:
+            if not isinstance(pg, dict) or not pg.get("id"):
+                continue
+            akey = _build_asset_key("fb", str(pg["id"]), str(pg.get("name") or ""), str(pg.get("link") or ""))
+            arow = db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
+            if arow and arow["assigned_profile_id"] and arow["channel_id"]:
+                flw = int(pg.get("followers_count") or 0)
+                lks = int(pg.get("fan_count") or 0)
+                if flw > 0 or lks > 0:
+                    _upsert_daily_metric_row(
+                        db, today_str, arow["assigned_profile_id"], arow["channel_id"],
+                        arow["name"], "fb", "meta_bm_api", flw, 0, lks, extra={"source": "meta_bm_api"},
+                    )
+
+        db.execute(
+            "UPDATE meta_bm_connections SET pages_count=?, last_synced_at=?, updated_at=? WHERE id=?",
+            (len(pages), now, now, bm["id"]),
+        )
+    return {"ok": True, "bm_id": bm["id"], "pages_discovered": len(pages), "routing": routing_summary}
+
+
+def delete_meta_bm_connection(bm_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        cur = db.execute("DELETE FROM meta_bm_connections WHERE id=?", (bm_id.strip(),))
+        if cur.rowcount == 0:
+            raise KeyError(f"Không tìm thấy nguồn BM '{bm_id}'.")
+    return {"ok": True, "deleted": bm_id}
+
+
+def list_social_assets_pool(platform_name: str = "", assigned_profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        _seed_existing_profile_channels_into_pool(db)
+        clauses, params = [], []
+        if platform_name:
+            clauses.append("platform = ?")
+            params.append(platform_name.strip().lower())
+        if assigned_profile_id == "__unassigned__":
+            clauses.append("COALESCE(assigned_profile_id, '') = ''")
+        elif assigned_profile_id:
+            clauses.append("assigned_profile_id = ?")
+            params.append(assigned_profile_id.strip())
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = db.execute(
+            f"SELECT * FROM social_assets_pool {where} ORDER BY CASE WHEN COALESCE(assigned_profile_id,'')='' THEN 0 ELSE 1 END, platform, name",
+            params,
+        ).fetchall()
+        p_names = {r["id"]: r["name"] for r in db.execute("SELECT id, name FROM profiles").fetchall()}
+
+    assets = []
+    for r in rows:
+        d = dict(r)
+        raw_tok = str(d.pop("access_token", "") or "")
+        d["has_token"] = bool(raw_tok)
+        d["assigned_profile_name"] = p_names.get(d.get("assigned_profile_id") or "", "")
+        assets.append(d)
+
+    return {
+        "summary": {
+            "total": len(assets),
+            "ai_routed": sum(1 for a in assets if a["routing_mode"] == "ai" and a["assigned_profile_id"]),
+            "manual_locked": sum(1 for a in assets if a["routing_mode"] == "manual"),
+            "unassigned": sum(1 for a in assets if not a["assigned_profile_id"]),
+            "tokenized_fb": sum(1 for a in assets if a["platform"] == "fb" and a["has_token"]),
+            "threads_profiles": sum(1 for a in assets if a["platform"] == "threads"),
+        },
+        "assets": assets,
+    }
+
+
+def set_asset_routing(
+    asset_key: str,
+    assigned_profile_id: str = "",
+    routing_mode: str = "manual",
+    reason: str = "",
+    persona: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Manual override (or unlock back to AI):
+    - `routing_mode='manual'`: Locks this Fanpage / @threads handle to `assigned_profile_id` (or unassigned `""`) so AI never overrides it!
+    - `routing_mode='ai'`: Unlocks manual lock and lets AI re-evaluate immediately.
+    """
+    mode = (routing_mode or "manual").strip().lower()
+    if mode not in ("ai", "manual"):
+        mode = "manual"
+    target_pid = (assigned_profile_id or "").strip()
+    if target_pid:
+        target_pid = get_profile(target_pid, db_path=db_path)["id"]
+
+    now = _now()
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (asset_key.strip(),)).fetchone()
+        if not row:
+            raise KeyError(f"Không tìm thấy tài sản kênh '{asset_key}'.")
+        prev_pid = str(row["assigned_profile_id"] or "")
+
+        if mode == "ai" and not target_pid:
+            db.execute("UPDATE social_assets_pool SET routing_mode='ai', assigned_profile_id='', updated_at=? WHERE asset_key=?", (now, row["asset_key"]))
+            auto_route_social_assets(db)
+        else:
+            final_reason = reason.strip() or ("✋ Định tuyến tay cố định bởi Admin" if mode == "manual" else "🤖 Định tuyến bởi AI")
+            conf = 100 if mode == "manual" else 92
+            db.execute(
+                """
+                UPDATE social_assets_pool
+                SET assigned_profile_id=?, routing_mode=?, routing_confidence=?, routing_reason=?, updated_at=?
+                WHERE asset_key=?
+                """,
+                (target_pid, mode, conf, final_reason, now, row["asset_key"]),
+            )
+            updated_row = dict(db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (row["asset_key"],)).fetchone())
+            cid = _sync_routed_asset_into_profiles(db, updated_row, prev_profile_id=prev_pid)
+            if persona and target_pid and cid:
+                # Apply optional AI-suggested persona to the newly routed channel
+                t_pr = db.execute("SELECT channels_json FROM profiles WHERE id=?", (target_pid,)).fetchone()
+                if t_pr:
+                    chs = json.loads(t_pr["channels_json"] or "[]")
+                    for c in chs:
+                        if c.get("id") == cid and not c.get("persona"):
+                            c["persona"] = persona.strip()
+                    db.execute("UPDATE profiles SET channels_json=?, updated_at=? WHERE id=?", (json.dumps(chs, ensure_ascii=False), now, target_pid))
+
+        final = dict(db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (row["asset_key"],)).fetchone())
+    final.pop("access_token", None)
+    return {"ok": True, "asset": final}
+
+
+def apply_ai_asset_routes(
+    assignments: list[dict[str, Any]] | None = None,
+    rerun_heuristics: bool = True,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Used by Anti via MCP `hub_auto_route_assets` to semantically route tricky channels across Projects (never touches manual locks!)."""
+    applied = 0
+    skipped_manual = 0
+    with get_db(db_path) as db:
+        if rerun_heuristics:
+            auto_route_social_assets(db)
+        for item in (assignments or []):
+            if not isinstance(item, dict) or not item.get("asset_key"):
+                continue
+            akey = str(item["asset_key"]).strip()
+            row = db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
+            if not row:
+                continue
+            if row["routing_mode"] == "manual":
+                skipped_manual += 1
+                continue
+            raw_pid = str(item.get("profile_id") or "").strip()
+            target_pid = _resolve_profile_id(db, raw_pid) if raw_pid else ""
+            reason = str(item.get("reason") or "🤖 Anti AI phân tích ngữ nghĩa & định tuyến vào dự án").strip()
+            prev_pid = str(row["assigned_profile_id"] or "")
+            now = _now()
+            db.execute(
+                "UPDATE social_assets_pool SET assigned_profile_id=?, routing_mode='ai', routing_confidence=95, routing_reason=?, updated_at=? WHERE asset_key=?",
+                (target_pid, reason, now, akey),
+            )
+            updated_row = dict(db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone())
+            cid = _sync_routed_asset_into_profiles(db, updated_row, prev_profile_id=prev_pid)
+            if item.get("persona") and target_pid and cid:
+                t_pr = db.execute("SELECT channels_json FROM profiles WHERE id=?", (target_pid,)).fetchone()
+                if t_pr:
+                    chs = json.loads(t_pr["channels_json"] or "[]")
+                    for c in chs:
+                        if c.get("id") == cid:
+                            c["persona"] = str(item["persona"]).strip()
+                    db.execute("UPDATE profiles SET channels_json=?, updated_at=? WHERE id=?", (json.dumps(chs, ensure_ascii=False), now, target_pid))
+            applied += 1
+    pool = list_social_assets_pool(db_path=db_path)
+    return {"ok": True, "ai_applied": applied, "skipped_manual": skipped_manual, "summary": pool["summary"], "assets": pool["assets"]}
 
 
 def get_workbench_snapshot(actor: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
