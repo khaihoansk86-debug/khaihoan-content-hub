@@ -565,6 +565,17 @@ async function executeRemoteCommand(cmd, cfg) {
   }
   if (!targetTabId) throw new Error("Không tìm thấy tab Chrome đang mở.");
 
+  if (action === "inspect_dom") {
+    let tid = targetTabId;
+    if (payload.url) {
+      const sw = await switchOrOpenUrl(payload.url);
+      tid = sw.tab_id;
+      await waitForTabComplete(tid, 12000);
+      await waitMs(2000);
+    }
+    return await sendTabMessage(tid, { action: "INSPECT_DOM", payload });
+  }
+
   if (action === "read_page") {
     try {
       return await sendTabMessage(targetTabId, { action: "READ_PAGE", payload });
@@ -587,7 +598,7 @@ async function executeRemoteCommand(cmd, cfg) {
 
   if (action === "run_platform_script" && payload?.task) {
     const delegated = new Set([
-      "view_page", "scrape_comments", "scrape_hot_feed", "reply_comment",
+      "view_page", "inspect_dom", "scrape_comments", "scrape_hot_feed", "reply_comment",
       "check_scheduled_posts", "schedule_post",
       "deep_scan_channels", "scrape_notifications", "switch_channel"
     ]);

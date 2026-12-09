@@ -197,25 +197,178 @@
     return (_cachedSelectors && _cachedSelectors[plat]) || {};
   }
 
-  function captureDomSnapshot() {
-    const buttons = [...document.querySelectorAll('button, div[role="button"], a[role="button"]')]
-      .map(el => (el.innerText || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim())
-      .filter(t => t && t.length <= 60)
-      .slice(0, 25);
-    const inputs = [...document.querySelectorAll('input:not([type="hidden"]), textarea, div[role="textbox"][contenteditable="true"], div[contenteditable="true"]')]
-      .map(el => ({
-        tag: el.tagName.toLowerCase(),
-        role: el.getAttribute("role") || "",
-        aria: el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("aria-placeholder") || "",
-        cls: (el.className || "").toString().slice(0, 60),
-      }))
-      .slice(0, 15);
-    return {
-      title: document.title,
-      url: window.location.href,
-      buttons: Array.from(new Set(buttons)),
-      inputs,
+  function cssEscapeVal(v) {
+    return String(v || "").replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+  }
+
+  function isVisibleEl(el) {
+    if (!el || typeof el.getBoundingClientRect !== "function") return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+    if (st && (st.display === "none" || st.visibility === "hidden" || parseFloat(st.opacity) === 0)) return false;
+    return true;
+  }
+
+  function buildUniqueSelector(el) {
+    if (!el || !el.tagName) return "";
+    const tag = el.tagName.toLowerCase();
+    const inDialog = Boolean(el.closest && el.closest('div[role="dialog"]'));
+    const prefix = inDialog ? 'div[role="dialog"] ' : "";
+    const testUnique = (sel) => {
+      try {
+        const list = document.querySelectorAll(sel);
+        return list.length === 1 && list[0] === el;
+      } catch (_) {
+        return false;
+      }
     };
+
+    const tid = el.getAttribute("data-testid");
+    if (tid) {
+      const s = `${prefix}${tag}[data-testid="${cssEscapeVal(tid)}"]`;
+      if (testUnique(s)) return s;
+    }
+    const id = el.id;
+    if (id && /^[a-zA-Z][a-zA-Z0-9_-]{2,40}$/.test(id) && !/\d{4,}/.test(id)) {
+      const s = `#${id}`;
+      if (testUnique(s)) return s;
+    }
+    const aria = el.getAttribute("aria-label");
+    if (aria && aria.length <= 60) {
+      const s = `${prefix}${tag}[aria-label="${cssEscapeVal(aria)}"]`;
+      if (testUnique(s)) return s;
+    }
+    const ph = el.getAttribute("placeholder") || el.getAttribute("aria-placeholder");
+    if (ph && ph.length <= 60) {
+      const attr = el.getAttribute("placeholder") ? "placeholder" : "aria-placeholder";
+      const s = `${prefix}${tag}[${attr}="${cssEscapeVal(ph)}"]`;
+      if (testUnique(s)) return s;
+    }
+    const role = el.getAttribute("role");
+    if (role && el.getAttribute("contenteditable") === "true") {
+      const s = `${prefix}${tag}[role="${cssEscapeVal(role)}"][contenteditable="true"]`;
+      if (testUnique(s)) return s;
+    }
+
+    // Concise structural path (max 5 levels up, stopping at dialog or body)
+    const parts = [];
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.tagName && cur !== document.body && depth < 5) {
+      if (cur.getAttribute && cur.getAttribute("role") === "dialog") {
+        parts.unshift('div[role="dialog"]');
+        break;
+      }
+      const cTag = cur.tagName.toLowerCase();
+      const cRole = cur.getAttribute ? cur.getAttribute("role") : "";
+      let seg = cRole ? `${cTag}[role="${cssEscapeVal(cRole)}"]` : cTag;
+      if (cur.parentElement) {
+        const siblings = [...cur.parentElement.children].filter(ch => ch.tagName === cur.tagName);
+        if (siblings.length > 1) {
+          seg += `:nth-of-type(${siblings.indexOf(cur) + 1})`;
+        }
+      }
+      parts.unshift(seg);
+      const joined = parts.join(" > ");
+      if (testUnique(joined)) return joined;
+      cur = cur.parentElement;
+      depth++;
+    }
+    return parts.join(" > ");
+  }
+
+  function clickElementRobust(el) {
+    if (!el) return false;
+    try {
+      el.scrollIntoView({ behavior: "instant", block: "center" });
+    } catch (_) {}
+    try {
+      el.focus();
+    } catch (_) {}
+    for (const ev of ["pointerdown", "mousedown", "mouseup", "click"]) {
+      el.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window }));
+    }
+    return true;
+  }
+
+  function querySelectorWithFallback(selectorOrList, root = document, { last = false } = {}) {
+    const list = Array.isArray(selectorOrList) ? selectorOrList : (selectorOrList ? [selectorOrList] : []);
+    for (const sel of list) {
+      if (!sel || typeof sel !== "string") continue;
+      try {
+        const found = [...root.querySelectorAll(sel)].filter(
+          el => isVisibleEl(el) && el.getAttribute("aria-disabled") !== "true" && !el.disabled
+        );
+        if (found.length) return last ? found[found.length - 1] : found[0];
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  function inspectDom(opts = {}) {
+    const dialogOnly = Boolean(opts.dialog_only);
+    const limit = Math.min(Math.max(Number(opts.limit) || 70, 5), 150);
+    const filterText = String(opts.filter_text || "").trim().toLowerCase();
+    const dialogs = [...document.querySelectorAll('div[role="dialog"]')].filter(isVisibleEl);
+    let root = document;
+    if (opts.scope_selector) {
+      root = document.querySelector(opts.scope_selector) || document;
+    } else if (dialogOnly && dialogs.length) {
+      root = dialogs[dialogs.length - 1];
+    }
+
+    const q = 'button, div[role="button"], a[role="button"], span[role="button"], input:not([type="hidden"]), textarea, div[role="textbox"], [contenteditable="true"]';
+    const rawEls = [...root.querySelectorAll(q)];
+    const elements = [];
+    for (const el of rawEls) {
+      if (!isVisibleEl(el)) continue;
+      const text = (el.innerText || "").replace(/\s+/g, " ").trim().slice(0, 80);
+      const aria = (el.getAttribute("aria-label") || "").trim().slice(0, 80);
+      const ph = (el.getAttribute("placeholder") || el.getAttribute("aria-placeholder") || "").trim().slice(0, 80);
+      const tid = (el.getAttribute("data-testid") || "").trim();
+      const role = (el.getAttribute("role") || "").trim();
+      const tag = el.tagName.toLowerCase();
+      const editable = el.getAttribute("contenteditable") === "true" || tag === "input" || tag === "textarea";
+      if (!text && !aria && !ph && !tid && !editable) continue;
+
+      if (filterText) {
+        const hay = `${text} ${aria} ${ph} ${tid} ${role}`.toLowerCase();
+        if (!hay.includes(filterText)) continue;
+      }
+
+      const r = el.getBoundingClientRect();
+      elements.push({
+        tag,
+        role,
+        text,
+        aria_label: aria,
+        placeholder: ph,
+        data_testid: tid,
+        editable,
+        in_dialog: Boolean(el.closest('div[role="dialog"]')),
+        disabled: Boolean(el.disabled || el.getAttribute("aria-disabled") === "true"),
+        rect: { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) },
+        selector: buildUniqueSelector(el),
+      });
+      if (elements.length >= limit) break;
+    }
+
+    return {
+      ok: true,
+      platform: detectPlatform(),
+      auth_state: detectAuthState(),
+      url: window.location.href,
+      title: document.title,
+      dialogs_count: dialogs.length,
+      count: elements.length,
+      elements,
+    };
+  }
+
+  function captureDomSnapshot() {
+    const hasDialog = Boolean(document.querySelector('div[role="dialog"]'));
+    return inspectDom({ dialog_only: hasDialog, limit: 40 });
   }
 
   function reportDomDrift(platform, action, missingKey) {
@@ -238,6 +391,11 @@
     parseTitleBadgeCount,
     parseHumanCount,
     waitMs,
+    isVisibleEl,
+    buildUniqueSelector,
+    clickElementRobust,
+    querySelectorWithFallback,
+    inspectDom,
     clickButtonByText,
     injectMediaFiles,
     injectCaptionText,

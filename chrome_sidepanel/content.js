@@ -196,6 +196,14 @@
       return true;
     }
 
+    if (req.action === "INSPECT_DOM") {
+      const res = C.inspectDom
+        ? C.inspectDom(req.payload || {})
+        : { ok: false, error: "inspectDom chưa sẵn sàng" };
+      sendResponse(res);
+      return true;
+    }
+
     if (req.action === "READ_PAGE") {
       const maxChars = Math.min(Number(req.payload?.max_chars) || 3500, 8000);
       const buttons = [...document.querySelectorAll('button, div[role="button"], a[role="button"]')]
@@ -231,9 +239,12 @@
           return true;
         }
       } else if (el) {
-        el.scrollIntoView({ behavior: "smooth", block: "center" });
-        el.focus();
-        el.click();
+        if (C.clickElementRobust) C.clickElementRobust(el);
+        else {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          el.focus();
+          el.click();
+        }
       } else {
         sendResponse({ ok: false, error: `Không tìm thấy phần tử (${selector || "trống"})` });
         return true;

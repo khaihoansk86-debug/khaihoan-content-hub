@@ -98,22 +98,28 @@
     };
   }
 
-  function clickExactDialogButton(texts, root) {
+  function clickExactDialogButton(texts, root, remoteSelectors) {
     const scope = root || document.querySelector('div[role="dialog"]') || document;
+    // 1. Try remote-calibrated selectors from Content Hub first
+    if (remoteSelectors && C.querySelectorWithFallback) {
+      const hit = C.querySelectorWithFallback(remoteSelectors, scope, { last: true });
+      if (hit) {
+        C.clickElementRobust(hit);
+        return hit;
+      }
+    }
+    // 2. Fallback: exact text match (last button inside dialog = submit footer)
     const targets = texts.map(t => String(t).toLowerCase().trim());
     const btns = [...scope.querySelectorAll('div[role="button"], button')];
     const matches = btns.filter(btn => {
       if (btn.getAttribute("aria-disabled") === "true" || btn.disabled) return false;
+      if (C.isVisibleEl && !C.isVisibleEl(btn)) return false;
       const txt = (btn.innerText || btn.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
       return targets.includes(txt);
     });
     const btn = matches.length ? matches[matches.length - 1] : null;
     if (btn) {
-      btn.scrollIntoView({ behavior: "instant", block: "center" });
-      btn.focus();
-      for (const ev of ["pointerdown", "mousedown", "mouseup", "click"]) {
-        btn.dispatchEvent(new MouseEvent(ev, { bubbles: true, cancelable: true, view: window }));
-      }
+      C.clickElementRobust(btn);
       return btn;
     }
     return null;
@@ -121,6 +127,7 @@
 
   async function replyComment({ match_text, reply_text, auto_submit = true }) {
     if (!reply_text) return { ok: false, error: "Thiếu reply_text" };
+    const sel = await C.getSelectors("threads");
     let container = document;
     if (match_text) {
       const needle = String(match_text).toLowerCase().slice(0, 45);
@@ -128,15 +135,24 @@
       const hit = blocks.find(b => (b.innerText || "").toLowerCase().includes(needle));
       if (hit) container = hit;
     }
-    const replyBtn = container.querySelector('svg[aria-label*="Reply" i], svg[aria-label*="Trả lời" i]')?.closest('div[role="button"], button')
-      || C.clickButtonByText(["reply", "trả lời"], container);
-    if (replyBtn && replyBtn.click) replyBtn.click();
-    await C.waitMs(900);
+    let replyBtn = C.querySelectorWithFallback(sel.reply_open_selectors, container)
+      || container.querySelector('svg[aria-label*="Reply" i], svg[aria-label*="Trả lời" i]')?.closest('div[role="button"], button');
+    if (replyBtn) {
+      C.clickElementRobust(replyBtn);
+    } else {
+      C.clickButtonByText(sel.reply_open_texts || ["reply", "trả lời"], container);
+    }
+    await C.waitMs(950);
     const dialogRoot = document.querySelector('div[role="dialog"]') || document;
-    const box = dialogRoot.querySelector('div[role="textbox"][contenteditable="true"], div[contenteditable="true"]');
+    const box = C.querySelectorWithFallback(sel.reply_textbox_selectors, dialogRoot)
+      || dialogRoot.querySelector('div[role="textbox"][contenteditable="true"], div[contenteditable="true"]');
     if (!box) {
       if (C.reportDomDrift) C.reportDomDrift("threads", "reply_comment", "reply_textbox");
-      return { ok: false, error: "Không tìm thấy ô trả lời trên Threads" };
+      return {
+        ok: false,
+        error: "Không tìm thấy ô trả lời trên Threads",
+        dom: C.inspectDom ? C.inspectDom({ dialog_only: true, limit: 35 }) : null,
+      };
     }
     box.focus();
     const ok = document.execCommand("insertText", false, reply_text);
@@ -145,15 +161,28 @@
       box.dispatchEvent(new Event("input", { bubbles: true }));
     }
     if (auto_submit) {
-      await C.waitMs(600);
-      const posted = clickExactDialogButton(["post", "đăng"], dialogRoot);
+      await C.waitMs(650);
+      const posted = clickExactDialogButton(sel.reply_post_texts || ["post", "đăng"], dialogRoot, sel.reply_post_selectors || sel.dialog_post_selectors);
       if (!posted) {
         if (C.reportDomDrift) C.reportDomDrift("threads", "reply_comment", "post_submit_btn");
-        return { ok: false, submitted: false, error: "Không tìm thấy nút Post/Đăng trong khung trả lời", reply_text };
+        return {
+          ok: false,
+          submitted: false,
+          error: "Không tìm thấy nút Post/Đăng trong khung trả lời",
+          reply_text,
+          dom: C.inspectDom ? C.inspectDom({ dialog_only: true, limit: 35 }) : null,
+        };
       }
       await C.waitMs(1800);
       const dialogStillOpen = Boolean(document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]'));
-      return { ok: !dialogStillOpen, submitted: !dialogStillOpen, clicked_post: true, dialog_still_open: dialogStillOpen, reply_text };
+      return {
+        ok: !dialogStillOpen,
+        submitted: !dialogStillOpen,
+        clicked_post: true,
+        dialog_still_open: dialogStillOpen,
+        reply_text,
+        ...(dialogStillOpen && C.inspectDom ? { dom: C.inspectDom({ dialog_only: true, limit: 35 }) } : {}),
+      };
     }
     return { ok: true, submitted: false, reply_text };
   }
@@ -339,10 +368,17 @@
       'div[contenteditable="true"]',
     ];
     if (!document.querySelector('div[role="textbox"][contenteditable="true"]')) {
-      const btn = C.clickButtonByText(sel.composer_open_texts || ["what’s new?", "what's new?", "có gì mới?", "new thread", "post"]);
-      if (btn) {
-        notes.push("✓ Đã mở khung New Thread.");
+      const openHit = C.querySelectorWithFallback(sel.composer_open_selectors, document);
+      if (openHit) {
+        C.clickElementRobust(openHit);
+        notes.push("✓ Đã mở khung New Thread (remote selector).");
         await C.waitMs(900);
+      } else {
+        const btn = C.clickButtonByText(sel.composer_open_texts || ["what’s new?", "what's new?", "có gì mới?", "new thread", "post"]);
+        if (btn) {
+          notes.push("✓ Đã mở khung New Thread.");
+          await C.waitMs(900);
+        }
       }
     }
     const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input);
@@ -403,21 +439,24 @@
       }
     }
     let submitted = false;
+    let driftDom = null;
     if (auto_submit || platform_meta?.auto_submit) {
       await C.waitMs(700);
       const dialogRoot = document.querySelector('div[role="dialog"]') || document;
-      const postBtn = clickExactDialogButton(["post", "đăng"], dialogRoot);
+      const postBtn = clickExactDialogButton(sel.dialog_post_texts || ["post", "đăng"], dialogRoot, sel.dialog_post_selectors);
       if (postBtn) {
         await C.waitMs(1800);
         const stillOpen = Boolean(document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]'));
         submitted = !stillOpen;
-        notes.push(submitted ? "✓ Đã bấm Post/Đăng và đóng khung thành công." : "⚠ Đã bấm Post nhưng khung soạn bài vẫn còn mở — kiểm tra lại.");
+        notes.push(submitted ? "✓ Đã bấm Post/Đăng và đóng khung thành công." : "⚠ Đã bấm Post nhưng khung soạn bài vẫn còn mở — đính kèm DOM để hiệu chỉnh selector.");
+        if (!submitted && C.inspectDom) driftDom = C.inspectDom({ dialog_only: true, limit: 35 });
       } else {
         if (C.reportDomDrift) C.reportDomDrift("threads", "inject_post", "dialog_post_btn");
-        notes.push("⚠ Không tìm thấy nút Post/Đăng trong khung soạn bài.");
+        if (C.inspectDom) driftDom = C.inspectDom({ dialog_only: true, limit: 35 });
+        notes.push("⚠ Không tìm thấy nút Post/Đăng trong khung soạn bài (đã chụp DOM thật gửi về Hub).");
       }
     }
-    return { success: true, platform: "threads", submitted, notes };
+    return { success: true, platform: "threads", submitted, notes, ...(driftDom ? { dom: driftDom } : {}) };
   }
 
   window.CHDrivers.threads = {
