@@ -266,6 +266,7 @@
 
       const timeEl = card.querySelector("time");
       const timeLabel = (timeEl?.innerText || timeEl?.getAttribute("datetime") || "").trim();
+      const ageMinutes = parseAgeMinutes(timeLabel);
 
       const likes = parseActionCount(card, ["like", "thích"]);
       const replies = parseActionCount(card, ["reply", "trả lời", "comment", "bình luận"]);
@@ -285,7 +286,10 @@
       }
 
       seen.add(postUrl);
-      const score = replies * 3 + likes + reposts * 2 + (keywordMatched ? 50 : 0);
+      const isQuestion = content.includes("?") || /(hỏi|tư vấn|review|nên dùng|có nên|không ạ|ko ạ|giúp|chỗ nào|rcm|recommend)/i.test(content);
+      const isGolden = ageMinutes <= 180 && replies <= 40 && (Boolean(keywordMatched) || isQuestion);
+      const freshnessBonus = ageMinutes <= 60 ? 120 : (ageMinutes <= 180 ? 70 : (ageMinutes <= 720 ? 25 : (ageMinutes > 1440 ? -50 : 0)));
+      const score = replies * 3 + likes + reposts * 2 + (keywordMatched ? 50 : 0) + freshnessBonus + (isQuestion ? 40 : 0);
       results.push({
         platform: "threads",
         post_url: postUrl,
@@ -296,6 +300,9 @@
         replies,
         reposts,
         time_label: timeLabel,
+        age_minutes: ageMinutes,
+        is_golden: isGolden,
+        is_question: isQuestion,
         engagement_score: score,
         account_name: ownAcc,
         scraped_from: window.location.href,
@@ -336,8 +343,9 @@
     }
 
     const items = [...merged.values()]
-      .sort((a, b) => b.engagement_score - a.engagement_score)
+      .sort((a, b) => (Number(b.is_golden) - Number(a.is_golden)) || (b.engagement_score - a.engagement_score))
       .slice(0, limit);
+    const goldenCount = items.filter(i => i.is_golden).length;
 
     return {
       ok: true,
@@ -346,8 +354,57 @@
       account_name: ownAcc,
       url: window.location.href,
       count: items.length,
+      golden_count: goldenCount,
       items,
     };
+  }
+
+  function parseAgeMinutes(timeLabel) {
+    const s = String(timeLabel || "").trim().toLowerCase();
+    if (!s) return 9999;
+    const m = s.match(/^(\d+)\s*(s|m|h|d|w|giây|phút|giờ|ngày|tuần)\b/);
+    if (m) {
+      const n = parseInt(m[1], 10) || 0;
+      const u = m[2];
+      if (u === "s" || u === "giây") return 1;
+      if (u === "m" || u === "phút") return n;
+      if (u === "h" || u === "giờ") return n * 60;
+      if (u === "d" || u === "ngày") return n * 1440;
+      if (u === "w" || u === "tuần") return n * 10080;
+    }
+    const parsed = Date.parse(timeLabel);
+    if (!Number.isNaN(parsed)) {
+      return Math.max(1, Math.round((Date.now() - parsed) / 60000));
+    }
+    return 9999;
+  }
+
+  function splitThreadsText(text, maxLen = 480) {
+    const raw = String(text || "").trim();
+    if (!raw) return [];
+    if (raw.length <= maxLen) return [raw];
+    const chunks = [];
+    let rest = raw;
+    while (rest.length > maxLen) {
+      let cut = rest.lastIndexOf("\n\n", maxLen);
+      if (cut < Math.floor(maxLen * 0.45)) cut = rest.lastIndexOf("\n", maxLen);
+      if (cut < Math.floor(maxLen * 0.45)) cut = rest.lastIndexOf(". ", maxLen);
+      if (cut < Math.floor(maxLen * 0.45)) cut = rest.lastIndexOf(" ", maxLen);
+      if (cut < 1) cut = maxLen;
+      chunks.push(rest.slice(0, cut + (rest[cut] === "." ? 1 : 0)).trim());
+      rest = rest.slice(cut + 1).trim();
+    }
+    if (rest) chunks.push(rest);
+    return chunks.filter(Boolean);
+  }
+
+  function hasVideoMedia(files) {
+    if (!Array.isArray(files)) return false;
+    return files.some(f => {
+      const t = String(f?.type || "").toLowerCase();
+      const fn = String(f?.filename || f?.url || "").toLowerCase();
+      return t.includes("video") || /\.(mp4|mov|webm|m4v)(\?|$)/.test(fn);
+    });
   }
 
   function scrapeMetrics() {
@@ -376,28 +433,67 @@
       'div[role="textbox"][contenteditable="true"]',
       'div[contenteditable="true"]',
     ];
-    if (!document.querySelector('div[role="textbox"][contenteditable="true"]')) {
+    if (!document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]')) {
       const openHit = C.querySelectorWithFallback(sel.composer_open_selectors, document);
       if (openHit) {
         C.clickElementRobust(openHit);
         notes.push("✓ Đã mở khung New Thread (remote selector).");
-        await C.waitMs(900);
+        await C.waitMs(950);
       } else {
         const btn = C.clickButtonByText(sel.composer_open_texts || ["what’s new?", "what's new?", "có gì mới?", "new thread", "post"]);
         if (btn) {
           notes.push("✓ Đã mở khung New Thread.");
-          await C.waitMs(900);
+          await C.waitMs(950);
         }
       }
     }
-    const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input);
-    const cNotes = await C.injectCaptionText(caption, boxSels);
-    notes.push(...mNotes, ...cNotes);
+
+    // Enforce Threads 500-char limit safely: auto-split long caption or long thread_parts into <= 480-char parts
+    const captionChunks = splitThreadsText(caption, 480);
+    const firstCaption = captionChunks[0] || "";
+    const overflowParts = captionChunks.slice(1).map(t => ({ text: t, media_files: [] }));
+
+    const rawParts = Array.isArray(platform_meta?.thread_parts) ? platform_meta.thread_parts : [];
+    const normalizedParts = [...overflowParts];
+    const partMediaMap = Array.isArray(platform_meta?.thread_part_media) ? platform_meta.thread_part_media : [];
+    rawParts.forEach((p, idx) => {
+      const pText = typeof p === "object" && p !== null ? String(p.text || p.caption || "").trim() : String(p || "").trim();
+      const pMedia = (typeof p === "object" && p !== null && Array.isArray(p.media_files))
+        ? p.media_files
+        : (Array.isArray(partMediaMap[idx]) ? partMediaMap[idx] : []);
+      const subChunks = splitThreadsText(pText, 480);
+      if (!subChunks.length && pMedia.length) {
+        normalizedParts.push({ text: "", media_files: pMedia });
+      } else {
+        subChunks.forEach((chunk, ci) => {
+          normalizedParts.push({ text: chunk, media_files: ci === 0 ? pMedia : [] });
+        });
+      }
+    });
+    if (captionChunks.length > 1 || normalizedParts.length > rawParts.length) {
+      notes.push(`ℹ Tự tách nội dung >480 ký tự thành ${1 + normalizedParts.length} tầng chuẩn giới hạn Threads.`);
+    }
+
+    const dialogRoot0 = document.querySelector('div[role="dialog"]') || document;
+    let totalMediaAttached = 0;
+    let anyVideoAttached = false;
+
+    if (Array.isArray(media_files) && media_files.length) {
+      const mNotes = await C.injectMediaFiles(media_files, auth_token, sel.file_input, { root: dialogRoot0, inputIndex: 0 });
+      notes.push(...mNotes);
+      if (mNotes.some(n => n.startsWith("✓"))) {
+        totalMediaAttached += media_files.length;
+        if (hasVideoMedia(media_files)) anyVideoAttached = true;
+      }
+    }
+    const cNotes = await C.injectCaptionText(firstCaption, boxSels);
+    notes.push(...cNotes);
 
     // Optional Threads Official Topic Tag (no '#' prefix)
     const topicTag = String(platform_meta?.topic_tag || "").trim().replace(/^#+/, "");
     if (topicTag) {
-      const topicInp = document.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], input[aria-label*="topic" i], input[aria-label*="chủ đề" i]');
+      const topicInp = dialogRoot0.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], input[aria-label*="topic" i], input[aria-label*="chủ đề" i]')
+        || document.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], input[aria-label*="topic" i], input[aria-label*="chủ đề" i]');
       if (topicInp) {
         topicInp.focus();
         topicInp.value = topicTag;
@@ -405,10 +501,10 @@
         topicInp.dispatchEvent(new Event("change", { bubbles: true }));
         notes.push(`✓ Đã gắn Chủ đề Threads: ${topicTag}`);
       } else {
-        const topicBtn = C.clickButtonByText(["add a topic", "thêm chủ đề", "topic"]);
+        const topicBtn = C.clickButtonByText(["add a topic", "thêm chủ đề", "topic"], dialogRoot0);
         if (topicBtn) {
           await C.waitMs(450);
-          const inp2 = document.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], div[role="dialog"] input[type="text"]');
+          const inp2 = dialogRoot0.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], input[type="text"]');
           if (inp2) {
             inp2.focus();
             inp2.value = topicTag;
@@ -419,23 +515,22 @@
       }
     }
 
-    // Multi-part Thread Chain (Tầng 2, 3...)
-    const parts = Array.isArray(platform_meta?.thread_parts)
-      ? platform_meta.thread_parts.map(t => String(t || "").trim()).filter(Boolean)
-      : [];
-    for (let i = 0; i < parts.length; i++) {
-      const partText = parts[i];
+    // Multi-part Thread Chain (Tầng 2, 3... with optional per-part image/clip!)
+    for (let i = 0; i < normalizedParts.length; i++) {
+      const { text: partText, media_files: partMedia } = normalizedParts[i];
       await C.waitMs(450);
-      const addBtn = C.clickButtonByText(sel.add_thread_texts || ["add to thread", "thêm vào chuỗi", "add another", "thêm thread"]);
+      const dialogRoot = document.querySelector('div[role="dialog"]') || document;
+      const addBtn = C.querySelectorWithFallback(sel.add_thread_selectors, dialogRoot)
+        || C.clickButtonByText(sel.add_thread_texts || ["add to thread", "thêm vào chuỗi", "add another", "thêm thread"], dialogRoot);
       if (!addBtn) {
         notes.push(`⚠ Không thấy nút 'Thêm vào chuỗi' cho Tầng ${i + 2} — hãy dán tay từ Content Hub.`);
         break;
       }
+      if (sel.add_thread_selectors && addBtn.click) C.clickElementRobust(addBtn);
       await C.waitMs(650);
-      const dialogRoot = document.querySelector('div[role="dialog"]') || document;
       const allBoxes = [...dialogRoot.querySelectorAll('div[role="textbox"][contenteditable="true"], div[contenteditable="true"]')];
       const targetBox = allBoxes[allBoxes.length - 1];
-      if (targetBox) {
+      if (targetBox && partText) {
         targetBox.focus();
         const ok = document.execCommand("insertText", false, partText);
         if (!ok) {
@@ -443,10 +538,34 @@
           targetBox.dispatchEvent(new Event("input", { bubbles: true }));
         }
         notes.push(`✓ Đã nối Tầng ${i + 2} vào chuỗi Thread (${partText.length} kt).`);
-      } else {
+      } else if (!targetBox) {
         notes.push(`⚠ Không tìm thấy ô nhập Tầng ${i + 2}.`);
       }
+      if (Array.isArray(partMedia) && partMedia.length) {
+        const pmNotes = await C.injectMediaFiles(partMedia, auth_token, sel.file_input, { root: dialogRoot, inputIndex: -1 });
+        notes.push(...pmNotes.map(n => `[Tầng ${i + 2}] ${n}`));
+        if (pmNotes.some(n => n.startsWith("✓"))) {
+          totalMediaAttached += partMedia.length;
+          if (hasVideoMedia(partMedia)) anyVideoAttached = true;
+        }
+      }
     }
+
+    // Wait for image/video clip upload & Post button enabled BEFORE submitting!
+    if (totalMediaAttached > 0 && C.waitForMediaReady) {
+      const dialogRoot = document.querySelector('div[role="dialog"]') || document;
+      const waitRes = await C.waitForMediaReady(dialogRoot, {
+        hasVideo: anyVideoAttached,
+        postBtnTexts: sel.dialog_post_texts || ["post", "đăng"],
+      });
+      const sec = (waitRes.elapsed_ms / 1000).toFixed(1);
+      if (waitRes.ready) {
+        notes.push(`✓ ${anyVideoAttached ? "Video clip" : "Ảnh"} đã tải lên xong (${sec}s), sẵn sàng đăng.`);
+      } else {
+        notes.push(`⚠ Quá thời gian chờ upload ${anyVideoAttached ? "video" : "ảnh"} (${sec}s) — kiểm tra preview trước khi đăng.`);
+      }
+    }
+
     let submitted = false;
     let driftDom = null;
     if (auto_submit || platform_meta?.auto_submit) {
@@ -454,7 +573,7 @@
       const dialogRoot = document.querySelector('div[role="dialog"]') || document;
       const postBtn = clickExactDialogButton(sel.dialog_post_texts || ["post", "đăng"], dialogRoot, sel.dialog_post_selectors);
       if (postBtn) {
-        await C.waitMs(1800);
+        await C.waitMs(anyVideoAttached ? 2800 : 1800);
         const stillOpen = Boolean(document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]'));
         submitted = !stillOpen;
         notes.push(submitted ? "✓ Đã bấm Post/Đăng và đóng khung thành công." : "⚠ Đã bấm Post nhưng khung soạn bài vẫn còn mở — đính kèm DOM để hiệu chỉnh selector.");
@@ -465,7 +584,16 @@
         notes.push("⚠ Không tìm thấy nút Post/Đăng trong khung soạn bài (đã chụp DOM thật gửi về Hub).");
       }
     }
-    return { success: true, platform: "threads", submitted, notes, ...(driftDom ? { dom: driftDom } : {}) };
+    return {
+      success: true,
+      platform: "threads",
+      submitted,
+      media_count: totalMediaAttached,
+      has_video: anyVideoAttached,
+      parts_count: 1 + normalizedParts.length,
+      notes,
+      ...(driftDom ? { dom: driftDom } : {}),
+    };
   }
 
   window.CHDrivers.threads = {

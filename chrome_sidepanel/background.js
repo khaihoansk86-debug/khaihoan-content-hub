@@ -1112,6 +1112,121 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
+  if (msg?.action === "QUICK_INJECT_NEXT_POST") {
+    (async () => {
+      const cfg = (await getCfg()) || { hub_url: "http://127.0.0.1:8896", auth_token: "" };
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (!tab) return { ok: false, error: "Chưa có tab đang mở." };
+      const u = tab.url || "";
+      let plat = "";
+      if (u.includes("threads.com") || u.includes("threads.net")) plat = "threads";
+      else if (u.includes("facebook.com")) plat = "fb";
+      else if (u.includes("instagram.com")) plat = "ig";
+      else if (u.includes("tiktok.com")) plat = "tiktok";
+      if (!plat) return { ok: false, error: "Hãy mở tab Threads / FB / TikTok / IG trước khi bấm Đổ bài." };
+
+      // Fetch posts from Server first, fallback to Local Shadow DB (:8897) when offline!
+      const base = (cfg.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
+      let posts = [];
+      let profiles = [];
+      try {
+        const r = await fetch(`${base}/api/state`, {
+          headers: cfg.auth_token ? { Authorization: `Bearer ${cfg.auth_token}` } : {},
+          signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
+        });
+        if (r.ok) {
+          const st = await r.json();
+          posts = st.all_posts || [];
+          profiles = st.profiles || [];
+        }
+      } catch (_) {}
+      if (!posts.length) {
+        try {
+          const lr = await fetch("http://127.0.0.1:8897/_local/hub/state", { cache: "no-store" });
+          if (lr.ok) {
+            const lst = await lr.json();
+            posts = lst.all_posts || lst.posts || [];
+            profiles = lst.profiles || [];
+          }
+        } catch (_) {}
+      }
+
+      const candidates = posts.filter(p => (p.platform || "") === plat && (p.status === "approved" || p.status === "scheduled" || p.status === "draft"));
+      candidates.sort((a, b) => {
+        const prio = { approved: 0, scheduled: 1, draft: 2 };
+        return (prio[a.status] ?? 9) - (prio[b.status] ?? 9);
+      });
+      const post = candidates[0];
+      if (!post) return { ok: false, error: `Chưa có bài ${plat.toUpperCase()} chờ đăng trong Content Hub.` };
+
+      const prof = profiles.find(pr => pr.id === post.profile_id);
+      const ch = (prof?.channels || []).find(c => c.id === post.channel_id);
+      const media_files = (post.media || []).map(m => {
+        const rawUrl = m.url || (m.path ? `/api/image?path=${encodeURIComponent(m.path)}` : "");
+        const remoteUrl = rawUrl ? (rawUrl.startsWith("http") ? rawUrl : (base + rawUrl)) : "";
+        const localEagleUrl = m.eagle_id ? `http://127.0.0.1:8897/_local/eagle/file?id=${encodeURIComponent(m.eagle_id)}` : "";
+        return {
+          url: remoteUrl,
+          local_eagle_url: localEagleUrl,
+          eagle_id: m.eagle_id || "",
+          type: m.type || "image",
+          filename: m.filename || (m.type === "video" ? "video.mp4" : "media.jpg"),
+        };
+      });
+      if (!media_files.length && (post.eagle_id || post.image_path)) {
+        media_files.push({
+          url: post.image_path ? `${base}/api/image?path=${encodeURIComponent(post.image_path)}` : "",
+          local_eagle_url: post.eagle_id ? `http://127.0.0.1:8897/_local/eagle/file?id=${encodeURIComponent(post.eagle_id)}` : "",
+          eagle_id: post.eagle_id || "",
+          filename: "photo.jpg",
+        });
+      }
+
+      const res = await sendTabMessage(tab.id, {
+        action: "INJECT_POST",
+        payload: {
+          caption: post.caption || "",
+          media_files,
+          platform_meta: post.platform_meta || {},
+          channel_name: ch?.name || "",
+          auto_submit: false,
+          auth_token: cfg.auth_token || "",
+        },
+      });
+      return { ok: true, post_id: post.id, title: post.title || (post.caption || "").slice(0, 45), result: res };
+    })()
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg?.action === "QUICK_APPLY_DRAFTED_REPLY") {
+    (async () => {
+      const cfg = await getCfg();
+      if (!cfg?.hub_url || !cfg?.auth_token) return { ok: false, error: "Cần đăng nhập Server để lấy Reply Gemini đã soạn." };
+      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (!tab?.url || !/threads\.(com|net)\/@[^/]+\/post\//i.test(tab.url)) {
+        return { ok: false, error: "Hãy mở 1 bài viết Threads cụ thể trước khi bấm Dán Reply." };
+      }
+      const cleanUrl = tab.url.split("?")[0].replace(/\/+$/, "");
+      const base = cfg.hub_url.replace(/\/+$/, "");
+      const r = await fetch(`${base}/api/threads/hot-feed?limit=100`, {
+        headers: { Authorization: `Bearer ${cfg.auth_token}` },
+      });
+      if (!r.ok) return { ok: false, error: `Lỗi đọc Hot Feed (${r.status})` };
+      const data = await r.json();
+      const hit = (data.items || []).find(it => (it.post_url || "").split("?")[0].replace(/\/+$/, "") === cleanUrl && (it.drafted_reply || "").trim());
+      if (!hit) return { ok: false, error: "Chưa thấy câu trả lời Gemini soạn sẵn cho bài Threads này." };
+
+      const res = await sendTabMessage(tab.id, {
+        action: "REPLY_COMMENT",
+        payload: { reply_text: hit.drafted_reply, auto_submit: false },
+      });
+      return { ok: true, author: hit.author_handle, result: res };
+    })()
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
   if (msg?.action === "SWITCH_CHANNEL") {
     switchOrOpenUrl(msg.url, msg.matchPrefix)
       .then(res => sendResponse({ ok: true, ...res }))

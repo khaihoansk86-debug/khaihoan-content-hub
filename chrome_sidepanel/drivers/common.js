@@ -97,7 +97,7 @@
     return null;
   }
 
-  async function injectMediaFiles(filesToLoad, authToken, customSelector) {
+  async function injectMediaFiles(filesToLoad, authToken, customSelector, opts = {}) {
     const notes = [];
     if (!Array.isArray(filesToLoad) || !filesToLoad.length) return notes;
     try {
@@ -125,21 +125,59 @@
         dt.items.add(new File([blob], fname, { type: blob.type || fallbackMime }));
         loadedCount++;
       }
-      const fileInput = (customSelector && document.querySelector(customSelector))
-        || document.querySelector('input[type="file"]');
+      const scope = opts.root || document;
+      const selector = customSelector || 'input[type="file"]';
+      let inputs = [...scope.querySelectorAll(selector)];
+      if (!inputs.length && scope !== document) {
+        inputs = [...document.querySelectorAll(selector)];
+      }
+      let fileInput = null;
+      if (inputs.length) {
+        const idx = typeof opts.inputIndex === "number" ? opts.inputIndex : 0;
+        fileInput = idx < 0 ? inputs[inputs.length - 1] : (inputs[idx] || inputs[0]);
+      }
       if (fileInput && loadedCount > 0) {
         fileInput.files = dt.files;
         fileInput.dispatchEvent(new Event("change", { bubbles: true }));
         fileInput.dispatchEvent(new Event("input", { bubbles: true }));
         notes.push(`✓ Đã nạp ${loadedCount} file media.`);
       } else {
-        reportDomDrift(detectPlatform(), "inject_media", customSelector || 'input[type="file"]');
+        reportDomDrift(detectPlatform(), "inject_media", selector);
         notes.push("⚠ Chưa thấy ô tải file — đã gửi cảnh báo DOM_DRIFT về Server.");
       }
     } catch (e) {
       notes.push("⚠ Lỗi nạp media: " + e.message);
     }
     return notes;
+  }
+
+  async function waitForMediaReady(root = document, { hasVideo = false, postBtnTexts = ["post", "đăng"], timeoutMs } = {}) {
+    const maxMs = Number(timeoutMs) || (hasVideo ? 65000 : 20000);
+    const start = Date.now();
+    const targets = postBtnTexts.map(t => String(t).toLowerCase().trim());
+    // Allow React a brief beat to mount preview / start upload
+    await waitMs(hasVideo ? 1500 : 800);
+    while (Date.now() - start < maxMs) {
+      const scope = (root && document.contains(root)) ? root : (document.querySelector('div[role="dialog"]') || document);
+      const hasPreview = Boolean(
+        scope.querySelector('video, img[src^="blob:"], img[src^="data:"], div[aria-label*="Remove" i], button[aria-label*="Remove" i], svg[aria-label*="Remove" i], div[aria-label*="Xóa" i]')
+      );
+      const hasProgress = Boolean(scope.querySelector('[role="progressbar"]'));
+      const btns = [...scope.querySelectorAll('div[role="button"], button')];
+      const postBtns = btns.filter(b => {
+        const txt = (b.innerText || b.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
+        return targets.includes(txt);
+      });
+      const submitBtn = postBtns.length ? postBtns[postBtns.length - 1] : null;
+      const submitEnabled = submitBtn
+        ? (submitBtn.getAttribute("aria-disabled") !== "true" && !submitBtn.disabled)
+        : true;
+      if (hasPreview && !hasProgress && submitEnabled) {
+        return { ready: true, elapsed_ms: Date.now() - start };
+      }
+      await waitMs(600);
+    }
+    return { ready: false, elapsed_ms: Date.now() - start, reason: hasVideo ? "video_upload_timeout" : "image_upload_timeout" };
   }
 
   async function injectCaptionText(caption, selectors) {
@@ -399,6 +437,7 @@
     inspectDom,
     clickButtonByText,
     injectMediaFiles,
+    waitForMediaReady,
     injectCaptionText,
     getSelectors,
     captureDomSnapshot,

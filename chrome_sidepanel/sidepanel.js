@@ -525,6 +525,54 @@ $("btnSyncNow").onclick = async () => {
   toast("Đã đồng bộ máy này lên Server!");
 };
 
+// 3 QUICK ACTION BUTTONS (Human Fast-Act)
+$("btnQuickPost").onclick = () => {
+  const btn = $("btnQuickPost");
+  btn.disabled = true;
+  btn.textContent = "⏳ Đổ...";
+  chrome.runtime.sendMessage({ action: "QUICK_INJECT_NEXT_POST" }, resp => {
+    btn.disabled = false;
+    btn.textContent = "⚡ Đổ bài";
+    if (chrome.runtime.lastError || !resp?.ok) {
+      return toast(chrome.runtime.lastError?.message || resp?.error || "Không đổ được bài", true);
+    }
+    const notes = resp.result?.notes || [];
+    toast(`✓ Đã đổ "${resp.title}" (${notes.length} bước) — kiểm tra rồi bấm Đăng!`);
+  });
+};
+
+$("btnQuickRadar").onclick = () => {
+  const btn = $("btnQuickRadar");
+  btn.disabled = true;
+  btn.textContent = "⏳ Săn...";
+  chrome.runtime.sendMessage({
+    action: "SCRAPE_HOT_FEED_NOW",
+    payload: { use_current_tab: true, scroll_rounds: 1, limit: 20 },
+  }, resp => {
+    btn.disabled = false;
+    btn.textContent = "🎯 Săn Thread";
+    if (chrome.runtime.lastError || !resp?.ok) {
+      return toast(chrome.runtime.lastError?.message || resp?.error || "Lỗi săn Thread", true);
+    }
+    const gold = (resp.items || []).filter(i => i.is_golden).length;
+    toast(`🎯 Đã săn ${resp.count || 0} bài (${gold} Thread Vàng) → gửi về Hub!`);
+  });
+};
+
+$("btnQuickReply").onclick = () => {
+  const btn = $("btnQuickReply");
+  btn.disabled = true;
+  btn.textContent = "⏳ Dán...";
+  chrome.runtime.sendMessage({ action: "QUICK_APPLY_DRAFTED_REPLY" }, resp => {
+    btn.disabled = false;
+    btn.textContent = "💬 Dán Reply";
+    if (chrome.runtime.lastError || !resp?.ok) {
+      return toast(chrome.runtime.lastError?.message || resp?.error || "Chưa có Reply soạn sẵn", true);
+    }
+    toast(`💬 Đã điền Reply cho ${resp.author || "bài này"} — bấm Post để đăng!`);
+  });
+};
+
 (async function init() {
   await loadConfig();
   await pingActiveTab();
