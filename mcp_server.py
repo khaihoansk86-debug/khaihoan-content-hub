@@ -60,18 +60,55 @@ MCP_REQUIRE_LOCAL_TOKEN = os.environ.get("CONTENT_HUB_MCP_REQUIRE_LOCAL_TOKEN", 
 
 # Global SSE subscriber set for zero-reload realtime updates to Dashboard & SidePanel
 _SSE_CLIENTS: set[asyncio.Queue[str]] = set()
+_MAIN_EVENT_LOOP: asyncio.AbstractEventLoop | None = None
+AUTO_SCHEDULER_ENABLED = os.environ.get("CONTENT_HUB_AUTO_SCHEDULER", "1") != "0"
+AUTO_SCHEDULER_INTERVAL_SEC = max(15, int(os.environ.get("CONTENT_HUB_SCHEDULER_INTERVAL_SEC", "60")))
+_AUTO_SCHEDULER_TASK: asyncio.Task[Any] | None = None
+_AUTO_SCHEDULER_LOCK = asyncio.Lock()
+_SCHEDULER_RUNTIME: dict[str, Any] = {
+    "enabled": AUTO_SCHEDULER_ENABLED,
+    "interval_sec": AUTO_SCHEDULER_INTERVAL_SEC,
+    "running": False,
+    "last_tick_at": "",
+    "ticks_count": 0,
+    "published_count": 0,
+    "failed_count": 0,
+    "last_summary": {},
+}
+
+
+def _push_sse_threadsafe(event_type: str, data: dict[str, Any] | None = None) -> None:
+    payload = json.dumps({"type": event_type, "data": data or {}, "ts": hub._now()}, ensure_ascii=False)
+    msg = f"event: {event_type}\ndata: {payload}\n\n"
+
+    def _deliver() -> None:
+        dead = set()
+        for q in list(_SSE_CLIENTS):
+            try:
+                q.put_nowait(msg)
+            except Exception:
+                dead.add(q)
+        if dead:
+            _SSE_CLIENTS.difference_update(dead)
+
+    try:
+        running_loop = asyncio.get_running_loop()
+    except RuntimeError:
+        running_loop = None
+
+    if running_loop is not None:
+        _deliver()
+    elif _MAIN_EVENT_LOOP is not None and _MAIN_EVENT_LOOP.is_running():
+        _MAIN_EVENT_LOOP.call_soon_threadsafe(_deliver)
+    else:
+        _deliver()
+
+
+hub.register_notification_hook(lambda notif: _push_sse_threadsafe("notification_created", notif))
 
 
 async def broadcast_event(event_type: str, data: dict[str, Any] | None = None) -> None:
-    payload = json.dumps({"type": event_type, "data": data or {}, "ts": hub._now()}, ensure_ascii=False)
-    msg = f"event: {event_type}\ndata: {payload}\n\n"
-    dead = set()
-    for q in _SSE_CLIENTS:
-        try:
-            q.put_nowait(msg)
-        except Exception:
-            dead.add(q)
-    _SSE_CLIENTS.difference_update(dead)
+    _push_sse_threadsafe(event_type, data)
 
 
 # ---------------------------------------------------------------------------
@@ -527,6 +564,8 @@ TOOLS: list[types.Tool] = [
                         "list_tabs",
                         "open_url",
                         "read_page",
+                        "view_page",
+                        "inspect_dom",
                         "inject_post",
                         "click_or_type",
                         "switch_channel",
@@ -1410,6 +1449,8 @@ async def api_users_delete(request):
 
 async def api_events(request) -> StreamingResponse:
     """Server-Sent Events endpoint pushing realtime state updates to Dashboard & SidePanel."""
+    global _MAIN_EVENT_LOOP
+    _MAIN_EVENT_LOOP = asyncio.get_running_loop()
     q: asyncio.Queue[str] = asyncio.Queue()
     _SSE_CLIENTS.add(q)
 
@@ -1481,6 +1522,15 @@ async def api_state(request):
         "telemetry": _filter_telemetry_for_user(user, hub.get_telemetry_report()) if has_content else {},
         "channel_metrics": _filter_channel_metrics_for_user(user, hub.get_channel_metrics_dashboard(days=14)) if has_content else {},
         "threads_inbox": _filter_threads_inbox_for_user(user, hub.get_threads_inbox_summary()) if has_content else {},
+        "notifications": hub.list_hub_notifications(
+            limit=35,
+            allowed_profile_ids=None if auth.can_manage_users(user) else visible_pids,
+        ) if (has_content or has_dev) else {"ok": True, "unread_count": 0, "items": []},
+        "account_quotas": [
+            q for q in hub.list_account_quotas()
+            if not q.get("profile_id") or q["profile_id"] in visible_pids
+        ] if has_content else [],
+        "scheduler_status": dict(_SCHEDULER_RUNTIME),
         "asset_pool_summary": hub.list_social_assets_pool()["summary"] if auth.can_manage_profiles(user) else {},
         "meta_bms": hub.list_meta_bm_connections() if auth.can_manage_profiles(user) else [],
         "skills": hub.list_platform_skills() if has_content else [],
@@ -2805,13 +2855,36 @@ async def api_threads_comment_reply(request):
             return JSONResponse({"error": "Không tìm thấy comment này."}, status_code=404)
         if not auth.can_access_profile(user, existing["profile_id"]):
             return JSONResponse({"error": "Không có quyền phản hồi comment của Dự án này."}, status_code=403)
+        act_mode = str(body.get("action") or "send").strip().lower()
+        if act_mode == "send":
+            ok_q, q_reason, _ = hub.check_account_quota_and_health(
+                profile_id=existing["profile_id"],
+                platform_name=existing.get("platform") or "threads",
+                channel_id=existing.get("channel_id") or "",
+                device_id=existing.get("device_id") or "",
+                action_kind="reply",
+                enforce_enabled=False,
+                enforce_reply_gap=bool(body.get("enforce_gap", False)),
+            )
+            if not ok_q:
+                return JSONResponse({"error": q_reason, "quota_blocked": True}, status_code=429)
         res = await asyncio.to_thread(
             hub.draft_or_send_comment_reply,
             comment_id=cid,
             reply_text=str(body.get("reply_text") or ""),
-            action=str(body.get("action") or "send"),
+            action=act_mode,
             actor=user["username"],
         )
+        if act_mode == "send" and res.get("delivery") != "chrome_extension":
+            with hub.get_db() as _db:
+                hub.touch_account_quota_usage_on_conn(
+                    _db,
+                    existing["profile_id"],
+                    existing.get("platform") or "threads",
+                    existing.get("channel_id") or "",
+                    existing.get("device_id") or "",
+                    "reply",
+                )
         hub.log_activity(user["display_name"], f"threads_reply_{res['action']}", "threads_comment", cid, (body.get("reply_text") or "")[:90], user_id=user["id"])
         await broadcast_event("threads_comments_updated", res.get("comment") or {"id": cid})
         return JSONResponse(res)
@@ -2835,21 +2908,33 @@ async def api_threads_radar_scan(request):
             d for d in all_devs
             if d.get("is_online") and (not pid or d.get("profile_id") == pid or d.get("device_id") in routed_ids)
         ]
+        hunt_hot = bool(body.get("hunt_hot_feed", False))
+        keywords = [str(k).strip() for k in (body.get("keywords") or []) if str(k).strip()]
+        if not target_devs and hunt_hot:
+            target_devs = [d for d in all_devs if d.get("is_online") and d.get("auth_state") != "checkpoint"][:1]
         queued = []
         for d in target_devs:
+            if d.get("auth_state") == "checkpoint":
+                continue
+            act_name = "scrape_hot_feed" if hunt_hot else "scrape_notifications"
+            act_payload = (
+                {"profile_id": pid or d.get("profile_id", ""), "keywords": keywords, "limit": 20}
+                if hunt_hot
+                else {"open_background": bool(body.get("open_background", True)), "focus_platform": "threads"}
+            )
             cmd = hub.enqueue_ext_command(
-                action="scrape_notifications",
-                payload={"open_background": bool(body.get("open_background", True)), "focus_platform": "threads"},
+                action=act_name,
+                payload=act_payload,
                 device_id=d["device_id"],
                 profile_id=pid or d.get("profile_id", ""),
                 created_by=user["username"],
             )
-            queued.append({"device_id": d["device_id"], "command_id": cmd["id"]})
+            queued.append({"device_id": d["device_id"], "command_id": cmd["id"], "action": act_name})
         return JSONResponse({
             "ok": True,
             "queued_count": len(queued),
             "queued": queued,
-            "note": f"📡 Đã phát lệnh quét Comment Threads xuống {len(queued)} Chrome Profile đang online." if queued else "Hiện chưa có Chrome Profile nào mở Extension online.",
+            "note": f"📡 Đã phát lệnh {'săn Hot Thread' if hunt_hot else 'quét Comment Threads'} xuống {len(queued)} Chrome Profile đang online." if queued else "Hiện chưa có Chrome Profile nào mở Extension online.",
         })
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -4021,7 +4106,422 @@ async def api_ext_commands_result(request):
             result=body.get("result"),
             error=body.get("error", ""),
         )
+        sfx = res.get("side_effects") or {}
+        if sfx.get("post_id"):
+            await broadcast_event("posts_updated", {"post_id": sfx["post_id"], "published": sfx.get("published")})
+        if sfx.get("hot_thread_id"):
+            await broadcast_event("hot_threads_updated", {"id": sfx["hot_thread_id"], "status": "replied"})
+        if sfx.get("comment_id"):
+            await broadcast_event("threads_comments_updated", {"id": sfx["comment_id"], "status": "replied"})
         return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+# ---------------------------------------------------------------------------
+# Phase 1B: 60s Auto-Scheduler Loop, 1-Click Publish/Reply & Live Notification APIs
+# ---------------------------------------------------------------------------
+
+async def _await_ext_command_completion(cmd_id: str, wait_seconds: float = 32.0, timeout_reason: str = "") -> dict[str, Any]:
+    steps = max(1, int(round(wait_seconds / 0.35)))
+    for _ in range(steps):
+        await asyncio.sleep(0.35)
+        cur = hub.get_ext_command(cmd_id)
+        if cur and cur.get("status") in ("done", "error", "timeout"):
+            return cur
+    hub.expire_ext_command_if_pending(
+        cmd_id,
+        reason=timeout_reason or f"Quá thời gian chờ Chrome Extension phản hồi ({int(wait_seconds)}s).",
+    )
+    return hub.get_ext_command(cmd_id) or {"id": cmd_id, "status": "timeout"}
+
+
+async def _execute_scheduled_or_instant_post(
+    post: dict[str, Any],
+    engine: str,
+    device_id: str,
+    actor_name: str = "Auto-Scheduler",
+    wait_seconds: float = 35.0,
+) -> dict[str, Any]:
+    pid = post["id"]
+    ref = post.get("ref_code") or pid
+    plat = (post.get("platform") or "threads").upper()
+    title_disp = (post.get("title") or (post.get("caption") or "")[:70] or ref).strip()
+
+    if engine == "graph_api":
+        try:
+            pub = await asyncio.to_thread(hub.publish_facebook_via_graph_api, pid, False)
+            with hub.get_db() as db:
+                hub.touch_account_quota_usage_on_conn(db, post["profile_id"], post["platform"], post.get("channel_id", ""), "", "post")
+            hub.create_hub_notification(
+                category="auto_post_ok",
+                severity="success",
+                title=f"✅ Đã tự đăng thành công #{ref} ({plat} Graph API)",
+                body=title_disp,
+                profile_id=post["profile_id"],
+                link_url=pub.get("post_url", ""),
+                meta={"post_id": pid, "ref_code": ref, "platform": post["platform"]},
+            )
+            await broadcast_event("posts_updated", pub.get("post") or {"id": pid})
+            return {"ok": True, "submitted": True, "engine": "graph_api", "post_id": pid, "post": pub.get("post")}
+        except Exception as exc:
+            err_str = str(exc)
+            hub.update_post(pid, {"auto_publish_error": err_str[:300]})
+            hub.create_hub_notification(
+                category="auto_post_fail",
+                severity="error",
+                title=f"❌ Lỗi tự đăng bài #{ref} ({plat} Graph API)",
+                body=f"{title_disp} — {err_str[:180]}",
+                profile_id=post["profile_id"],
+                meta={"post_id": pid, "ref_code": ref, "error": err_str[:200]},
+            )
+            await broadcast_event("posts_updated", {"id": pid, "error": err_str})
+            return {"ok": False, "submitted": False, "engine": "graph_api", "post_id": pid, "error": err_str}
+
+    # Chrome Extension auto-submit path:
+    # NOTE: Pass post_id WITHOUT pre-filling caption/media_files so background.js resolves full remoteUrl + local_eagle_url!
+    cmd = hub.enqueue_ext_command(
+        action="inject_post",
+        payload={
+            "post_id": pid,
+            "platform": post["platform"],
+            "channel_id": post.get("channel_id", ""),
+            "auto_submit": True,
+            "source": actor_name,
+        },
+        device_id=device_id,
+        profile_id=post["profile_id"],
+        created_by=actor_name,
+    )
+    finished = await _await_ext_command_completion(
+        cmd["id"],
+        wait_seconds=wait_seconds,
+        timeout_reason=f"Chrome Extension ({device_id}) không phản hồi xác nhận submitted sau {int(wait_seconds)}s.",
+    )
+    res_obj = finished.get("result") if isinstance(finished.get("result"), dict) else {}
+    submitted_ok = (finished.get("status") == "done") and bool(res_obj.get("submitted") is True)
+    updated_post = hub.get_post(pid)
+    await broadcast_event("posts_updated", updated_post)
+    return {
+        "ok": submitted_ok,
+        "submitted": submitted_ok,
+        "engine": "chrome_extension",
+        "device_id": device_id,
+        "command_id": cmd["id"],
+        "command_status": finished.get("status"),
+        "error": "" if submitted_ok else (updated_post.get("auto_publish_error") or finished.get("error") or "submitted=False"),
+        "post": updated_post,
+    }
+
+
+async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int | None = None) -> dict[str, Any]:
+    async with _AUTO_SCHEDULER_LOCK:
+        _SCHEDULER_RUNTIME["last_tick_at"] = hub._now()
+        _SCHEDULER_RUNTIME["ticks_count"] = int(_SCHEDULER_RUNTIME.get("ticks_count", 0)) + 1
+        scan = await asyncio.to_thread(hub.claim_due_scheduled_posts, 3, lookback_days)
+        results: list[dict[str, Any]] = []
+        for item in scan.get("claimed") or []:
+            out = await _execute_scheduled_or_instant_post(
+                post=item["post"],
+                engine=item["engine"],
+                device_id=item["device_id"],
+                actor_name="auto_scheduler",
+                wait_seconds=wait_seconds,
+            )
+            if out.get("submitted"):
+                _SCHEDULER_RUNTIME["published_count"] = int(_SCHEDULER_RUNTIME.get("published_count", 0)) + 1
+            else:
+                _SCHEDULER_RUNTIME["failed_count"] = int(_SCHEDULER_RUNTIME.get("failed_count", 0)) + 1
+            results.append(out)
+        summary = {
+            "tick_at": _SCHEDULER_RUNTIME["last_tick_at"],
+            "now_slot": scan.get("now_slot", ""),
+            "claimed_count": len(scan.get("claimed") or []),
+            "skipped": scan.get("skipped") or [],
+            "results": results,
+        }
+        _SCHEDULER_RUNTIME["last_summary"] = summary
+        return summary
+
+
+async def _auto_scheduler_loop() -> None:
+    _SCHEDULER_RUNTIME["running"] = True
+    try:
+        await asyncio.sleep(4.0)
+        while True:
+            try:
+                await run_auto_scheduler_tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                _SCHEDULER_RUNTIME["last_error"] = str(exc)
+            await asyncio.sleep(AUTO_SCHEDULER_INTERVAL_SEC)
+    except asyncio.CancelledError:
+        pass
+    finally:
+        _SCHEDULER_RUNTIME["running"] = False
+
+
+async def api_notifications_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "").strip()
+    unread_only = request.query_params.get("unread_only", "0") in ("1", "true", "yes")
+    limit = int(request.query_params.get("limit", 40) or 40)
+    if pid and pid.lower() != "all" and not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền xem thông báo của Dự án này."}, status_code=403)
+    allowed = None if auth.can_manage_users(user) else {p["id"] for p in hub.list_profiles() if auth.can_access_profile(user, p["id"])}
+    res = hub.list_hub_notifications(profile_id=pid, unread_only=unread_only, limit=limit, allowed_profile_ids=allowed)
+    return JSONResponse(res)
+
+
+async def api_notifications_mark_read(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    body = await request.json() if await request.body() else {}
+    nid = str(body.get("id") or body.get("notif_id") or "").strip()
+    pid = str(body.get("profile_id") or "").strip()
+    if pid and pid.lower() != "all" and not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền cập nhật thông báo của Dự án này."}, status_code=403)
+    res = hub.mark_hub_notifications_read(notif_id=nid, profile_id=pid)
+    return JSONResponse(res)
+
+
+async def api_quotas_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "").strip()
+    items = hub.list_account_quotas(profile_id=pid)
+    if not auth.can_manage_users(user):
+        items = [q for q in items if not q.get("profile_id") or auth.can_access_profile(user, q["profile_id"])]
+    return JSONResponse({"ok": True, "quotas": items, "scheduler": dict(_SCHEDULER_RUNTIME)})
+
+
+async def api_quotas_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        akey = str(body.get("account_key") or "").strip()
+        pid = str(body.get("profile_id") or "").strip()
+        if pid and not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền chỉnh quota của Dự án này."}, status_code=403)
+        res = hub.upsert_account_quota(akey, body)
+        hub.log_activity(user["display_name"], "upsert_quota", "account_quota", akey, f"Quota max_posts={res['max_posts_day']} max_replies={res['max_replies_day']} gap={res['min_reply_gap_min']}m", user_id=user["id"])
+        await broadcast_event("quotas_updated", res)
+        return JSONResponse({"ok": True, "quota": res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_scheduler_status(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    return JSONResponse({"ok": True, "scheduler": dict(_SCHEDULER_RUNTIME)})
+
+
+async def api_scheduler_run_now(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    body = await request.json() if await request.body() else {}
+    wait_sec = float(body.get("wait_seconds") or 28.0)
+    lb_days = int(body["lookback_days"]) if "lookback_days" in body and body["lookback_days"] is not None else None
+    summary = await run_auto_scheduler_tick(wait_seconds=min(max(wait_sec, 1.0), 60.0), lookback_days=lb_days)
+    return JSONResponse({"ok": True, "summary": summary, "scheduler": dict(_SCHEDULER_RUNTIME)})
+
+
+async def api_post_publish_now(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        post_id = request.path_params["post_id"]
+        body = await request.json() if await request.body() else {}
+        post = hub.get_post(post_id)
+        if not auth.can_access_profile(user, post["profile_id"]):
+            return JSONResponse({"error": "Bạn không có quyền đăng bài của Dự án này."}, status_code=403)
+
+        prof = hub.get_profile(post["profile_id"])
+        all_devs = hub.list_device_bindings()
+        _, _, raw_chs = hub._get_raw_profile_channels(post["profile_id"])
+        ch_raw = next((c for c in raw_chs if c.get("id") == post.get("channel_id")), None)
+        has_fb_api = bool(
+            post["platform"] == "fb"
+            and ch_raw
+            and str(ch_raw.get("access_token") or "").strip()
+            and hub._extract_fb_page_id_from_channel(ch_raw)
+            and body.get("force_mode") != "extension"
+        )
+        target_dev, chk_dev = hub.resolve_owning_device_for_channel(post, all_devs, prof)
+        if chk_dev:
+            msg = f"🚨 Thiết bị '{chk_dev.get('machine_label') or chk_dev['device_id']}' đang dính CHECKPOINT — Hệ thống tự ngắt đăng bài để bảo vệ tài khoản!"
+            return JSONResponse({"error": msg, "checkpoint_blocked": True}, status_code=423)
+
+        eff_dev_id = str(body.get("device_id") or "").strip() or (target_dev["device_id"] if target_dev else "")
+        if not has_fb_api and not eff_dev_id:
+            return JSONResponse(
+                {"error": "Hiện không có Chrome Profile nào sở hữu kênh này đang Online để bấm Đăng ngay. Hãy mở Chrome gắn Extension của kênh trước."},
+                status_code=409,
+            )
+
+        ok_q, q_reason, _ = hub.check_account_quota_and_health(
+            profile_id=post["profile_id"],
+            platform_name=post["platform"],
+            channel_id=post.get("channel_id", ""),
+            device_id=eff_dev_id,
+            action_kind="post",
+            enforce_enabled=False,
+        )
+        if not ok_q:
+            return JSONResponse({"error": q_reason, "quota_blocked": True}, status_code=429)
+
+        wait_sec = min(max(float(body.get("wait_seconds") or 28.0), 1.0), 60.0)
+        res = await _execute_scheduled_or_instant_post(
+            post=post,
+            engine="graph_api" if has_fb_api else "chrome_extension",
+            device_id=eff_dev_id,
+            actor_name=user["username"],
+            wait_seconds=wait_sec,
+        )
+        hub.log_activity(
+            user["display_name"],
+            "publish_now_ok" if res.get("submitted") else "publish_now_fail",
+            "post",
+            post["id"],
+            f"Đăng ngay #{post.get('ref_code') or post['id']} ({'OK' if res.get('submitted') else res.get('error','')[:90]})",
+            user_id=user["id"],
+        )
+        return JSONResponse(res, status_code=200 if res.get("submitted") else 502)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_hot_feed_send_reply(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        hid = request.path_params["hid"]
+        body = await request.json() if await request.body() else {}
+        listed = hub.list_hot_threads(status="all", limit=200)
+        hot_item = next((it for it in listed["items"] if it["id"] == hid or it.get("post_url") == hid), None)
+        if not hot_item:
+            return JSONResponse({"error": f"Không tìm thấy Hot Thread '{hid}'."}, status_code=404)
+        eff_pid = str(body.get("profile_id") or hot_item.get("profile_id") or "").strip()
+        if eff_pid and not auth.can_access_profile(user, eff_pid):
+            return JSONResponse({"error": "Không có quyền phản hồi trên Dự án này."}, status_code=403)
+
+        clean_reply = str(body.get("reply_text") or body.get("drafted_reply") or hot_item.get("drafted_reply") or "").strip()
+        if not clean_reply:
+            return JSONResponse({"error": "Nội dung reply không được để trống."}, status_code=400)
+
+        saved = hub.save_hot_thread_reply(hot_id=hot_item["id"], drafted_reply=clean_reply, status="drafted")["item"]
+
+        all_devs = hub.list_device_bindings()
+        eff_cid = ""
+        target_dev = None
+        chk_dev = None
+        if eff_pid:
+            prof = hub.get_profile(eff_pid)
+            th_chs = [c for c in (prof.get("channels") or []) if c.get("platform") == "threads" and c.get("active", True)]
+            ch_h = (hot_item.get("channel_handle") or "").strip().lower().lstrip("@")
+            matched_ch = next((c for c in th_chs if ch_h and ch_h in str(c.get("name") or "").lower()), None) or (th_chs[0] if th_chs else None)
+            if matched_ch:
+                eff_cid = matched_ch.get("id", "")
+            pseudo_post = {"profile_id": eff_pid, "platform": "threads", "channel_id": eff_cid}
+            target_dev, chk_dev = hub.resolve_owning_device_for_channel(pseudo_post, all_devs, prof)
+        if not target_dev and not chk_dev:
+            # Fallback to any online Threads device not in checkpoint
+            chk_any = next((d for d in all_devs if d.get("auth_state") == "checkpoint" and ("threads" in (d.get("accounts") or {}) or d.get("active_platform") == "threads")), None)
+            if chk_any:
+                chk_dev = chk_any
+            else:
+                target_dev = next(
+                    (
+                        d for d in all_devs
+                        if d.get("is_online")
+                        and (
+                            "threads" in (d.get("accounts") or {})
+                            or any(c.get("platform") == "threads" for c in (d.get("channels") or []))
+                            or d.get("active_platform") == "threads"
+                        )
+                    ),
+                    None,
+                ) or next((d for d in all_devs if d.get("is_online")), None)
+
+        if chk_dev:
+            return JSONResponse(
+                {"error": f"🚨 Thiết bị '{chk_dev.get('machine_label') or chk_dev['device_id']}' đang dính CHECKPOINT — Đã ngắt bắn reply để bảo vệ nick!", "checkpoint_blocked": True},
+                status_code=423,
+            )
+
+        target_dev_id = str(body.get("device_id") or "").strip() or (target_dev["device_id"] if target_dev else "")
+        if not target_dev_id:
+            return JSONResponse(
+                {"error": "Đã lưu bản nháp reply, nhưng hiện chưa có Chrome Profile Threads nào đang Online để bắn 1-click.", "item": saved},
+                status_code=409,
+            )
+
+        ok_q, q_reason, _ = hub.check_account_quota_and_health(
+            profile_id=eff_pid or (target_dev.get("profile_id") if target_dev else ""),
+            platform_name="threads",
+            channel_id=eff_cid,
+            device_id=target_dev_id,
+            action_kind="reply",
+            enforce_enabled=False,
+        )
+        if not ok_q:
+            return JSONResponse({"error": q_reason, "quota_blocked": True, "item": saved}, status_code=429)
+
+        cmd = hub.enqueue_ext_command(
+            action="reply_comment",
+            payload={
+                "url": hot_item["post_url"],
+                "match_text": "",
+                "reply_text": clean_reply,
+                "auto_submit": True,
+                "hot_thread_id": hot_item["id"],
+                "channel_id": eff_cid,
+            },
+            device_id=target_dev_id,
+            profile_id=eff_pid,
+            created_by=user["username"],
+        )
+        wait_sec = min(max(float(body.get("wait_seconds") or 24.0), 0.5), 55.0)
+        finished = await _await_ext_command_completion(
+            cmd["id"],
+            wait_seconds=wait_sec,
+            timeout_reason=f"Chrome Extension ({target_dev_id}) chưa phản hồi xác nhận reply Hot Thread sau {int(wait_sec)}s.",
+        )
+        res_obj = finished.get("result") if isinstance(finished.get("result"), dict) else {}
+        rep_ok = (finished.get("status") == "done") and bool(res_obj.get("submitted") is True or res_obj.get("ok") is True)
+        refreshed = next((it for it in hub.list_hot_threads(status="all", limit=200)["items"] if it["id"] == hot_item["id"]), saved)
+        hub.log_activity(
+            user["display_name"],
+            "hot_thread_reply_ok" if rep_ok else "hot_thread_reply_queued",
+            "hot_thread",
+            hot_item["id"],
+            f"Reply Hot Thread {hot_item.get('author_handle','')}: {clean_reply[:80]}",
+            user_id=user["id"],
+        )
+        await broadcast_event("hot_threads_updated", refreshed)
+        return JSONResponse(
+            {
+                "ok": rep_ok,
+                "submitted": rep_ok,
+                "device_id": target_dev_id,
+                "command_id": cmd["id"],
+                "command_status": finished.get("status"),
+                "error": "" if rep_ok else (finished.get("error") or str(res_obj.get("error") or "Extension chưa xác nhận đóng hộp thoại Reply.")),
+                "item": refreshed,
+            }
+        )
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -4071,7 +4571,15 @@ routes = [
     Route("/api/threads/radar-scan", api_threads_radar_scan, methods=["POST"]),
     Route("/api/threads/hot-feed/ingest", api_threads_hot_feed_ingest, methods=["POST"]),
     Route("/api/threads/hot-feed", api_threads_hot_feed_list, methods=["GET"]),
+    Route("/api/threads/hot-feed/{hid}/reply", api_threads_hot_feed_send_reply, methods=["POST"]),
     Route("/api/threads/hot-feed/{hid}", api_threads_hot_feed_patch, methods=["PATCH", "POST"]),
+    Route("/api/notifications", api_notifications_list, methods=["GET"]),
+    Route("/api/notifications/read", api_notifications_mark_read, methods=["POST"]),
+    Route("/api/quotas", api_quotas_list, methods=["GET"]),
+    Route("/api/quotas", api_quotas_upsert, methods=["POST"]),
+    Route("/api/scheduler/status", api_scheduler_status, methods=["GET"]),
+    Route("/api/scheduler/run-now", api_scheduler_run_now, methods=["POST"]),
+    Route("/api/posts/{post_id}/publish-now", api_post_publish_now, methods=["POST"]),
     Route("/api/tiktok/crosspost-reels", api_tiktok_crosspost_reels, methods=["POST"]),
     Route("/api/routing/assets", api_routing_assets_list, methods=["GET"]),
     Route("/api/routing/assets/route", api_routing_asset_set, methods=["POST"]),
@@ -4170,6 +4678,32 @@ class MCPAuthMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
+        global _MAIN_EVENT_LOOP, _AUTO_SCHEDULER_TASK
+        if scope["type"] == "lifespan":
+            _MAIN_EVENT_LOOP = asyncio.get_running_loop()
+
+            async def _wrapped_receive():
+                global _AUTO_SCHEDULER_TASK
+                msg = await receive()
+                if msg.get("type") == "lifespan.shutdown" and _AUTO_SCHEDULER_TASK is not None:
+                    _AUTO_SCHEDULER_TASK.cancel()
+                    try:
+                        await _AUTO_SCHEDULER_TASK
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                    _AUTO_SCHEDULER_TASK = None
+                return msg
+
+            async def _wrapped_send(msg):
+                global _AUTO_SCHEDULER_TASK
+                if msg.get("type") == "lifespan.startup.complete" and AUTO_SCHEDULER_ENABLED:
+                    if _AUTO_SCHEDULER_TASK is None or _AUTO_SCHEDULER_TASK.done():
+                        _AUTO_SCHEDULER_TASK = asyncio.create_task(_auto_scheduler_loop())
+                await send(msg)
+
+            await self.app(scope, _wrapped_receive, _wrapped_send)
+            return
+
         if scope["type"] == "http" and scope.get("path", "").startswith("/mcp"):
             method = (scope.get("method") or "GET").upper()
             if method == "OPTIONS":

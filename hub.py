@@ -407,6 +407,39 @@ def get_db(db_path: Path = DB_PATH):
 
         CREATE INDEX IF NOT EXISTS idx_threads_hot_feed_lookup
         ON threads_hot_feed(profile_id, status, scraped_at DESC);
+
+        CREATE TABLE IF NOT EXISTS hub_notifications (
+            id TEXT PRIMARY KEY,
+            profile_id TEXT DEFAULT '',
+            category TEXT NOT NULL,
+            severity TEXT NOT NULL DEFAULT 'info',
+            title TEXT NOT NULL,
+            body TEXT DEFAULT '',
+            link_url TEXT DEFAULT '',
+            meta_json TEXT DEFAULT '{}',
+            is_read INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_hub_notifications_unread
+        ON hub_notifications(is_read, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS account_quotas (
+            account_key TEXT PRIMARY KEY,
+            profile_id TEXT DEFAULT '',
+            platform TEXT DEFAULT 'threads',
+            channel_id TEXT DEFAULT '',
+            device_id TEXT DEFAULT '',
+            label TEXT DEFAULT '',
+            max_posts_day INTEGER NOT NULL DEFAULT 6,
+            max_replies_day INTEGER NOT NULL DEFAULT 25,
+            min_reply_gap_min INTEGER NOT NULL DEFAULT 3,
+            auto_schedule_enabled INTEGER NOT NULL DEFAULT 1,
+            paused_reason TEXT DEFAULT '',
+            last_post_at TEXT DEFAULT '',
+            last_reply_at TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
         """
     )
     # Lightweight schema migrations for existing databases
@@ -428,6 +461,9 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE posts ADD COLUMN cluster_id TEXT DEFAULT ''",
         "ALTER TABLE posts ADD COLUMN cluster_topic TEXT DEFAULT ''",
         "ALTER TABLE posts ADD COLUMN platform_meta_json TEXT DEFAULT '{}'",
+        "ALTER TABLE posts ADD COLUMN auto_attempt_count INTEGER DEFAULT 0",
+        "ALTER TABLE posts ADD COLUMN last_auto_attempt_at TEXT DEFAULT ''",
+        "ALTER TABLE posts ADD COLUMN auto_publish_error TEXT DEFAULT ''",
         "ALTER TABLE profiles ADD COLUMN channels_json TEXT DEFAULT '[]'",
         "ALTER TABLE profiles ADD COLUMN owner_user_ids_json TEXT DEFAULT '[]'",
         "ALTER TABLE profiles ADD COLUMN code_prefix TEXT DEFAULT ''",
@@ -444,6 +480,10 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE profile_bindings ADD COLUMN chrome_profile_dir TEXT DEFAULT ''",
         "ALTER TABLE profile_bindings ADD COLUMN chrome_profile_name TEXT DEFAULT ''",
         "ALTER TABLE profile_bindings ADD COLUMN channels_json TEXT DEFAULT '[]'",
+        "ALTER TABLE threads_hot_feed ADD COLUMN time_label TEXT DEFAULT ''",
+        "ALTER TABLE threads_hot_feed ADD COLUMN age_minutes INTEGER DEFAULT -1",
+        "ALTER TABLE social_comments_inbox ADD COLUMN is_priority INTEGER DEFAULT 0",
+        "ALTER TABLE social_comments_inbox ADD COLUMN priority_keywords TEXT DEFAULT ''",
     ):
         try:
             conn.execute(alter_sql)
@@ -1231,10 +1271,16 @@ def _hydrate_post(row: sqlite3.Row) -> dict[str, Any]:
     s_notes = pmeta.get("slide_notes")
     d["platform_meta"] = {
         "thread_parts": [str(x) for x in t_parts if str(x).strip()] if isinstance(t_parts, list) else [],
+        "topic_tag": str(pmeta.get("topic_tag") or "").strip().lstrip("#"),
         "first_comment": str(pmeta.get("first_comment") or ""),
         "video_script": str(pmeta.get("video_script") or ""),
         "slide_notes": [str(x) for x in s_notes] if isinstance(s_notes, list) else [],
+        "fb_graph_post_id": str(pmeta.get("fb_graph_post_id") or ""),
+        "first_comment_posted": bool(pmeta.get("first_comment_posted", False)),
     }
+    d["auto_attempt_count"] = int(d.get("auto_attempt_count") or 0)
+    d["last_auto_attempt_at"] = str(d.get("last_auto_attempt_at") or "")
+    d["auto_publish_error"] = str(d.get("auto_publish_error") or "")
     d["revisions"] = revs
     return d
 
@@ -1422,9 +1468,13 @@ def update_post(post_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -
         "scheduled_date", "scheduled_time", "status", "owner_agent", "assignee_id",
         "post_url", "notes", "platform", "profile_id", "channel_id",
         "ops_handoff", "ops_status", "ops_notes", "next_actor", "handoff_note", "angle_note",
-        "cluster_id", "cluster_topic",
+        "cluster_id", "cluster_topic", "auto_attempt_count", "last_auto_attempt_at", "auto_publish_error",
     }
     updates = {k: v for k, v in fields.items() if k in allowed}
+    if updates.get("status") == "approved" and "auto_attempt_count" not in fields:
+        updates["auto_attempt_count"] = 0
+        if "auto_publish_error" not in fields:
+            updates["auto_publish_error"] = ""
     if "platform_meta" in fields and isinstance(fields["platform_meta"], dict):
         with get_db(db_path) as _db:
             prow = _db.execute("SELECT platform_meta_json FROM posts WHERE id=?", (post_id,)).fetchone()
@@ -1486,7 +1536,7 @@ def batch_approve_posts(date_str: str = "", profile_id: str = "", cluster_id: st
         params.append(cluster_id.strip())
     where = "WHERE " + " AND ".join(clauses)
     with get_db(db_path) as db:
-        cur = db.execute(f"UPDATE posts SET status='approved', updated_at=? {where}", [_now(), *params])
+        cur = db.execute(f"UPDATE posts SET status='approved', auto_attempt_count=0, auto_publish_error='', updated_at=? {where}", [_now(), *params])
         count = cur.rowcount
     return {"approved_count": count, "date": date_str, "profile_id": profile_id, "cluster_id": cluster_id}
 
@@ -2146,11 +2196,18 @@ def claim_next_ext_command(device_id: str = "", profile_id: str = "", max_age_se
 
 
 def expire_ext_command_if_pending(cmd_id: str, reason: str = "Timed out waiting for Chrome Extension", db_path: Path = DB_PATH) -> None:
+    changed = False
     with get_db(db_path) as db:
-        db.execute(
-            "UPDATE ext_commands SET status='timeout', error=?, updated_at=? WHERE id=? AND status='pending'",
+        cur = db.execute(
+            "UPDATE ext_commands SET status='timeout', error=?, updated_at=? WHERE id=? AND status IN ('pending', 'running')",
             (str(reason), _now(), cmd_id),
         )
+        changed = cur.rowcount > 0
+    if changed:
+        try:
+            finalize_ext_command_side_effects(cmd_id, db_path=db_path)
+        except Exception:
+            pass
 
 
 def complete_ext_command(cmd_id: str, status: str = "done", result: dict[str, Any] | None = None, error: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
@@ -2163,7 +2220,14 @@ def complete_ext_command(cmd_id: str, status: str = "done", result: dict[str, An
         if cur.rowcount == 0:
             raise KeyError(f"Không tìm thấy command '{cmd_id}'")
         row = db.execute("SELECT * FROM ext_commands WHERE id=?", (cmd_id,)).fetchone()
-    return _hydrate_ext_cmd(row)
+    hydrated = _hydrate_ext_cmd(row)
+    try:
+        side_fx = finalize_ext_command_side_effects(cmd_id, db_path=db_path)
+        if side_fx:
+            hydrated["side_effects"] = side_fx
+    except Exception:
+        pass
+    return hydrated
 
 
 def get_ext_command(cmd_id: str, db_path: Path = DB_PATH) -> dict[str, Any] | None:
@@ -2514,6 +2578,7 @@ def sync_device_binding(
     channels_changed = False
     with get_db(db_path) as db:
         existing = db.execute("SELECT * FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
+        prev_auth_state = (existing["auth_state"] if existing and "auth_state" in existing.keys() else "ok") or "ok"
         known_shops = {r["id"] for r in db.execute("SELECT id FROM profiles").fetchall()}
         prev_accs = json.loads(existing["accounts_json"]) if existing and existing["accounts_json"] else {}
         merged_accs = {**prev_accs, **{k: v for k, v in (accounts or {}).items() if v}}
@@ -2707,6 +2772,43 @@ def sync_device_binding(
             except Exception:
                 pass
 
+        clean_auth_val = auth_state if auth_state in ("ok", "login_required", "checkpoint") else "ok"
+        if clean_auth_val == "checkpoint":
+            pause_msg = f"CHECKPOINT trên thiết bị {did} ({final_label})"
+            db.execute(
+                "UPDATE account_quotas SET paused_reason=?, updated_at=? WHERE device_id=? OR (profile_id=? AND profile_id != '' AND device_id='')",
+                (pause_msg, now, did, final_profile),
+            )
+            _insert_hub_notification_on_conn(
+                db,
+                category="checkpoint",
+                severity="critical",
+                title=f"🚨 CHECKPOINT — Đã tự ngắt hàng đợi ({final_label})",
+                body=f"Thiết bị {did} báo trạng thái checkpoint trên {(active_platform or 'MXH').upper()}. Hệ thống đã tự ngắt hàng đợi đăng/reply trên kênh này để bảo vệ tài khoản.",
+                profile_id=final_profile,
+                link_url=active_url[:300],
+                meta={"device_id": did, "auth_state": "checkpoint", "platform": active_platform, "subtab": "mod_threads"},
+                dedupe_key=f"chk:{did}",
+                cooldown_sec=600 if prev_auth_state == "checkpoint" else 0,
+            )
+        elif clean_auth_val == "login_required" and prev_auth_state != "login_required":
+            _insert_hub_notification_on_conn(
+                db,
+                category="checkpoint",
+                severity="warn",
+                title=f"⚠️ Cần đăng nhập lại ({final_label})",
+                body=f"Profile Chrome {did} báo chưa đăng nhập {(active_platform or 'MXH').upper()}.",
+                profile_id=final_profile,
+                meta={"device_id": did, "auth_state": "login_required", "platform": active_platform},
+                dedupe_key=f"login:{did}",
+                cooldown_sec=900,
+            )
+        elif clean_auth_val == "ok" and prev_auth_state in ("checkpoint", "login_required"):
+            db.execute(
+                "UPDATE account_quotas SET paused_reason='', updated_at=? WHERE (device_id=? OR (profile_id=? AND profile_id != '')) AND paused_reason LIKE 'CHECKPOINT%'",
+                (now, did, final_profile),
+            )
+
         row = db.execute("SELECT * FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
     res = _hydrate_device(row)
     res["channels_updated"] = channels_changed
@@ -2784,6 +2886,17 @@ def record_dom_drift_alert(
             (platform, action, missing_key, url[:400], staff_name, json.dumps(snapshot or {}, ensure_ascii=False), now),
         )
         aid = cur.lastrowid
+        _insert_hub_notification_on_conn(
+            db,
+            category="dom_drift",
+            severity="warn",
+            title=f"⚠️ Cảnh báo DOM_DRIFT ({(platform or 'MXH').upper()} · {action})",
+            body=f"Không tìm thấy selector '{missing_key or 'unknown'}' tại {(url or platform)[:120]}",
+            link_url=url[:300],
+            meta={"alert_id": aid, "platform": platform, "action": action, "missing_key": missing_key},
+            dedupe_key=f"drift:{platform}:{action}:{missing_key}",
+            cooldown_sec=300,
+        )
     return {"id": aid, "platform": platform, "action": action, "missing_key": missing_key, "created_at": now}
 
 
@@ -4988,20 +5101,47 @@ def _ingest_comments_on_conn(
                     ),
                 )
 
+        prio_hits = detect_buying_intent_keywords(text)
+        is_prio = 1 if (prio_hits or risk == "medical_sales") else 0
+        prio_kw_str = ", ".join(prio_hits)
+
         conn.execute(
             """
             INSERT INTO social_comments_inbox(
                 id, dedupe_hash, profile_id, channel_id, channel_name, platform, post_id, thread_url,
                 external_comment_id, author_handle, comment_text, risk_level, reply_mode,
-                ai_draft_reply, final_reply, status, replied_by, device_id, created_at, replied_at, updated_at
+                ai_draft_reply, final_reply, status, replied_by, device_id, created_at, replied_at, updated_at,
+                is_priority, priority_keywords
             )
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 cid_row, d_hash, profile_id, ch_id, ch_name, pl, str(raw.get("post_id") or ""), thread_url,
                 ext_id, author or "@khach_threads", text, risk, effective_mode,
                 ai_draft, final_rep, status, rep_by, target_dev, now, rep_at, now,
+                is_prio, prio_kw_str,
             ),
+        )
+        _insert_hub_notification_on_conn(
+            conn,
+            category="comment_priority" if is_prio else "comment_new",
+            severity="priority" if is_prio else "info",
+            title=(
+                f"🔥 Comment hỏi {', '.join(prio_hits[:2]).upper() or 'TƯ VẤN'} từ {author or '@khach_threads'}"
+                if is_prio
+                else f"💬 Comment mới từ {author or '@khach_threads'}"
+            ),
+            body=f"[{ch_name or pl.upper()}] {text[:180]}",
+            profile_id=profile_id,
+            link_url=thread_url,
+            meta={
+                "subtab": "mod_threads",
+                "comment_id": cid_row,
+                "channel_name": ch_name,
+                "author_handle": author or "@khach_threads",
+                "is_priority": bool(is_prio),
+                "priority_keywords": prio_hits,
+            },
         )
         row = conn.execute("SELECT * FROM social_comments_inbox WHERE id=?", (cid_row,)).fetchone()
         newly_created.append(dict(row))
@@ -6561,6 +6701,11 @@ def ingest_hot_threads(
             existing = db.execute("SELECT * FROM threads_hot_feed WHERE post_url=?", (post_url,)).fetchone()
             req_status = str(raw.get("status") or "").strip().lower()
             req_draft = str(raw.get("drafted_reply") or "").strip()
+            time_label = str(raw.get("time_label") or raw.get("age") or "").strip()
+            if raw.get("age_minutes") is not None and str(raw.get("age_minutes")).strip().lstrip("-").isdigit():
+                age_min = int(raw["age_minutes"])
+            else:
+                age_min = parse_thread_age_minutes(time_label)
 
             if existing:
                 hid = existing["id"]
@@ -6570,6 +6715,9 @@ def ingest_hot_threads(
                 next_draft = req_draft if req_draft else (existing["drafted_reply"] or "")
                 if next_draft and next_status == "new":
                     next_status = "drafted"
+                final_tlabel = time_label or str(existing["time_label"] if "time_label" in existing.keys() else "")
+                prev_age = int(existing["age_minutes"]) if ("age_minutes" in existing.keys() and existing["age_minutes"] is not None) else -1
+                final_age = age_min if age_min >= 0 else prev_age
 
                 db.execute(
                     """
@@ -6584,6 +6732,8 @@ def ingest_hot_threads(
                         reposts = MAX(reposts, ?),
                         status = ?,
                         drafted_reply = ?,
+                        time_label = ?,
+                        age_minutes = ?,
                         scraped_at = ?
                     WHERE post_url = ?
                     """,
@@ -6594,7 +6744,7 @@ def ingest_hot_threads(
                         content, content,
                         kw_matched, kw_matched,
                         likes, replies, reposts,
-                        next_status, next_draft, scraped_at,
+                        next_status, next_draft, final_tlabel, final_age, scraped_at,
                         post_url,
                     ),
                 )
@@ -6609,16 +6759,38 @@ def ingest_hot_threads(
                     """
                     INSERT INTO threads_hot_feed(
                         id, profile_id, channel_handle, post_url, author_handle, content,
-                        keyword_matched, likes, replies, reposts, status, drafted_reply, scraped_at
+                        keyword_matched, likes, replies, reposts, status, drafted_reply,
+                        time_label, age_minutes, scraped_at
                     )
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                     """,
                     (
                         hid, item_pid, ch_handle, post_url, author_h, content,
-                        kw_matched, likes, replies, reposts, init_status, req_draft, scraped_at,
+                        kw_matched, likes, replies, reposts, init_status, req_draft,
+                        time_label, age_min, scraped_at,
                     ),
                 )
                 inserted_cnt += 1
+                if 0 <= age_min <= 180:
+                    age_disp = time_label or (f"{age_min}p" if age_min < 60 else f"{age_min // 60}h{age_min % 60:02d}")
+                    _insert_hub_notification_on_conn(
+                        db,
+                        category="hot_thread_fresh",
+                        severity="priority",
+                        title=f"🔥 Hot Thread <3h ({age_disp}) · {author_h or '@threads'}",
+                        body=f"{f'[{kw_matched}] ' if kw_matched else ''}{content[:165]} (❤️ {likes} · 💬 {replies})",
+                        profile_id=item_pid,
+                        link_url=post_url,
+                        meta={
+                            "subtab": "mod_threads",
+                            "hot_thread_id": hid,
+                            "age_minutes": age_min,
+                            "time_label": time_label or age_disp,
+                            "author_handle": author_h,
+                        },
+                        dedupe_key=f"hot3h:{post_url}",
+                        cooldown_sec=3600,
+                    )
 
             saved = db.execute("SELECT * FROM threads_hot_feed WHERE post_url=?", (post_url,)).fetchone()
             if saved:
@@ -6945,8 +7117,916 @@ def get_daily_performance_summary(
 
 
 # ---------------------------------------------------------------------------
-# Self-Check (Runnable on macOS & Windows)
+# Phase 1B: Live SSE Notification Center, Per-Account Quotas, Checkpoint
+# Circuit Breaker & Auto-Scheduler Selection / Command Side-Effects Engine
 # ---------------------------------------------------------------------------
+
+BUYING_INTENT_KEYWORDS: tuple[str, ...] = (
+    "giá",
+    "bao nhiêu",
+    "bn tiền",
+    "chi phí",
+    "địa chỉ",
+    "ở đâu",
+    "tư vấn",
+    "ib",
+    "inbox",
+    "nhắn tin",
+    "đặt lịch",
+    "soi da",
+    "liệu trình",
+)
+
+_NOTIFICATION_HOOKS: list[Any] = []
+_NOTIF_DEDUPE_CACHE: dict[str, float] = {}
+
+
+def register_notification_hook(callback: Any) -> None:
+    if callback not in _NOTIFICATION_HOOKS:
+        _NOTIFICATION_HOOKS.append(callback)
+
+
+def detect_buying_intent_keywords(text: str) -> list[str]:
+    low = f" {(text or '').lower()} "
+    hits: list[str] = []
+    for kw in BUYING_INTENT_KEYWORDS:
+        if kw == "ib":
+            if re.search(r"\bib\b", low):
+                hits.append("ib")
+        elif kw in low:
+            hits.append(kw)
+    return hits
+
+
+def parse_thread_age_minutes(time_label: str) -> int:
+    """Parse scraped Threads <time> label (e.g. '25m', '2h', '15 phút', '2 giờ', '1d', or ISO datetime) into age in minutes (-1 if unknown)."""
+    raw = str(time_label or "").strip()
+    if not raw:
+        return -1
+    low = raw.lower().strip()
+    if low in ("now", "just now", "vừa xong", "mới đây"):
+        return 0
+
+    # Try ISO datetime string (e.g. 2026-12-10T01:15:00.000Z)
+    if len(raw) >= 16 and ("T" in raw or "-" in raw[:8]):
+        try:
+            iso_s = raw.replace("Z", "+00:00")
+            parsed = dt.datetime.fromisoformat(iso_s)
+            if parsed.tzinfo is not None:
+                now_tz = dt.datetime.now(dt.timezone.utc)
+                diff_min = int((now_tz - parsed.astimezone(dt.timezone.utc)).total_seconds() // 60)
+            else:
+                diff_min = int((dt.datetime.now() - parsed).total_seconds() // 60)
+            if diff_min >= 0:
+                return diff_min
+        except Exception:
+            pass
+
+    m = re.search(
+        r"(\d+(?:\.\d+)?)\s*(s|sec|secs|giây|m|min|mins|phút|p|h|hr|hrs|giờ|g|d|day|days|ngày|w|wk|tuần)\b",
+        low,
+    )
+    if m:
+        val = float(m.group(1))
+        unit = m.group(2)
+        if unit in ("s", "sec", "secs", "giây"):
+            return max(0, int(val // 60))
+        if unit in ("m", "min", "mins", "phút", "p"):
+            return max(0, int(round(val)))
+        if unit in ("h", "hr", "hrs", "giờ", "g"):
+            return max(1, int(round(val * 60)))
+        if unit in ("d", "day", "days", "ngày"):
+            return int(round(val * 1440))
+        if unit in ("w", "wk", "tuần"):
+            return int(round(val * 10080))
+    return -1
+
+
+def _hydrate_hub_notification(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+    d = dict(row)
+    raw_meta = d.pop("meta_json", "{}") or "{}"
+    try:
+        d["meta"] = json.loads(raw_meta) if isinstance(raw_meta, str) else (raw_meta or {})
+    except Exception:
+        d["meta"] = {}
+    d["is_read"] = bool(d.get("is_read", 0))
+    return d
+
+
+def _insert_hub_notification_on_conn(
+    conn: sqlite3.Connection,
+    category: str,
+    title: str,
+    body: str = "",
+    severity: str = "info",
+    profile_id: str = "",
+    link_url: str = "",
+    meta: dict[str, Any] | None = None,
+    dedupe_key: str = "",
+    cooldown_sec: int = 0,
+) -> dict[str, Any] | None:
+    now_ts = time.time()
+    if dedupe_key and cooldown_sec > 0:
+        prev_ts = _NOTIF_DEDUPE_CACHE.get(dedupe_key, 0.0)
+        if (now_ts - prev_ts) < cooldown_sec:
+            return None
+        _NOTIF_DEDUPE_CACHE[dedupe_key] = now_ts
+        if len(_NOTIF_DEDUPE_CACHE) > 600:
+            for k in [k for k, ts in _NOTIF_DEDUPE_CACHE.items() if now_ts - ts > 7200]:
+                _NOTIF_DEDUPE_CACHE.pop(k, None)
+
+    nid = f"ntf_{int(now_ts * 1000)}_{random.randint(100, 999)}"
+    now = _now()
+    sev = severity if severity in ("info", "success", "warn", "error", "priority", "critical") else "info"
+    conn.execute(
+        """
+        INSERT INTO hub_notifications(id, profile_id, category, severity, title, body, link_url, meta_json, is_read, created_at)
+        VALUES(?,?,?,?,?,?,?,?,0,?)
+        """,
+        (
+            nid,
+            str(profile_id or "").strip(),
+            str(category or "system").strip(),
+            sev,
+            str(title or "Thông báo hệ thống").strip()[:220],
+            str(body or "").strip()[:500],
+            str(link_url or "").strip()[:400],
+            json.dumps(meta or {}, ensure_ascii=False),
+            now,
+        ),
+    )
+    row = conn.execute("SELECT * FROM hub_notifications WHERE id=?", (nid,)).fetchone()
+    notif = _hydrate_hub_notification(row)
+    for cb in list(_NOTIFICATION_HOOKS):
+        try:
+            cb(notif)
+        except Exception:
+            pass
+    return notif
+
+
+def create_hub_notification(
+    category: str,
+    title: str,
+    body: str = "",
+    severity: str = "info",
+    profile_id: str = "",
+    link_url: str = "",
+    meta: dict[str, Any] | None = None,
+    dedupe_key: str = "",
+    cooldown_sec: int = 0,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any] | None:
+    with get_db(db_path) as db:
+        return _insert_hub_notification_on_conn(
+            db,
+            category=category,
+            title=title,
+            body=body,
+            severity=severity,
+            profile_id=profile_id,
+            link_url=link_url,
+            meta=meta,
+            dedupe_key=dedupe_key,
+            cooldown_sec=cooldown_sec,
+        )
+
+
+def list_hub_notifications(
+    profile_id: str = "",
+    unread_only: bool = False,
+    limit: int = 40,
+    allowed_profile_ids: set[str] | None = None,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    lim = min(max(int(limit or 40), 1), 200)
+    clauses: list[str] = []
+    params: list[Any] = []
+    with get_db(db_path) as db:
+        if profile_id and profile_id.strip() and profile_id.strip().lower() != "all":
+            resolved = _resolve_profile_id(db, profile_id)
+            clauses.append("(profile_id = ? OR COALESCE(profile_id, '') = '')")
+            params.append(resolved)
+        if allowed_profile_ids is not None:
+            if allowed_profile_ids:
+                ph = ",".join("?" for _ in allowed_profile_ids)
+                clauses.append(f"(COALESCE(profile_id, '') = '' OR profile_id IN ({ph}))")
+                params.extend(sorted(allowed_profile_ids))
+            else:
+                clauses.append("COALESCE(profile_id, '') = ''")
+        count_where = ("WHERE " + " AND ".join([*clauses, "is_read = 0"])) if clauses else "WHERE is_read = 0"
+        unread_total = int(
+            db.execute(f"SELECT COUNT(*) AS cnt FROM hub_notifications {count_where}", params).fetchone()["cnt"]
+        )
+        list_clauses = list(clauses)
+        if unread_only:
+            list_clauses.append("is_read = 0")
+        where = ("WHERE " + " AND ".join(list_clauses)) if list_clauses else ""
+        rows = db.execute(
+            f"SELECT * FROM hub_notifications {where} ORDER BY created_at DESC LIMIT ?",
+            [*params, lim],
+        ).fetchall()
+    return {
+        "ok": True,
+        "unread_count": unread_total,
+        "items": [_hydrate_hub_notification(r) for r in rows],
+    }
+
+
+def mark_hub_notifications_read(
+    notif_id: str = "",
+    profile_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        if notif_id and notif_id.strip() and notif_id.strip().lower() != "all":
+            cur = db.execute("UPDATE hub_notifications SET is_read = 1 WHERE id = ?", (notif_id.strip(),))
+        elif profile_id and profile_id.strip() and profile_id.strip().lower() != "all":
+            resolved = _resolve_profile_id(db, profile_id)
+            cur = db.execute(
+                "UPDATE hub_notifications SET is_read = 1 WHERE is_read = 0 AND (profile_id = ? OR COALESCE(profile_id, '') = '')",
+                (resolved,),
+            )
+        else:
+            cur = db.execute("UPDATE hub_notifications SET is_read = 1 WHERE is_read = 0")
+        updated_cnt = cur.rowcount
+    summary = list_hub_notifications(profile_id=profile_id, limit=30, db_path=db_path)
+    return {"ok": True, "marked_count": updated_cnt, "unread_count": summary["unread_count"], "items": summary["items"]}
+
+
+def resolve_account_key(profile_id: str, platform_name: str, channel_id: str = "", device_id: str = "") -> str:
+    plat = (platform_name or "threads").strip().lower()
+    pid = (profile_id or "").strip()
+    cid = (channel_id or "").strip()
+    did = (device_id or "").strip()
+    if cid:
+        return f"{pid or 'global'}:{plat}:{cid}"
+    if did:
+        return f"dev:{did}:{plat}"
+    return f"{pid or 'global'}:{plat}:default"
+
+
+def _seed_account_quotas_on_conn(conn: sqlite3.Connection) -> None:
+    now = _now()
+    prows = conn.execute("SELECT id, name, channels_json FROM profiles").fetchall()
+    for pr in prows:
+        try:
+            chs = json.loads(pr["channels_json"] or "[]")
+        except Exception:
+            chs = []
+        for ch in chs:
+            if not isinstance(ch, dict) or ch.get("active") is False:
+                continue
+            plat = str(ch.get("platform") or "").strip().lower()
+            if plat not in PLATFORMS:
+                continue
+            cid = str(ch.get("id") or "").strip()
+            if not cid:
+                continue
+            akey = resolve_account_key(pr["id"], plat, cid, str(ch.get("device_id") or ""))
+            exists = conn.execute("SELECT 1 FROM account_quotas WHERE account_key=?", (akey,)).fetchone()
+            if not exists:
+                default_posts = 6 if plat == "threads" else 5
+                default_replies = 30 if plat == "threads" else 20
+                conn.execute(
+                    """
+                    INSERT INTO account_quotas(
+                        account_key, profile_id, platform, channel_id, device_id, label,
+                        max_posts_day, max_replies_day, min_reply_gap_min, auto_schedule_enabled,
+                        paused_reason, last_post_at, last_reply_at, updated_at
+                    )
+                    VALUES(?,?,?,?,?,?,?,?,?,1,'','','',?)
+                    """,
+                    (
+                        akey,
+                        pr["id"],
+                        plat,
+                        cid,
+                        str(ch.get("device_id") or ""),
+                        f"{ch.get('name') or cid} ({pr['name']})",
+                        default_posts,
+                        default_replies,
+                        3,
+                        now,
+                    ),
+                )
+
+
+def _compute_account_usage_today_on_conn(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    platform_name: str,
+    channel_id: str = "",
+    device_id: str = "",
+) -> tuple[int, int, str]:
+    today_iso = dt.date.today().isoformat()
+    plat = (platform_name or "threads").strip().lower()
+    if channel_id:
+        posts_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM posts WHERE COALESCE(deleted_at,'')='' AND profile_id=? AND platform=? AND (channel_id=? OR channel_id='') AND status='posted' AND substr(updated_at,1,10)=?",
+                (profile_id, plat, channel_id, today_iso),
+            ).fetchone()["c"]
+        )
+    elif profile_id:
+        posts_cnt = int(
+            conn.execute(
+                "SELECT COUNT(*) AS c FROM posts WHERE COALESCE(deleted_at,'')='' AND profile_id=? AND platform=? AND status='posted' AND substr(updated_at,1,10)=?",
+                (profile_id, plat, today_iso),
+            ).fetchone()["c"]
+        )
+    else:
+        posts_cnt = 0
+
+    inbox_replies = 0
+    if profile_id:
+        if channel_id:
+            inbox_replies = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM social_comments_inbox WHERE profile_id=? AND platform=? AND (channel_id=? OR channel_id='') AND status='replied' AND substr(COALESCE(NULLIF(replied_at,''), updated_at),1,10)=?",
+                    (profile_id, plat, channel_id, today_iso),
+                ).fetchone()["c"]
+            )
+        else:
+            inbox_replies = int(
+                conn.execute(
+                    "SELECT COUNT(*) AS c FROM social_comments_inbox WHERE profile_id=? AND platform=? AND status='replied' AND substr(COALESCE(NULLIF(replied_at,''), updated_at),1,10)=?",
+                    (profile_id, plat, today_iso),
+                ).fetchone()["c"]
+            )
+
+    cmd_clauses = ["action='reply_comment'", "status IN ('done','running','pending')", "substr(created_at,1,10)=?"]
+    cmd_params: list[Any] = [today_iso]
+    if device_id:
+        cmd_clauses.append("(device_id=? OR (device_id='' AND profile_id=?))")
+        cmd_params.extend([device_id, profile_id])
+    elif profile_id:
+        cmd_clauses.append("profile_id=?")
+        cmd_params.append(profile_id)
+    cmd_row = conn.execute(
+        f"SELECT COUNT(*) AS c, MAX(created_at) AS latest_at FROM ext_commands WHERE {' AND '.join(cmd_clauses)}",
+        cmd_params,
+    ).fetchone()
+    cmd_replies = int(cmd_row["c"] or 0)
+    latest_cmd_reply = str(cmd_row["latest_at"] or "")
+    return posts_cnt, max(inbox_replies, cmd_replies), latest_cmd_reply
+
+
+def list_account_quotas(profile_id: str = "", db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    devices = list_device_bindings(db_path=db_path)
+    dev_map = {d["device_id"]: d for d in devices}
+    with get_db(db_path) as db:
+        _seed_account_quotas_on_conn(db)
+        resolved_pid = _resolve_profile_id(db, profile_id) if (profile_id and profile_id.strip() and profile_id.strip().lower() != "all") else ""
+        if resolved_pid:
+            rows = db.execute("SELECT * FROM account_quotas WHERE profile_id=? ORDER BY platform, label", (resolved_pid,)).fetchall()
+        else:
+            rows = db.execute("SELECT * FROM account_quotas ORDER BY profile_id, platform, label").fetchall()
+
+        profs = {r["id"]: json.loads(r["channels_json"] or "[]") for r in db.execute("SELECT id, channels_json FROM profiles").fetchall()}
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["auto_schedule_enabled"] = bool(d.get("auto_schedule_enabled", 1))
+            ch_list = profs.get(d["profile_id"], [])
+            ch_obj = next((c for c in ch_list if c.get("id") == d.get("channel_id")), None)
+            prof_devs = [dv for dv in devices if dv.get("profile_id") == d["profile_id"]]
+            matched_dev = (
+                dev_map.get(d.get("device_id") or "")
+                or _match_channel_to_device(ch_obj, prof_devs)
+                or _match_channel_to_device(ch_obj, devices)
+            )
+            eff_did = matched_dev["device_id"] if matched_dev else (d.get("device_id") or "")
+            auth_st = matched_dev.get("auth_state", "ok") if matched_dev else "unknown"
+            is_online = bool(matched_dev and matched_dev.get("is_online"))
+            posts_today, replies_today, latest_cmd_rep = _compute_account_usage_today_on_conn(
+                db, d["profile_id"], d["platform"], d.get("channel_id", ""), eff_did
+            )
+            d["resolved_device_id"] = eff_did
+            d["device_label"] = (matched_dev.get("machine_label") or eff_did) if matched_dev else ""
+            d["auth_state"] = auth_st
+            d["is_online"] = is_online
+            d["posts_today"] = posts_today
+            d["replies_today"] = replies_today
+            if latest_cmd_rep and latest_cmd_rep > (d.get("last_reply_at") or ""):
+                d["last_reply_at"] = latest_cmd_rep
+            d["is_circuit_broken"] = (auth_st == "checkpoint") or str(d.get("paused_reason") or "").upper().startswith("CHECKPOINT")
+            out.append(d)
+    return out
+
+
+def upsert_account_quota(account_key: str, fields: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
+    akey = (account_key or "").strip()
+    if not akey:
+        raise ValueError("Thiếu account_key.")
+    now = _now()
+    with get_db(db_path) as db:
+        _seed_account_quotas_on_conn(db)
+        existing = db.execute("SELECT * FROM account_quotas WHERE account_key=?", (akey,)).fetchone()
+        base = dict(existing) if existing else {
+            "account_key": akey,
+            "profile_id": str(fields.get("profile_id") or "").strip(),
+            "platform": str(fields.get("platform") or "threads").strip().lower(),
+            "channel_id": str(fields.get("channel_id") or "").strip(),
+            "device_id": str(fields.get("device_id") or "").strip(),
+            "label": str(fields.get("label") or akey).strip(),
+            "max_posts_day": 6,
+            "max_replies_day": 25,
+            "min_reply_gap_min": 3,
+            "auto_schedule_enabled": 1,
+            "paused_reason": "",
+            "last_post_at": "",
+            "last_reply_at": "",
+        }
+        if "max_posts_day" in fields:
+            base["max_posts_day"] = max(0, min(100, int(fields["max_posts_day"])))
+        if "max_replies_day" in fields:
+            base["max_replies_day"] = max(0, min(300, int(fields["max_replies_day"])))
+        if "min_reply_gap_min" in fields:
+            base["min_reply_gap_min"] = max(0, min(240, int(fields["min_reply_gap_min"])))
+        if "auto_schedule_enabled" in fields:
+            base["auto_schedule_enabled"] = 1 if bool(fields["auto_schedule_enabled"]) else 0
+        if "paused_reason" in fields:
+            base["paused_reason"] = str(fields.get("paused_reason") or "").strip()
+        if "label" in fields and str(fields["label"]).strip():
+            base["label"] = str(fields["label"]).strip()
+        if "device_id" in fields:
+            base["device_id"] = str(fields.get("device_id") or "").strip()
+
+        db.execute(
+            """
+            INSERT INTO account_quotas(
+                account_key, profile_id, platform, channel_id, device_id, label,
+                max_posts_day, max_replies_day, min_reply_gap_min, auto_schedule_enabled,
+                paused_reason, last_post_at, last_reply_at, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(account_key) DO UPDATE SET
+                device_id=excluded.device_id,
+                label=excluded.label,
+                max_posts_day=excluded.max_posts_day,
+                max_replies_day=excluded.max_replies_day,
+                min_reply_gap_min=excluded.min_reply_gap_min,
+                auto_schedule_enabled=excluded.auto_schedule_enabled,
+                paused_reason=excluded.paused_reason,
+                updated_at=excluded.updated_at
+            """,
+            (
+                akey,
+                base["profile_id"],
+                base["platform"],
+                base["channel_id"],
+                base["device_id"],
+                base["label"],
+                base["max_posts_day"],
+                base["max_replies_day"],
+                base["min_reply_gap_min"],
+                base["auto_schedule_enabled"],
+                base["paused_reason"],
+                base.get("last_post_at", ""),
+                base.get("last_reply_at", ""),
+                now,
+            ),
+        )
+    items = [q for q in list_account_quotas(db_path=db_path) if q["account_key"] == akey]
+    return items[0] if items else base
+
+
+def touch_account_quota_usage_on_conn(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    platform_name: str,
+    channel_id: str = "",
+    device_id: str = "",
+    action_kind: str = "post",
+) -> None:
+    _seed_account_quotas_on_conn(conn)
+    akey = resolve_account_key(profile_id, platform_name, channel_id, device_id)
+    now = _now()
+    col = "last_post_at" if action_kind == "post" else "last_reply_at"
+    cur = conn.execute(f"UPDATE account_quotas SET {col}=?, updated_at=? WHERE account_key=?", (now, now, akey))
+    if cur.rowcount == 0:
+        conn.execute(
+            """
+            INSERT INTO account_quotas(
+                account_key, profile_id, platform, channel_id, device_id, label,
+                max_posts_day, max_replies_day, min_reply_gap_min, auto_schedule_enabled,
+                paused_reason, last_post_at, last_reply_at, updated_at
+            )
+            VALUES(?,?,?,?,?,?,6,25,3,1,'',?,?,?)
+            """,
+            (
+                akey,
+                profile_id,
+                platform_name,
+                channel_id,
+                device_id,
+                akey,
+                now if action_kind == "post" else "",
+                now if action_kind != "post" else "",
+                now,
+            ),
+        )
+
+
+def check_account_quota_and_health_on_conn(
+    conn: sqlite3.Connection,
+    profile_id: str,
+    platform_name: str,
+    channel_id: str = "",
+    device_id: str = "",
+    action_kind: str = "post",
+    enforce_enabled: bool = False,
+    enforce_reply_gap: bool = True,
+) -> tuple[bool, str, dict[str, Any]]:
+    _seed_account_quotas_on_conn(conn)
+    plat = (platform_name or "threads").strip().lower()
+    akey = resolve_account_key(profile_id, plat, channel_id, device_id)
+    qrow = conn.execute("SELECT * FROM account_quotas WHERE account_key=?", (akey,)).fetchone()
+    if not qrow and profile_id:
+        qrow = conn.execute(
+            "SELECT * FROM account_quotas WHERE profile_id=? AND platform=? ORDER BY updated_at DESC LIMIT 1",
+            (profile_id, plat),
+        ).fetchone()
+    q = dict(qrow) if qrow else {
+        "account_key": akey,
+        "profile_id": profile_id,
+        "platform": plat,
+        "channel_id": channel_id,
+        "device_id": device_id,
+        "max_posts_day": 6,
+        "max_replies_day": 25,
+        "min_reply_gap_min": 3,
+        "auto_schedule_enabled": 1,
+        "paused_reason": "",
+        "last_post_at": "",
+        "last_reply_at": "",
+    }
+
+    # 1. Checkpoint Circuit Breaker check on target device or bound project device
+    chk_dev = None
+    if device_id:
+        chk_dev = conn.execute("SELECT device_id, machine_label, auth_state FROM profile_bindings WHERE device_id=?", (device_id,)).fetchone()
+    if (not chk_dev or chk_dev["auth_state"] != "checkpoint") and profile_id:
+        chk_dev_prof = conn.execute(
+            "SELECT device_id, machine_label, auth_state FROM profile_bindings WHERE profile_id=? AND auth_state='checkpoint' LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+        if chk_dev_prof and (not device_id or chk_dev_prof["device_id"] == device_id):
+            chk_dev = chk_dev_prof
+
+    if chk_dev and chk_dev["auth_state"] == "checkpoint":
+        reason = f"🚨 Thiết bị '{chk_dev['machine_label'] or chk_dev['device_id']}' đang dính CHECKPOINT — Tự ngắt hàng đợi để bảo vệ tài khoản!"
+        conn.execute(
+            "UPDATE account_quotas SET paused_reason=?, updated_at=? WHERE account_key=?",
+            (f"CHECKPOINT trên {chk_dev['device_id']}", _now(), q["account_key"]),
+        )
+        return False, reason, q
+
+    if str(q.get("paused_reason") or "").strip():
+        return False, f"⏸ Hàng đợi kênh đang tạm ngắt: {q['paused_reason']}", q
+
+    if enforce_enabled and not bool(q.get("auto_schedule_enabled", 1)):
+        return False, "Kênh này đang tắt chế độ Tự đăng theo lịch (auto_schedule_enabled=0).", q
+
+    posts_today, replies_today, latest_cmd_rep = _compute_account_usage_today_on_conn(
+        conn, profile_id, plat, channel_id, device_id
+    )
+    q["posts_today"] = posts_today
+    q["replies_today"] = replies_today
+
+    if action_kind == "post":
+        max_p = int(q.get("max_posts_day") or 0)
+        if max_p <= 0 or posts_today >= max_p:
+            return False, f"Đã chạm trần quota đăng bài trong ngày ({posts_today}/{max_p} bài/ngày).", q
+    else:
+        max_r = int(q.get("max_replies_day") or 0)
+        if max_r <= 0 or replies_today >= max_r:
+            return False, f"Đã chạm trần quota reply trong ngày ({replies_today}/{max_r} reply/ngày).", q
+        min_gap = int(q.get("min_reply_gap_min") or 0) if enforce_reply_gap else 0
+        last_rep_str = max(str(q.get("last_reply_at") or ""), latest_cmd_rep)
+        if min_gap > 0 and last_rep_str:
+            try:
+                last_dt = dt.datetime.fromisoformat(last_rep_str)
+                elapsed_sec = (dt.datetime.now() - last_dt).total_seconds()
+                if 0 <= elapsed_sec < (min_gap * 60):
+                    rem_sec = int(min_gap * 60 - elapsed_sec)
+                    return False, f"Chưa đủ giãn cách tối thiểu {min_gap} phút giữa 2 lần reply (còn {rem_sec}s).", q
+            except Exception:
+                pass
+
+    return True, "ok", q
+
+
+def check_account_quota_and_health(
+    profile_id: str,
+    platform_name: str,
+    channel_id: str = "",
+    device_id: str = "",
+    action_kind: str = "post",
+    enforce_enabled: bool = False,
+    enforce_reply_gap: bool = True,
+    db_path: Path = DB_PATH,
+) -> tuple[bool, str, dict[str, Any]]:
+    with get_db(db_path) as db:
+        return check_account_quota_and_health_on_conn(
+            db,
+            profile_id=profile_id,
+            platform_name=platform_name,
+            channel_id=channel_id,
+            device_id=device_id,
+            action_kind=action_kind,
+            enforce_enabled=enforce_enabled,
+            enforce_reply_gap=enforce_reply_gap,
+        )
+
+
+def resolve_owning_device_for_channel(
+    post: dict[str, Any],
+    all_devs: list[dict[str, Any]],
+    prof: dict[str, Any],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """
+    Return (online_owning_device, checkpoint_device_if_any) for a post's channel.
+    Strictly selects an online device that actually owns the channel or project+platform.
+    """
+    plat = str(post.get("platform") or "").lower()
+    chs = prof.get("channels") or []
+    ch = next((c for c in chs if c.get("id") == post.get("channel_id")), None)
+    if not ch:
+        plat_chs = [c for c in chs if c.get("platform") == plat and c.get("active", True)]
+        if len(plat_chs) == 1:
+            ch = plat_chs[0]
+
+    prof_devs = [d for d in all_devs if d.get("profile_id") == post["profile_id"]]
+
+    # Detect if any device explicitly owning this channel or project is in checkpoint!
+    explicit_did = str((ch or {}).get("device_id") or "").strip()
+    if explicit_did:
+        exp_dev = next((d for d in all_devs if d["device_id"] == explicit_did), None)
+        if exp_dev and exp_dev.get("auth_state") == "checkpoint":
+            return None, exp_dev
+    chk_prof_dev = next((d for d in prof_devs if d.get("auth_state") == "checkpoint"), None)
+    if chk_prof_dev:
+        return None, chk_prof_dev
+
+    matched = _match_channel_to_device(ch, prof_devs) or _match_channel_to_device(ch, all_devs)
+    if matched:
+        if matched.get("auth_state") == "checkpoint":
+            return None, matched
+        if matched.get("is_online"):
+            return matched, None
+
+    # Fallback ONLY within devices bound to this project that either carry this platform or have no conflicting channels
+    for d in [x for x in prof_devs if x.get("is_online")]:
+        if d.get("auth_state") == "checkpoint":
+            return None, d
+        d_plats = {str(dc.get("platform") or "").lower() for dc in (d.get("channels") or [])}
+        d_accs = {k.lower() for k, v in (d.get("accounts") or {}).items() if v}
+        if plat in d_plats or plat in d_accs or str(d.get("active_platform") or "").lower() == plat or (not d_plats and not d_accs):
+            return d, None
+
+    return None, None
+
+
+def claim_due_scheduled_posts(
+    max_batch: int = 3,
+    lookback_days: int | None = None,
+    max_attempts: int = 2,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Scan posts with status='approved' whose scheduled_date + scheduled_time has arrived.
+    Enforces per-account quota, checkpoint circuit breaker, and strict online channel-device ownership.
+    """
+    now_dt = dt.datetime.now()
+    now_slot = now_dt.strftime("%Y-%m-%d %H:%M")
+    lb_days = lookback_days if lookback_days is not None else int(os.environ.get("CONTENT_HUB_SCHEDULER_LOOKBACK_DAYS", "2"))
+    min_date = (now_dt.date() - dt.timedelta(days=max(0, lb_days))).isoformat()
+
+    all_devs = list_device_bindings(db_path=db_path)
+    profs_map = {p["id"]: p for p in list_profiles(db_path=db_path)}
+
+    claimed: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+
+    with get_db(db_path) as db:
+        active_cmd_rows = db.execute(
+            "SELECT payload_json FROM ext_commands WHERE action IN ('inject_post','schedule_post') AND status IN ('pending','running')"
+        ).fetchall()
+        inflight_pids: set[str] = set()
+        for cr in active_cmd_rows:
+            try:
+                pld = json.loads(cr["payload_json"] or "{}")
+                if pld.get("post_id"):
+                    inflight_pids.add(str(pld["post_id"]))
+            except Exception:
+                pass
+
+        rows = db.execute(
+            """
+            SELECT * FROM posts
+            WHERE COALESCE(deleted_at, '') = ''
+              AND status = 'approved'
+              AND scheduled_date >= ?
+              AND (scheduled_date || ' ' || substr(COALESCE(NULLIF(scheduled_time, ''), '09:00'), 1, 5)) <= ?
+              AND COALESCE(auto_attempt_count, 0) < ?
+            ORDER BY scheduled_date ASC, scheduled_time ASC, updated_at ASC
+            LIMIT 25
+            """,
+            (min_date, now_slot, max_attempts),
+        ).fetchall()
+
+        for r in rows:
+            if len(claimed) >= max_batch:
+                break
+            post = _hydrate_post(r)
+            pid = post["id"]
+            if pid in inflight_pids:
+                skipped.append({"post_id": pid, "reason": "inflight_command"})
+                continue
+            prof = profs_map.get(post["profile_id"])
+            if not prof:
+                skipped.append({"post_id": pid, "reason": "missing_profile"})
+                continue
+
+            # Check if Facebook channel has direct Meta Graph API token
+            _, _, raw_chs = _get_raw_profile_channels(post["profile_id"], db_path=db_path)
+            ch_raw = next((c for c in raw_chs if c.get("id") == post.get("channel_id")), None)
+            has_fb_api = bool(
+                post["platform"] == "fb"
+                and ch_raw
+                and str(ch_raw.get("access_token") or "").strip()
+                and _extract_fb_page_id_from_channel(ch_raw)
+            )
+
+            target_dev, chk_dev = resolve_owning_device_for_channel(post, all_devs, prof)
+            if chk_dev:
+                err_msg = f"Ngắt hàng đợi tự động: Thiết bị {chk_dev.get('machine_label') or chk_dev['device_id']} đang dính CHECKPOINT."
+                _insert_hub_notification_on_conn(
+                    db,
+                    category="checkpoint",
+                    severity="critical",
+                    title=f"🚨 Đã chặn tự đăng #{post.get('ref_code') or pid} do CHECKPOINT",
+                    body=err_msg,
+                    profile_id=post["profile_id"],
+                    meta={"post_id": pid, "device_id": chk_dev["device_id"], "subtab": "mod_threads"},
+                    dedupe_key=f"chk_block:{chk_dev['device_id']}",
+                    cooldown_sec=900,
+                )
+                skipped.append({"post_id": pid, "reason": "checkpoint", "detail": err_msg})
+                continue
+
+            eff_dev_id = target_dev["device_id"] if target_dev else ""
+            if not has_fb_api and not eff_dev_id:
+                skipped.append({"post_id": pid, "reason": "no_online_device"})
+                continue
+
+            ok_quota, quota_reason, _ = check_account_quota_and_health_on_conn(
+                db,
+                profile_id=post["profile_id"],
+                platform_name=post["platform"],
+                channel_id=post.get("channel_id", ""),
+                device_id=eff_dev_id,
+                action_kind="post",
+                enforce_enabled=True,
+            )
+            if not ok_quota:
+                skipped.append({"post_id": pid, "reason": "quota_or_paused", "detail": quota_reason})
+                continue
+
+            now_iso = _now()
+            db.execute(
+                "UPDATE posts SET auto_attempt_count = COALESCE(auto_attempt_count, 0) + 1, last_auto_attempt_at = ?, updated_at = ? WHERE id = ?",
+                (now_iso, now_iso, pid),
+            )
+            claimed.append({
+                "post": post,
+                "engine": "graph_api" if has_fb_api else "chrome_extension",
+                "device_id": eff_dev_id,
+                "device_label": (target_dev.get("machine_label") or eff_dev_id) if target_dev else "Meta Graph API",
+            })
+
+    return {"now_slot": now_slot, "min_date": min_date, "claimed": claimed, "skipped": skipped}
+
+
+def finalize_ext_command_side_effects(cmd_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """
+    Deterministically reconcile database & notifications when an Extension command completes or times out:
+    - `inject_post` with `auto_submit=True`:
+      * `status == 'done'` and `result.submitted == True` -> mark post `status='posted'`, clear error, update quota, emit `auto_post_ok` notification!
+      * `status in ('error', 'timeout')` or `submitted == False` -> record `auto_publish_error`, log activity, emit `auto_post_fail` notification!
+    - `reply_comment` with `hot_thread_id` / `comment_id`:
+      * `status == 'done'` and (`result.submitted == True` or `result.ok == True`) -> mark `threads_hot_feed` / `social_comments_inbox` `status='replied'` and touch reply quota!
+    """
+    with get_db(db_path) as db:
+        crow = db.execute("SELECT * FROM ext_commands WHERE id=?", (cmd_id,)).fetchone()
+        if not crow:
+            return {}
+        cmd = _hydrate_ext_cmd(crow)
+        action = cmd.get("action") or ""
+        payload = cmd.get("payload") if isinstance(cmd.get("payload"), dict) else {}
+        result = cmd.get("result") if isinstance(cmd.get("result"), dict) else {}
+        st = cmd.get("status") or ""
+        now = _now()
+
+        if action == "inject_post" and payload.get("auto_submit") and payload.get("post_id"):
+            pid = str(payload["post_id"])
+            prow = db.execute("SELECT * FROM posts WHERE id=?", (pid,)).fetchone()
+            if not prow:
+                return {}
+            post = _hydrate_post(prow)
+            ref = post.get("ref_code") or pid
+            plat = (post.get("platform") or "threads").upper()
+            title_disp = (post.get("title") or (post.get("caption") or "")[:70] or ref).strip()
+            submitted_ok = (st == "done") and bool(result.get("submitted") is True)
+
+            if submitted_ok:
+                if post["status"] == "posted" and not post.get("auto_publish_error"):
+                    return {"already_finalized": True, "post_id": pid, "status": "posted"}
+                notes_arr = result.get("notes") if isinstance(result.get("notes"), list) else []
+                note_str = f"Đã tự đăng thành công ({', '.join(str(x) for x in notes_arr[:4]) or 'auto_submit'})"
+                post_url = str(result.get("post_url") or post.get("post_url") or "").strip()
+                db.execute(
+                    "UPDATE posts SET status='posted', post_url=CASE WHEN ? != '' THEN ? ELSE post_url END, auto_publish_error='', next_actor='done', handoff_note=?, updated_at=? WHERE id=?",
+                    (post_url, post_url, note_str[:240], now, pid),
+                )
+                touch_account_quota_usage_on_conn(
+                    db, post["profile_id"], post["platform"], post.get("channel_id", ""), cmd.get("device_id", ""), "post"
+                )
+                db.execute(
+                    "INSERT INTO activity_logs(user_id, actor_name, action, target_type, target_id, detail, created_at) VALUES('',?,?,?,?,?,?)",
+                    ("Auto-Scheduler", "auto_publish_ok", "post", pid, f"Đăng thành công #{ref} ({plat})", now),
+                )
+                notif = _insert_hub_notification_on_conn(
+                    db,
+                    category="auto_post_ok",
+                    severity="success",
+                    title=f"✅ Đã tự đăng thành công #{ref} ({plat})",
+                    body=f"{title_disp}",
+                    profile_id=post["profile_id"],
+                    link_url=post_url,
+                    meta={"post_id": pid, "ref_code": ref, "platform": post["platform"], "subtab": "mod_threads"},
+                    dedupe_key=f"autopost_ok:{cmd_id}",
+                    cooldown_sec=300,
+                )
+                return {"post_id": pid, "published": True, "status": "posted", "notification": notif}
+            else:
+                notes_arr = result.get("notes") if isinstance(result.get("notes"), list) else []
+                err_reason = (
+                    str(cmd.get("error") or "").strip()
+                    or str(result.get("error") or "").strip()
+                    or (", ".join(str(x) for x in notes_arr) if notes_arr else "")
+                    or "Extension không xác nhận được nút Đăng (submitted=False)."
+                )
+                db.execute(
+                    "UPDATE posts SET auto_publish_error=?, updated_at=? WHERE id=?",
+                    (err_reason[:300], now, pid),
+                )
+                db.execute(
+                    "INSERT INTO activity_logs(user_id, actor_name, action, target_type, target_id, detail, created_at) VALUES('',?,?,?,?,?,?)",
+                    ("Auto-Scheduler", "auto_publish_fail", "post", pid, f"Lỗi đăng #{ref} ({plat}): {err_reason[:140]}", now),
+                )
+                notif = _insert_hub_notification_on_conn(
+                    db,
+                    category="auto_post_fail",
+                    severity="error",
+                    title=f"❌ Lỗi tự đăng bài #{ref} ({plat})",
+                    body=f"{title_disp} — {err_reason[:180]}",
+                    profile_id=post["profile_id"],
+                    meta={"post_id": pid, "ref_code": ref, "platform": post["platform"], "error": err_reason[:200], "subtab": "mod_threads"},
+                    dedupe_key=f"autopost_err:{cmd_id}",
+                    cooldown_sec=60,
+                )
+                return {"post_id": pid, "published": False, "error": err_reason, "notification": notif}
+
+        if action == "reply_comment":
+            rep_ok = (st == "done") and bool(result.get("submitted") is True or result.get("ok") is True)
+            hid = str(payload.get("hot_thread_id") or "").strip()
+            cid = str(payload.get("comment_id") or "").strip()
+            if rep_ok:
+                touch_account_quota_usage_on_conn(
+                    db,
+                    str(cmd.get("profile_id") or ""),
+                    "threads",
+                    str(payload.get("channel_id") or ""),
+                    str(cmd.get("device_id") or ""),
+                    "reply",
+                )
+                if hid:
+                    rep_txt = str(payload.get("reply_text") or "").strip()
+                    db.execute(
+                        "UPDATE threads_hot_feed SET status='replied', drafted_reply=CASE WHEN ? != '' THEN ? ELSE drafted_reply END WHERE id=?",
+                        (rep_txt, rep_txt, hid),
+                    )
+                if cid:
+                    rep_txt = str(payload.get("reply_text") or "").strip()
+                    db.execute(
+                        "UPDATE social_comments_inbox SET status='replied', final_reply=CASE WHEN ? != '' THEN ? ELSE final_reply END, replied_at=?, updated_at=? WHERE id=?",
+                        (rep_txt, rep_txt, now, now, cid),
+                    )
+                return {"replied": True, "hot_thread_id": hid, "comment_id": cid}
+    return {}
 
 def self_test() -> None:
     import tempfile

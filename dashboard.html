@@ -89,6 +89,11 @@
             <span>Sẵn sàng đăng</span>
             <span class="count" id="countApprovedPosts" style="color:var(--tag-green);">0</span>
           </div>
+          <div class="nav-item" data-nav="threads_ops_quick" onclick="openThreadsOpsQuickNav()">
+            <span>🧵</span>
+            <span>Vận Hành Threads</span>
+            <span class="count" id="countThreadsOpsSidebar" style="color:#fb923c;display:none;">0</span>
+          </div>
           <div class="nav-item" data-nav="trash" onclick="selectWorkspaceView('trash')">
             <i data-lucide="trash-2"></i>
             <span>Thùng rác</span>
@@ -274,6 +279,30 @@
       </nav>
 
       <div class="topbar-right">
+        <div class="notif-bell-wrap" id="notifBellWrap">
+          <button type="button" id="notifBellBtn" class="notif-bell-btn" onclick="toggleNotifCenter(event)" title="Trung tâm Thông báo Live (SSE)">
+            <i data-lucide="bell" style="width:15px;height:15px;"></i>
+            <span id="notifBellBadge" class="notif-bell-badge" style="display:none;">0</span>
+          </button>
+          <div id="notifCenterPanel" class="notif-center-panel" style="display:none;" onclick="event.stopPropagation()">
+            <div class="notif-center-head">
+              <div style="display:flex;align-items:center;gap:7px;">
+                <strong style="font-size:13px;color:var(--text);">🔔 Thông Báo Live</strong>
+                <span class="notif-sse-pill"><span class="notif-sse-dot"></span>SSE</span>
+              </div>
+              <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="markAllNotifsRead()">✓ Đánh dấu đã đọc</button>
+            </div>
+            <div class="notif-filter-bar" id="notifFilterBar">
+              <button type="button" class="notif-filter-chip active" data-nf="all" onclick="setNotifFilter('all')">Tất cả</button>
+              <button type="button" class="notif-filter-chip" data-nf="unread" onclick="setNotifFilter('unread')">Chưa đọc</button>
+              <button type="button" class="notif-filter-chip" data-nf="threads" onclick="setNotifFilter('threads')">Comment &amp; Hot &lt;3h</button>
+              <button type="button" class="notif-filter-chip" data-nf="system" onclick="setNotifFilter('system')">Tự đăng &amp; Cảnh báo</button>
+            </div>
+            <div id="notifCenterList" class="notif-center-list">
+              <div style="padding:22px 14px;text-align:center;color:var(--text-dim);font-size:12px;">Chưa có thông báo mới.</div>
+            </div>
+          </div>
+        </div>
         <span class="pulse-badge">
           <span class="pulse-dot"></span>
           MCP :8896
@@ -326,7 +355,7 @@
           <span>📘</span> Module Facebook
         </div>
         <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')">
-          <span>🧵</span> Module Threads Live
+          <span>🧵</span> Vận Hành Threads
           <span id="threadsLiveTabBadge" class="mod-live-badge" style="display:none;">0</span>
         </div>
         <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')">
@@ -1249,6 +1278,159 @@
   </div>
 
   <div id="toast"></div>
+  <div id="liveNotifToastStack" class="live-notif-toast-stack"></div>
+
+  <!-- 15. MODAL: PER-ACCOUNT QUOTA & AUTO-SCHEDULER CONFIG -->
+  <div id="quotaModalBackdrop" class="eagle-modal-backdrop" onclick="closeQuotaConfigModal()">
+    <div class="eagle-modal" style="width:560px;max-width:94vw;" onclick="event.stopPropagation()">
+      <div class="eagle-modal-header">
+        <strong style="display:flex;align-items:center;gap:8px;font-size:14px;">
+          <span>⚙️</span>
+          <span>Cấu Hình Quota &amp; Tự Động Đăng (60s Loop)</span>
+        </strong>
+        <button class="btn-notion" onclick="closeQuotaConfigModal()">✕</button>
+      </div>
+      <div id="quotaModalBody" class="eagle-modal-body" style="display:flex;flex-direction:column;gap:12px;max-height:70vh;overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <style id="phase1bStyles">
+    .notif-bell-wrap { position: relative; display: inline-flex; align-items: center; }
+    .notif-bell-btn {
+      position: relative; display: inline-flex; align-items: center; justify-content: center;
+      width: 34px; height: 32px; border-radius: var(--radius-md);
+      background: #151824; border: 1px solid var(--border); color: var(--text);
+      cursor: pointer; transition: all 0.16s ease;
+    }
+    .notif-bell-btn:hover { border-color: #60a5fa; background: #1b2030; }
+    .notif-bell-btn.ringing { animation: p1bBellShake 0.55s ease; border-color: #f59e0b; }
+    @keyframes p1bBellShake {
+      0%, 100% { transform: rotate(0); }
+      20% { transform: rotate(-14deg); }
+      45% { transform: rotate(12deg); }
+      70% { transform: rotate(-8deg); }
+    }
+    .notif-bell-badge {
+      position: absolute; top: -5px; right: -6px; min-width: 18px; height: 18px;
+      padding: 0 5px; border-radius: 999px; background: #ef4444; color: #fff;
+      font-size: 10.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
+      box-shadow: 0 0 0 2px #0b0d13;
+    }
+    .notif-center-panel {
+      position: absolute; top: calc(100% + 8px); right: 0; width: 410px; max-width: 92vw;
+      background: #121520; border: 1px solid rgba(148,163,184,0.24); border-radius: 12px;
+      box-shadow: 0 18px 48px rgba(0,0,0,0.62); z-index: 1200; overflow: hidden;
+    }
+    .notif-center-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 11px 14px; border-bottom: 1px solid var(--border); background: #161a27;
+    }
+    .notif-sse-pill {
+      display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 700;
+      padding: 2px 7px; border-radius: 999px; background: rgba(16,185,129,0.15); color: #34d399;
+    }
+    .notif-sse-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; box-shadow: 0 0 6px #10b981; }
+    .notif-filter-bar {
+      display: flex; gap: 5px; padding: 8px 12px; border-bottom: 1px solid var(--border);
+      background: #0f121b; overflow-x: auto;
+    }
+    .notif-filter-chip {
+      border: 1px solid var(--border); background: transparent; color: var(--text-muted);
+      font-size: 11px; padding: 3px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap;
+    }
+    .notif-filter-chip.active { background: rgba(59,130,246,0.2); border-color: rgba(96,165,250,0.5); color: #93c5fd; font-weight: 600; }
+    .notif-center-list { max-height: 410px; overflow-y: auto; display: flex; flex-direction: column; }
+    .notif-row-item {
+      padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;
+      display: flex; flex-direction: column; gap: 4px; transition: background 0.14s ease;
+    }
+    .notif-row-item:hover { background: rgba(255,255,255,0.04); }
+    .notif-row-item.unread { background: rgba(59,130,246,0.08); border-left: 3px solid #60a5fa; }
+    .notif-row-item.sev-critical, .notif-row-item.sev-error { border-left: 3px solid #ef4444; }
+    .notif-row-item.sev-priority { border-left: 3px solid #f59e0b; }
+    .notif-row-item.sev-success { border-left: 3px solid #10b981; }
+
+    .live-notif-toast-stack {
+      position: fixed; right: 18px; bottom: 18px; z-index: 2500;
+      display: flex; flex-direction: column; gap: 8px; width: 350px; max-width: calc(100vw - 32px);
+      pointer-events: none;
+    }
+    .live-notif-card {
+      pointer-events: auto; background: #151926; border: 1px solid rgba(148,163,184,0.28);
+      border-left: 4px solid #60a5fa; border-radius: 10px; padding: 10px 12px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.55); cursor: pointer;
+      animation: p1bSlideIn 0.22s ease-out;
+    }
+    .live-notif-card.sev-priority { border-left-color: #f59e0b; }
+    .live-notif-card.sev-success { border-left-color: #10b981; }
+    .live-notif-card.sev-error, .live-notif-card.sev-critical { border-left-color: #ef4444; background: #1d141b; }
+    .live-notif-card.sev-warn { border-left-color: #fbbf24; }
+    @keyframes p1bSlideIn {
+      from { opacity: 0; transform: translateY(12px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Compact 2-Zone "Vận Hành Threads" */
+    .p1b-threads-shell { display: flex; flex-direction: column; gap: 14px; }
+    .p1b-ops-strip {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 10px 14px; background: #121521; border: 1px solid var(--border); border-radius: 10px;
+    }
+    .p1b-checkpoint-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 10px 14px; border-radius: 10px;
+      background: rgba(239,68,68,0.14); border: 1px solid rgba(239,68,68,0.45); color: #fecaca;
+      font-size: 12.5px;
+    }
+    .p1b-zone-card {
+      background: #121520; border: 1px solid var(--border); border-radius: 12px;
+      padding: 14px 16px; display: flex; flex-direction: column; gap: 11px;
+    }
+    .p1b-zone-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding-bottom: 10px; border-bottom: 1px solid var(--border);
+    }
+    .p1b-wall-row {
+      display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 12px; align-items: start;
+      padding: 10px 12px; background: #0d1018; border: 1px solid rgba(255,255,255,0.07);
+      border-radius: 10px; transition: border-color 0.15s ease;
+    }
+    .p1b-wall-row:hover { border-color: rgba(96,165,250,0.38); }
+    .p1b-media-thumb {
+      width: 72px; height: 72px; border-radius: 8px; overflow: hidden; position: relative;
+      background: #181c2a; border: 1px solid rgba(255,255,255,0.08);
+      display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 11px; font-weight: 700;
+    }
+    .p1b-media-thumb img, .p1b-media-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .p1b-media-badge {
+      position: absolute; bottom: 3px; right: 3px; font-size: 9px; font-weight: 700;
+      padding: 1px 4px; border-radius: 4px; background: rgba(0,0,0,0.75); color: #fff;
+    }
+    .p1b-tier2-box {
+      margin-top: 5px; padding: 5px 9px; border-left: 2px solid #818cf8;
+      background: rgba(99,102,241,0.08); border-radius: 0 6px 6px 0;
+      font-size: 11.5px; color: #c7d2fe; line-height: 1.45;
+    }
+    .p1b-inbox-split-row {
+      display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 12px;
+      padding: 12px; background: #0d1018; border: 1px solid rgba(255,255,255,0.07); border-radius: 10px;
+    }
+    .p1b-inbox-split-row.is-priority { border-color: rgba(245,158,11,0.42); background: linear-gradient(90deg, rgba(245,158,11,0.06), #0d1018 42%); }
+    .p1b-inbox-left { display: flex; flex-direction: column; gap: 6px; padding-right: 10px; border-right: 1px solid rgba(255,255,255,0.06); }
+    .p1b-inbox-right { display: flex; flex-direction: column; gap: 7px; }
+    .p1b-reply-textarea {
+      width: 100%; min-height: 76px; resize: vertical; padding: 8px 10px;
+      border-radius: 8px; background: #141826; border: 1px solid rgba(148,163,184,0.22);
+      color: var(--text); font-size: 12.5px; line-height: 1.45; font-family: inherit;
+    }
+    .p1b-reply-textarea:focus { outline: none; border-color: #60a5fa; }
+    .p1b-age-fresh { background: rgba(249,115,22,0.2); color: #fdba74; border: 1px solid rgba(249,115,22,0.42); font-weight: 700; }
+    @media (max-width: 860px) {
+      .p1b-inbox-split-row { grid-template-columns: 1fr; }
+      .p1b-inbox-left { padding-right: 0; border-right: none; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 8px; }
+      .p1b-wall-row { grid-template-columns: 60px minmax(0, 1fr); }
+    }
+  </style>
 
   <script src="/static/js/core_content.js?v=8.0"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
@@ -1257,5 +1439,820 @@
   <script src="/static/js/dev.js?v=8.0"></script>
   <script src="/static/js/admin.js?v=8.0"></script>
   <script src="/static/js/notes.js?v=8.0"></script>
+  <script id="phase1bOpsScript">
+    // =========================================================================
+    // PHASE 1B: LIVE SSE NOTIFICATION CENTER + COMPACT 2-ZONE THREADS OPS UI
+    // =========================================================================
+    const P1B = {
+      notifications: [],
+      unreadCount: 0,
+      notifFilter: 'all',
+      panelOpen: false,
+      quotas: [],
+      scheduler: {},
+      wallFilter: 'queue', // 'queue' | 'posted' | 'all'
+      inboxFilter: 'actionable', // 'actionable' | 'comments' | 'hot' | 'replied'
+      comments: [],
+      hotThreads: [],
+      loadingPid: '',
+      sseBound: false,
+    };
+
+    function p1bEsc(s) {
+      return typeof esc === 'function'
+        ? esc(String(s ?? ''))
+        : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function p1bRelTime(isoStr) {
+      if (!isoStr) return '';
+      const d = new Date(isoStr);
+      if (isNaN(d.getTime())) return String(isoStr).slice(11, 16);
+      const mins = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
+      if (mins < 1) return 'vừa xong';
+      if (mins < 60) return `${mins}p trước`;
+      const hrs = Math.floor(mins / 60);
+      if (hrs < 24) return `${hrs}h${mins % 60 ? (mins % 60) + 'p' : ''} trước`;
+      return `${Math.floor(hrs / 24)}d trước`;
+    }
+
+    function p1bComputeAgeInfo(item, isHot) {
+      let mins = typeof item.age_minutes === 'number' && item.age_minutes >= 0 ? item.age_minutes : -1;
+      const rawLabel = String(item.time_label || '').trim();
+      if (mins < 0 && (item.created_at || item.scraped_at)) {
+        const dt = new Date(item.created_at || item.scraped_at);
+        if (!isNaN(dt.getTime())) mins = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 60000));
+      }
+      const isFresh3h = mins >= 0 && mins <= 180;
+      let label = rawLabel;
+      if (!label) {
+        if (mins < 0) label = 'mới quét';
+        else if (mins < 1) label = 'vừa đăng';
+        else if (mins < 60) label = `${mins} phút`;
+        else if (mins < 1440) label = `${Math.floor(mins / 60)}h${mins % 60 ? String(mins % 60).padStart(2, '0') : ''}`;
+        else label = `${Math.floor(mins / 1440)} ngày`;
+      }
+      return { mins, isFresh3h, label: isHot && isFresh3h ? `⚡ ${label} (<3h)` : `⏱ ${label}` };
+    }
+
+    function syncPhase1BFromState() {
+      if (STATE && STATE.notifications && Array.isArray(STATE.notifications.items)) {
+        P1B.notifications = STATE.notifications.items;
+        P1B.unreadCount = Number(STATE.notifications.unread_count || 0);
+      }
+      if (STATE && Array.isArray(STATE.account_quotas)) {
+        P1B.quotas = STATE.account_quotas;
+      }
+      if (STATE && STATE.scheduler_status) {
+        P1B.scheduler = STATE.scheduler_status;
+      }
+      paintNotifBell();
+      paintThreadsSidebarCounter();
+    }
+
+    function paintNotifBell() {
+      const badge = $('notifBellBadge');
+      if (badge) {
+        if (P1B.unreadCount > 0) {
+          badge.style.display = 'inline-flex';
+          badge.textContent = P1B.unreadCount > 99 ? '99+' : String(P1B.unreadCount);
+        } else {
+          badge.style.display = 'none';
+        }
+      }
+      if (P1B.panelOpen) renderNotifCenterList();
+    }
+
+    function paintThreadsSidebarCounter() {
+      const pendingInbox = Number((STATE?.threads_inbox || {}).pending_total || 0);
+      const hotNew = P1B.hotThreads.filter(h => h.status === 'new' || h.status === 'drafted').length;
+      const total = pendingInbox + hotNew;
+      const sbBadge = $('countThreadsOpsSidebar');
+      if (sbBadge) {
+        sbBadge.style.display = total > 0 ? 'inline-flex' : 'none';
+        sbBadge.textContent = String(total);
+      }
+      const tabBadge = $('threadsLiveTabBadge');
+      if (tabBadge && total > 0) {
+        tabBadge.style.display = 'inline-flex';
+        tabBadge.textContent = String(total);
+      }
+    }
+
+    window.toggleNotifCenter = async (ev) => {
+      if (ev) ev.stopPropagation();
+      const panel = $('notifCenterPanel');
+      if (!panel) return;
+      P1B.panelOpen = !P1B.panelOpen;
+      panel.style.display = P1B.panelOpen ? 'block' : 'none';
+      if (P1B.panelOpen) {
+        renderNotifCenterList();
+        try {
+          const res = await req('/api/notifications?limit=45');
+          P1B.notifications = res.items || [];
+          P1B.unreadCount = Number(res.unread_count || 0);
+          paintNotifBell();
+        } catch (_) {}
+      }
+    };
+
+    document.addEventListener('click', (ev) => {
+      if (!P1B.panelOpen) return;
+      const wrap = $('notifBellWrap');
+      if (wrap && !wrap.contains(ev.target)) {
+        P1B.panelOpen = false;
+        const panel = $('notifCenterPanel');
+        if (panel) panel.style.display = 'none';
+      }
+    });
+
+    window.setNotifFilter = (f) => {
+      P1B.notifFilter = f;
+      document.querySelectorAll('#notifFilterBar .notif-filter-chip').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-nf') === f);
+      });
+      renderNotifCenterList();
+    };
+
+    function renderNotifCenterList() {
+      const box = $('notifCenterList');
+      if (!box) return;
+      let list = P1B.notifications.slice();
+      if (P1B.notifFilter === 'unread') list = list.filter(n => !n.is_read);
+      else if (P1B.notifFilter === 'threads') list = list.filter(n => ['comment_new', 'comment_priority', 'hot_thread_fresh'].includes(n.category));
+      else if (P1B.notifFilter === 'system') list = list.filter(n => ['auto_post_ok', 'auto_post_fail', 'dom_drift', 'checkpoint'].includes(n.category));
+
+      if (!list.length) {
+        box.innerHTML = `<div style="padding:24px 14px;text-align:center;color:var(--text-dim);font-size:12px;">Không có thông báo nào trong mục này.</div>`;
+        return;
+      }
+      box.innerHTML = list.map(n => `
+        <div class="notif-row-item ${n.is_read ? '' : 'unread'} sev-${p1bEsc(n.severity || 'info')}" onclick="onNotifItemClick('${p1bEsc(n.id)}')">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <strong style="font-size:12.2px;color:var(--text);line-height:1.35;">${p1bEsc(n.title)}</strong>
+            <span style="font-size:10.5px;color:var(--text-dim);white-space:nowrap;">${p1bEsc(p1bRelTime(n.created_at))}</span>
+          </div>
+          ${n.body ? `<div style="font-size:11.5px;color:var(--text-muted);line-height:1.4;">${p1bEsc(n.body)}</div>` : ''}
+        </div>
+      `).join('');
+    }
+
+    window.markAllNotifsRead = async () => {
+      try {
+        const res = await req('/api/notifications/read', { method: 'POST', body: JSON.stringify({}) });
+        P1B.notifications = res.items || P1B.notifications.map(n => ({ ...n, is_read: true }));
+        P1B.unreadCount = Number(res.unread_count || 0);
+        paintNotifBell();
+      } catch (e) { toast(e.message); }
+    };
+
+    window.onNotifItemClick = async (nid) => {
+      const n = P1B.notifications.find(x => x.id === nid);
+      if (n && !n.is_read) {
+        n.is_read = true;
+        P1B.unreadCount = Math.max(0, P1B.unreadCount - 1);
+        paintNotifBell();
+        req('/api/notifications/read', { method: 'POST', body: JSON.stringify({ id: nid }) }).catch(() => {});
+      }
+      P1B.panelOpen = false;
+      if ($('notifCenterPanel')) $('notifCenterPanel').style.display = 'none';
+      if (!n) return;
+
+      if (['dom_drift', 'checkpoint'].includes(n.category) && (!n.profile_id)) {
+        if (typeof switchHubPillar === 'function') switchHubPillar('fleet');
+        return;
+      }
+      const targetPid = n.profile_id || ((STATE.profiles || [])[0]?.id || '');
+      if (targetPid && typeof selectShopSubtabFromSidebar === 'function') {
+        selectShopSubtabFromSidebar(targetPid, 'mod_threads');
+      }
+      if (n.meta?.post_id && typeof openSidePeek === 'function' && n.category === 'auto_post_fail') {
+        setTimeout(() => openSidePeek(n.meta.post_id), 180);
+      }
+    };
+
+    function popLiveNotifToast(notif) {
+      const stack = $('liveNotifToastStack');
+      if (!stack || !notif) return;
+      const card = document.createElement('div');
+      card.className = `live-notif-card sev-${notif.severity || 'info'}`;
+      card.innerHTML = `
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+          <strong style="font-size:12.5px;color:#f8fafc;line-height:1.35;">${p1bEsc(notif.title)}</strong>
+          <span style="font-size:11px;color:var(--text-dim);cursor:pointer;" onclick="event.stopPropagation();this.closest('.live-notif-card').remove();">✕</span>
+        </div>
+        ${notif.body ? `<div style="font-size:11.5px;color:#cbd5e1;margin-top:4px;line-height:1.4;">${p1bEsc(notif.body.slice(0, 150))}</div>` : ''}
+      `;
+      card.onclick = () => {
+        card.remove();
+        onNotifItemClick(notif.id);
+      };
+      stack.prepend(card);
+      while (stack.children.length > 4) stack.lastElementChild.remove();
+      setTimeout(() => { if (card.parentNode) card.remove(); }, 8500);
+    }
+
+    function bindPhase1BSSE() {
+      if (P1B.sseBound) return;
+      P1B.sseBound = true;
+      const es = new EventSource('/api/events');
+      es.addEventListener('notification_created', (ev) => {
+        if (!CURRENT_USER) return;
+        try {
+          const payload = JSON.parse(ev.data || '{}');
+          const notif = payload.data || payload;
+          if (!notif || !notif.id) return;
+          if (!P1B.notifications.some(x => x.id === notif.id)) {
+            P1B.notifications.unshift(notif);
+            if (!notif.is_read) P1B.unreadCount += 1;
+          }
+          const bell = $('notifBellBtn');
+          if (bell) {
+            bell.classList.remove('ringing');
+            void bell.offsetWidth;
+            bell.classList.add('ringing');
+          }
+          paintNotifBell();
+          popLiveNotifToast(notif);
+        } catch (_) {}
+      });
+      es.addEventListener('hot_threads_updated', () => {
+        if (!CURRENT_USER) return;
+        if (SHOP_SUBTAB === 'mod_threads' && CURRENT_PAGE) loadPhase1BThreadsData(CURRENT_PAGE);
+      });
+      es.addEventListener('threads_comments_updated', () => {
+        if (!CURRENT_USER) return;
+        if (SHOP_SUBTAB === 'mod_threads' && CURRENT_PAGE) loadPhase1BThreadsData(CURRENT_PAGE);
+      });
+      es.addEventListener('quotas_updated', () => {
+        if (!CURRENT_USER) return;
+        loadData();
+      });
+    }
+
+    window.openThreadsOpsQuickNav = () => {
+      const curShop = (STATE.profiles || []).find(p => p.id === CURRENT_PAGE);
+      const targetShop = curShop || (STATE.profiles || []).find(p => (p.channels || []).some(c => c.platform === 'threads')) || (STATE.profiles || [])[0];
+      if (!targetShop) {
+        toast('Chưa có Dự án Content nào. Hãy tạo Dự án trước.');
+        return;
+      }
+      if (typeof selectShopSubtabFromSidebar === 'function') {
+        selectShopSubtabFromSidebar(targetShop.id, 'mod_threads');
+      }
+    };
+
+    // Hook into loadData completion so STATE.notifications & quotas stay synced
+    if (typeof window.loadData === 'function') {
+      const _origLoadData = window.loadData;
+      window.loadData = async function (...args) {
+        const out = await _origLoadData.apply(this, args);
+        syncPhase1BFromState();
+        bindPhase1BSSE();
+        return out;
+      };
+    }
+    setTimeout(() => { syncPhase1BFromState(); bindPhase1BSSE(); }, 600);
+
+    // =========================================================================
+    // COMPACT 2-ZONE "VẬN HÀNH THREADS" WORKSPACE
+    //   Zone 1: Hàng đợi bài Wall (Preview ảnh/clip + Topic Tag + Tầng 2 + nút "Đăng ngay")
+    //   Zone 2: Hộp thư Comment & Hot Thread (Trái: Nội dung gốc + Tuổi bài | Phải: Reply sửa được + "Bắn Reply 1-click")
+    // =========================================================================
+
+    async function loadPhase1BThreadsData(pid) {
+      if (!pid) return;
+      P1B.loadingPid = pid;
+      try {
+        const [cmtRes, hotRes, quotaRes] = await Promise.all([
+          req(`/api/threads/comments?profile_id=${encodeURIComponent(pid)}&limit=100`).catch(() => ({ comments: [] })),
+          req(`/api/threads/hot-feed?profile_id=${encodeURIComponent(pid)}&status=all&limit=80`).catch(() => ({ items: [] })),
+          req(`/api/quotas?profile_id=${encodeURIComponent(pid)}`).catch(() => ({ quotas: [], scheduler: {} })),
+        ]);
+        P1B.comments = cmtRes.comments || [];
+        P1B.hotThreads = hotRes.items || [];
+        if (Array.isArray(quotaRes.quotas) && quotaRes.quotas.length) P1B.quotas = quotaRes.quotas;
+        if (quotaRes.scheduler) P1B.scheduler = quotaRes.scheduler;
+        paintThreadsSidebarCounter();
+        if (SHOP_SUBTAB === 'mod_threads' && CURRENT_PAGE === pid) {
+          paintThreadsUnifiedInbox(pid);
+          paintThreadsOpsHeaderSummary(pid);
+        }
+      } catch (_) {}
+    }
+
+    function _resolvePostMediaPreview(p) {
+      const mList = Array.isArray(p.media) ? p.media : [];
+      const first = mList[0] || null;
+      if (first) {
+        const rawUrl = first.thumb_url || first.url || (first.path ? `/api/image?path=${encodeURIComponent(first.path)}` : '');
+        const isVid = first.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(rawUrl);
+        if (rawUrl) {
+          if (isVid) {
+            return `<div class="p1b-media-thumb"><video src="${p1bEsc(rawUrl)}" muted preload="metadata"></video><span class="p1b-media-badge">▶ CLIP</span></div>`;
+          }
+          return `<div class="p1b-media-thumb"><img src="${p1bEsc(rawUrl)}" alt="media" loading="lazy">${mList.length > 1 ? `<span class="p1b-media-badge">+${mList.length}</span>` : ''}</div>`;
+        }
+      }
+      if (p.image_path) {
+        const u = p.image_path.startsWith('/') || p.image_path.startsWith('http') ? p.image_path : `/api/image?path=${encodeURIComponent(p.image_path)}`;
+        return `<div class="p1b-media-thumb"><img src="${p1bEsc(u)}" alt="media" loading="lazy"></div>`;
+      }
+      return `<div class="p1b-media-thumb"><span>📝 TEXT</span></div>`;
+    }
+
+    function paintThreadsOpsHeaderSummary(pid) {
+      const stripEl = $('p1bQuotaQuickSummary');
+      if (!stripEl) return;
+      const thQuotas = (P1B.quotas || []).filter(q => (!q.profile_id || q.profile_id === pid) && q.platform === 'threads');
+      const q0 = thQuotas[0];
+      if (!q0) {
+        stripEl.textContent = 'Quota mặc định: 6 bài/ngày · 30 reply/ngày · cách 3 phút';
+        return;
+      }
+      stripEl.innerHTML = `Bài hôm nay: <b style="color:#93c5fd;">${q0.posts_today || 0}/${q0.max_posts_day}</b> · Reply: <b style="color:#fcd34d;">${q0.replies_today || 0}/${q0.max_replies_day}</b> · Giãn cách: <b>${q0.min_reply_gap_min}p</b>`;
+    }
+
+    window.renderThreadsModuleView = function () {
+      const shop = (STATE.profiles || []).find(x => x.id === CURRENT_PAGE);
+      if (!shop) return;
+      const mount = $('dbViewMount');
+      if (!mount) return;
+
+      const thChannels = (shop.channels || []).filter(c => c.platform === 'threads' && c.active !== false);
+      const primaryTh = thChannels[0] || null;
+      const allDevs = STATE.devices || [];
+      const shopDevs = allDevs.filter(d => d.profile_id === shop.id || thChannels.some(c => c.device_id && c.device_id === d.device_id));
+      const checkpointDev = shopDevs.find(d => d.auth_state === 'checkpoint');
+      const onlineThDev = shopDevs.find(d => d.is_online) || allDevs.find(d => d.is_online && ((d.accounts || {}).threads || d.active_platform === 'threads'));
+
+      const allThPosts = (STATE.all_posts || STATE.posts || [])
+        .filter(p => p.profile_id === shop.id && p.platform === 'threads')
+        .sort((a, b) => `${a.scheduled_date || ''} ${a.scheduled_time || ''}`.localeCompare(`${b.scheduled_date || ''} ${b.scheduled_time || ''}`));
+
+      const queuePosts = allThPosts.filter(p => p.status !== 'posted');
+      const postedPosts = allThPosts.filter(p => p.status === 'posted');
+      const shownPosts = P1B.wallFilter === 'posted' ? postedPosts : (P1B.wallFilter === 'all' ? allThPosts : queuePosts);
+
+      const wallHtml = shownPosts.map(p => {
+        const refTxt = typeof _formatPostRef === 'function' ? _formatPostRef(p, shop) : (p.ref_code ? `#${p.ref_code}` : p.id);
+        const pm = p.platform_meta || {};
+        const parts = Array.isArray(pm.thread_parts) ? pm.thread_parts.filter(Boolean) : [];
+        const topicTag = (pm.topic_tag || '').trim();
+        const stMeta = STATUS_MAP[p.status] || { label: p.status };
+        const ch = thChannels.find(c => c.id === p.channel_id) || primaryTh;
+        const capText = (p.caption || p.title || '(Chưa có nội dung Tầng 1)').trim();
+
+        return `
+          <div class="p1b-wall-row">
+            <div onclick="openSidePeek('${p1bEsc(p.id)}')" style="cursor:pointer;">
+              ${_resolvePostMediaPreview(p)}
+            </div>
+            <div style="min-width:0;cursor:pointer;" onclick="openSidePeek('${p1bEsc(p.id)}')">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                <span class="ref-code-pill" onclick="copyRefCode('${p1bEsc(refTxt)}','${p1bEsc(refTxt)}',event)">${p1bEsc(refTxt)}</span>
+                <strong style="font-size:12px;color:var(--text);">${p1bEsc(ch ? ch.name : '@threads')}</strong>
+                <span class="pill" style="font-size:10.5px;background:rgba(59,130,246,0.16);color:#93c5fd;">
+                  🏷️ ${topicTag ? p1bEsc(topicTag) : '<em style="opacity:0.7;">Chưa gắn Topic Tag</em>'}
+                </span>
+                ${parts.length ? `<span class="pill" style="font-size:10.5px;background:rgba(139,92,246,0.18);color:#ddd6fe;">🧵 ${parts.length + 1} tầng</span>` : ''}
+                <span class="pill status-${p1bEsc(p.status)}" style="font-size:10.5px;"><span class="status-dot"></span> ${p1bEsc(stMeta.label)}</span>
+                <span style="font-size:11px;color:var(--text-dim);">⏰ ${p1bEsc(p.scheduled_date || '')} ${p1bEsc((p.scheduled_time || '09:00').slice(0, 5))}</span>
+              </div>
+              <div style="font-size:12.8px;color:var(--text);line-height:1.45;white-space:pre-wrap;">${p1bEsc(capText.slice(0, 230))}${capText.length > 230 ? '…' : ''}</div>
+              ${parts.length
+                ? `<div class="p1b-tier2-box"><strong>↳ Tầng 2:</strong> ${p1bEsc(parts[0].slice(0, 170))}${parts[0].length > 170 ? '…' : ''}${parts.length > 1 ? ` <span style="opacity:0.75;">(+${parts.length - 1} tầng nữa)</span>` : ''}</div>`
+                : `<div style="font-size:11px;color:var(--text-dim);margin-top:3px;">↳ Chưa có Tầng 2 (Bấm Sửa để thêm Tầng 2 giữ chân đọc / gắn CTA nhẹ)</div>`
+              }
+              ${p.auto_publish_error ? `<div style="margin-top:5px;font-size:11.2px;color:#fca5a5;background:rgba(239,68,68,0.12);padding:4px 8px;border-radius:6px;">❌ Lỗi lần đăng gần nhất: ${p1bEsc(p.auto_publish_error)}</div>` : ''}
+            </div>
+            <div style="display:flex;flex-direction:column;gap:5px;align-items:stretch;min-width:116px;" onclick="event.stopPropagation()">
+              ${p.status !== 'posted' ? `
+                <button type="button" id="btnPubNow_${p1bEsc(p.id)}" class="btn-notion primary" style="justify-content:center;padding:5px 10px;font-size:11.5px;background:#2563eb;" onclick="publishThreadsPostNow('${p1bEsc(p.id)}')">
+                  🚀 Đăng ngay
+                </button>
+              ` : (p.post_url ? `<a href="${p1bEsc(p.post_url)}" target="_blank" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;text-decoration:none;">Xem bài ↗</a>` : '')}
+              ${!['approved', 'posted'].includes(p.status) ? `
+                <button type="button" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${p1bEsc(p.id)}', event)">
+                  ✓ Duyệt hẹn giờ
+                </button>
+              ` : ''}
+              <button type="button" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;" onclick="openSidePeek('${p1bEsc(p.id)}')">
+                ✏️ Sửa bài
+              </button>
+            </div>
+          </div>
+        `;
+      }).join('') || `<div style="padding:22px;text-align:center;color:var(--text-dim);font-size:12.5px;border:1px dashed var(--border);border-radius:8px;">Không có bài Wall nào trong bộ lọc này. Bấm <b>+ Bài Wall mới</b> để lên bài Threads.</div>`;
+
+      mount.innerHTML = `
+        <div class="p1b-threads-shell">
+          ${checkpointDev ? `
+            <div class="p1b-checkpoint-banner">
+              <div>
+                <strong>🚨 PHÁT HIỆN CHECKPOINT TRÊN THIẾT BỊ: ${p1bEsc(checkpointDev.machine_label || checkpointDev.device_id)}</strong>
+                <div style="font-size:11.5px;opacity:0.9;margin-top:2px;">Auto-Scheduler 60s và nút Bắn tự động trên kênh này đã tự ngắt để bảo vệ nick. Hãy mở Chrome xử lý xong Checkpoint để hệ thống tự mở lại!</div>
+              </div>
+              <button type="button" class="btn-notion" onclick="switchHubPillar('fleet')">Mở Đội máy →</button>
+            </div>
+          ` : ''}
+
+          <!-- COMPACT OPS STATUS & QUOTA STRIP -->
+          <div class="p1b-ops-strip">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span class="pill" style="font-size:11.5px;background:${onlineThDev ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.16)'};color:${onlineThDev ? '#6ee7b7' : '#fcd34d'};">
+                ${onlineThDev ? `🟢 Chrome Online: ${p1bEsc(onlineThDev.machine_label || onlineThDev.device_id)}` : '🟠 Chưa có Chrome Threads Online'}
+              </span>
+              <span class="pill" style="font-size:11px;background:rgba(59,130,246,0.14);color:#93c5fd;">
+                ⏱ Auto-Scheduler 60s: Đang bật
+              </span>
+              <span id="p1bQuotaQuickSummary" style="font-size:11.5px;color:var(--text-muted);">Đang tải quota...</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="openQuotaConfigModal('${p1bEsc(shop.id)}')">⚙️ Quota</button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="runSchedulerTickNow()" title="Quét & tự đăng ngay các bài Đã duyệt đã tới giờ">⚡ Quét lịch ngay</button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;color:#fdba74;" onclick="triggerHotThreadHunt('${p1bEsc(shop.id)}')">🔥 Săn Hot Thread</button>
+              <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;" onclick="createNewPostForShop('${p1bEsc(shop.id)}', 'threads', '${p1bEsc(primaryTh ? primaryTh.id : '')}')">+ Bài Wall mới</button>
+            </div>
+          </div>
+
+          <!-- KHU VỰC 1: HÀNG ĐỢI BÀI WALL -->
+          <section class="p1b-zone-card" id="threadsWallQueueZone">
+            <div class="p1b-zone-head">
+              <div>
+                <strong style="font-size:14px;color:var(--text);">1️⃣ Hàng Đợi Bài Wall Threads (${queuePosts.length} chờ đăng · ${postedPosts.length} đã đăng)</strong>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Bài <b>Đã duyệt</b> đến giờ hẹn sẽ được Server tự bắn <code>inject_post</code> (<code>auto_submit=True</code>) hoặc bấm <b>🚀 Đăng ngay</b>.</div>
+              </div>
+              <div style="display:inline-flex;gap:5px;">
+                <button type="button" class="notif-filter-chip ${P1B.wallFilter === 'queue' ? 'active' : ''}" onclick="setP1BWallFilter('queue')">Hàng đợi (${queuePosts.length})</button>
+                <button type="button" class="notif-filter-chip ${P1B.wallFilter === 'posted' ? 'active' : ''}" onclick="setP1BWallFilter('posted')">Đã đăng (${postedPosts.length})</button>
+                <button type="button" class="notif-filter-chip ${P1B.wallFilter === 'all' ? 'active' : ''}" onclick="setP1BWallFilter('all')">Tất cả (${allThPosts.length})</button>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              ${wallHtml}
+            </div>
+          </section>
+
+          <!-- KHU VỰC 2: HỘP THƯ COMMENT & HOT THREAD -->
+          <section class="p1b-zone-card" id="threadsUnifiedInboxZone">
+            <div class="p1b-zone-head">
+              <div>
+                <strong style="font-size:14px;color:var(--text);">2️⃣ Hộp Thư Comment Bài Mình &amp; Hot Thread Săn Được</strong>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Trái: Nội dung gốc &amp; tuổi bài (ưu tiên <b>&lt;3h</b> &amp; hỏi Giá/Địa chỉ/IB) · Phải: Sửa nhanh reply Gemini Web / AI soạn sẵn &amp; bắn 1-click.</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                <button type="button" class="notif-filter-chip ${P1B.inboxFilter === 'actionable' ? 'active' : ''}" onclick="setP1BInboxFilter('actionable')">Cần xử lý</button>
+                <button type="button" class="notif-filter-chip ${P1B.inboxFilter === 'comments' ? 'active' : ''}" onclick="setP1BInboxFilter('comments')">💬 Comment bài mình</button>
+                <button type="button" class="notif-filter-chip ${P1B.inboxFilter === 'hot' ? 'active' : ''}" onclick="setP1BInboxFilter('hot')">🔥 Hot Thread</button>
+                <button type="button" class="notif-filter-chip ${P1B.inboxFilter === 'replied' ? 'active' : ''}" onclick="setP1BInboxFilter('replied')">✅ Đã Reply</button>
+                <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="triggerThreadsRadarScan('${p1bEsc(shop.id)}')">📡 Quét Cmt</button>
+              </div>
+            </div>
+            <div id="p1bUnifiedInboxMount" style="display:flex;flex-direction:column;gap:9px;">
+              <div style="padding:20px;text-align:center;color:var(--text-dim);font-size:12px;">Đang đồng bộ Hộp thư Comment &amp; Hot Thread...</div>
+            </div>
+          </section>
+        </div>
+      `;
+
+      refreshIcons();
+      paintThreadsOpsHeaderSummary(shop.id);
+      if (P1B.loadingPid === shop.id && (P1B.comments.length || P1B.hotThreads.length)) {
+        paintThreadsUnifiedInbox(shop.id);
+      }
+      loadPhase1BThreadsData(shop.id);
+    };
+
+    window.setP1BWallFilter = (f) => {
+      P1B.wallFilter = f;
+      renderThreadsModuleView();
+    };
+
+    window.setP1BInboxFilter = (f) => {
+      P1B.inboxFilter = f;
+      renderThreadsModuleView();
+    };
+
+    function paintThreadsUnifiedInbox(pid) {
+      const box = $('p1bUnifiedInboxMount');
+      if (!box) return;
+
+      const cmts = (P1B.comments || [])
+        .filter(c => !c.profile_id || c.profile_id === pid)
+        .map(c => ({
+          kind: 'comment',
+          id: c.id,
+          author: c.author_handle || '@khach',
+          channel: c.channel_name || '@threads',
+          content: c.comment_text || '',
+          draft: (c.status === 'replied' ? (c.final_reply || c.ai_draft_reply) : c.ai_draft_reply) || '',
+          status: c.status || 'new',
+          url: c.thread_url || '',
+          isPriority: Boolean(c.is_priority) || c.risk_level === 'medical_sales',
+          priorityKeywords: c.priority_keywords || (c.risk_level === 'medical_sales' ? 'tư vấn/giá' : ''),
+          likes: 0,
+          replies: 0,
+          age: p1bComputeAgeInfo(c, false),
+          raw: c,
+        }));
+
+      const hots = (P1B.hotThreads || [])
+        .filter(h => !h.profile_id || h.profile_id === pid)
+        .map(h => {
+          const age = p1bComputeAgeInfo(h, true);
+          return {
+            kind: 'hot',
+            id: h.id,
+            author: h.author_handle || '@threads_user',
+            channel: h.channel_handle || '',
+            content: h.content || '',
+            draft: h.drafted_reply || '',
+            status: h.status || 'new',
+            url: h.post_url || '',
+            isPriority: age.isFresh3h,
+            keywordMatched: h.keyword_matched || '',
+            likes: Number(h.likes || 0),
+            replies: Number(h.replies || 0),
+            age,
+            raw: h,
+          };
+        });
+
+      let merged = [...cmts, ...hots].filter(x => x.status !== 'ignored');
+      if (P1B.inboxFilter === 'actionable') {
+        merged = merged.filter(x => x.status !== 'replied');
+      } else if (P1B.inboxFilter === 'comments') {
+        merged = merged.filter(x => x.kind === 'comment' && x.status !== 'replied');
+      } else if (P1B.inboxFilter === 'hot') {
+        merged = merged.filter(x => x.kind === 'hot' && x.status !== 'replied');
+      } else if (P1B.inboxFilter === 'replied') {
+        merged = merged.filter(x => x.status === 'replied');
+      }
+
+      // Priority sort: buying-intent comments first, then fresh <3h Hot Threads, then drafted/newest
+      merged.sort((a, b) => {
+        const score = x =>
+          (x.kind === 'comment' && x.isPriority ? 1000 : 0) +
+          (x.kind === 'hot' && x.age.isFresh3h ? 700 : 0) +
+          (x.draft ? 200 : 0) +
+          (x.kind === 'comment' ? 100 : 0) -
+          (x.age.mins >= 0 ? Math.min(90, Math.floor(x.age.mins / 10)) : 40);
+        return score(b) - score(a);
+      });
+
+      if (!merged.length) {
+        box.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-dim);font-size:12.5px;border:1px dashed var(--border);border-radius:8px;">Hộp thư đang sạch! Bấm <b>🔥 Săn Hot Thread</b> hoặc <b>📡 Quét Cmt</b> để kéo luồng hội thoại mới về.</div>`;
+        return;
+      }
+
+      box.innerHTML = merged.map(item => {
+        const domKey = `${item.kind}_${item.id}`;
+        const isReplied = item.status === 'replied';
+        return `
+          <div class="p1b-inbox-split-row ${item.isPriority ? 'is-priority' : ''}">
+            <!-- TRÁI: NỘI DUNG GỐC + TUỔI BÀI -->
+            <div class="p1b-inbox-left">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  ${item.kind === 'comment'
+                    ? `<span class="pill" style="font-size:10.5px;background:rgba(59,130,246,0.18);color:#93c5fd;">💬 Comment bài mình</span>`
+                    : `<span class="pill" style="font-size:10.5px;background:rgba(249,115,22,0.18);color:#fdba74;">🔥 Hot Thread</span>`
+                  }
+                  <span class="pill ${item.age.isFresh3h ? 'p1b-age-fresh' : ''}" style="font-size:10.5px;">${p1bEsc(item.age.label)}</span>
+                  ${item.kind === 'comment' && item.isPriority
+                    ? `<span class="pill" style="font-size:10.5px;background:rgba(239,68,68,0.2);color:#fca5a5;font-weight:700;">💰 Hỏi: ${p1bEsc(item.priorityKeywords.toUpperCase())}</span>`
+                    : ''
+                  }
+                  ${item.kind === 'hot' && item.keywordMatched
+                    ? `<span class="pill" style="font-size:10.5px;background:rgba(16,185,129,0.15);color:#6ee7b7;">🎯 ${p1bEsc(item.keywordMatched)}</span>`
+                    : ''
+                  }
+                </div>
+                ${item.url ? `<a href="${p1bEsc(item.url)}" target="_blank" style="font-size:11px;color:#93c5fd;text-decoration:none;">Bài gốc ↗</a>` : ''}
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+                <strong style="color:var(--text);">${p1bEsc(item.author)}</strong>
+                ${item.channel ? `<span style="color:var(--text-dim);font-size:11px;">trên ${p1bEsc(item.channel)}</span>` : ''}
+                ${item.kind === 'hot' ? `<span style="color:var(--text-dim);font-size:11px;">· ❤️ ${item.likes} · 💬 ${item.replies}</span>` : ''}
+              </div>
+              <div style="font-size:12.8px;color:#e2e8f0;line-height:1.5;white-space:pre-wrap;">${p1bEsc(item.content)}</div>
+            </div>
+
+            <!-- PHẢI: REPLY GEMINI WEB / AI SOẠN SẴN (CÓ THỂ SỬA) + NÚT BẮN REPLY 1-CLICK -->
+            <div class="p1b-inbox-right">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                <span style="font-size:11px;font-weight:600;color:${item.draft ? '#a5b4fc' : 'var(--text-dim)'};">
+                  ${isReplied ? '✅ Đã bắn Reply:' : (item.draft ? '✨ Reply Gemini Web / AI soạn sẵn (sửa trực tiếp):' : '✍️ Nhập câu Reply mồi (hoặc để Gemini Web soạn qua MCP):')}
+                </span>
+                ${isReplied ? `<span class="pill status-posted" style="font-size:10px;">Đã gửi</span>` : ''}
+              </div>
+              <textarea id="p1bReplyBox_${p1bEsc(domKey)}" class="p1b-reply-textarea" placeholder="Soạn câu trả lời tự nhiên, chia sẻ giá trị chuyên môn, không spam link...">${p1bEsc(item.draft)}</textarea>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <div style="display:flex;gap:5px;">
+                  <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="saveUnifiedThreadsDraft('${item.kind}', '${p1bEsc(item.id)}')">💾 Lưu nháp</button>
+                  ${!isReplied ? `<button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;color:var(--text-dim);" onclick="ignoreUnifiedThreadsItem('${item.kind}', '${p1bEsc(item.id)}')">Bỏ qua</button>` : ''}
+                </div>
+                <button type="button" id="btnSendRep_${p1bEsc(domKey)}" class="btn-notion primary" style="padding:5px 12px;font-size:11.5px;background:#059669;border-color:#10b981;" onclick="sendUnifiedThreadsReply('${item.kind}', '${p1bEsc(item.id)}')">
+                  ⚡ Bắn Reply 1-click
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    window.publishThreadsPostNow = async (postId) => {
+      const btn = $(`btnPubNow_${postId}`);
+      const oldTxt = btn ? btn.innerHTML : '';
+      if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Đang đăng...'; }
+      try {
+        const res = await req(`/api/posts/${encodeURIComponent(postId)}/publish-now`, {
+          method: 'POST',
+          body: JSON.stringify({ wait_seconds: 30 }),
+        });
+        toast(`✅ Đã đăng bài thành công (${res.engine === 'graph_api' ? 'Graph API' : 'Chrome Extension'})!`);
+        await loadData();
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+        await loadData();
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = oldTxt; }
+      }
+    };
+
+    window.runSchedulerTickNow = async () => {
+      toast('⚡ Đang quét các bài Đã duyệt tới giờ hẹn...');
+      try {
+        const res = await req('/api/scheduler/run-now', { method: 'POST', body: JSON.stringify({ wait_seconds: 28 }) });
+        const s = res.summary || {};
+        toast(`⏱ Đã quét lịch: ${s.claimed_count || 0} bài đủ điều kiện bắn tự động.`);
+        await loadData();
+      } catch (e) { toast(`❌ ${e.message}`); }
+    };
+
+    window.triggerHotThreadHunt = async (pid) => {
+      const shop = (STATE.profiles || []).find(p => p.id === pid);
+      const defaultKw = shop?.routing_keywords || 'chăm sóc da, mụn ẩn, phục hồi da, skincare';
+      const kwInput = window.prompt('Nhập từ khóa săn Hot Thread (cách nhau dấu phẩy, để trống = quét For You feed):', defaultKw);
+      if (kwInput === null) return;
+      const keywords = kwInput.split(',').map(s => s.trim()).filter(Boolean);
+      toast('🔥 Đang gửi lệnh săn Hot Thread xuống Chrome Extension...');
+      try {
+        await req('/api/threads/radar-scan', { method: 'POST', body: JSON.stringify({ profile_id: pid, keywords, hunt_hot_feed: true }) });
+        // Also enqueue scrape_hot_feed directly if online device exists
+        const allDevs = STATE.devices || [];
+        const onlineDev = allDevs.find(d => d.is_online && d.profile_id === pid) || allDevs.find(d => d.is_online);
+        if (onlineDev) {
+          toast(`📡 Chrome (${onlineDev.machine_label || onlineDev.device_id}) đang lướt săn Hot Thread...`);
+        }
+        setTimeout(() => loadPhase1BThreadsData(pid), 3500);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.saveUnifiedThreadsDraft = async (kind, id) => {
+      const box = $(`p1bReplyBox_${kind}_${id}`);
+      const txt = (box ? box.value : '').trim();
+      if (!txt) { toast('Hãy nhập nội dung reply trước khi lưu nháp.'); return; }
+      try {
+        if (kind === 'hot') {
+          await req(`/api/threads/hot-feed/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ drafted_reply: txt, status: 'drafted' }),
+          });
+        } else {
+          await req(`/api/threads/comments/${encodeURIComponent(id)}/reply`, {
+            method: 'POST',
+            body: JSON.stringify({ reply_text: txt, action: 'draft' }),
+          });
+        }
+        toast('💾 Đã lưu nháp câu Reply!');
+        await loadPhase1BThreadsData(CURRENT_PAGE);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.ignoreUnifiedThreadsItem = async (kind, id) => {
+      try {
+        if (kind === 'hot') {
+          await req(`/api/threads/hot-feed/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ drafted_reply: '', status: 'ignored' }),
+          });
+        } else {
+          await req(`/api/threads/comments/${encodeURIComponent(id)}/reply`, {
+            method: 'POST',
+            body: JSON.stringify({ action: 'ignore' }),
+          });
+        }
+        toast('Đã ẩn khỏi danh sách cần xử lý.');
+        await loadPhase1BThreadsData(CURRENT_PAGE);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.sendUnifiedThreadsReply = async (kind, id) => {
+      const domKey = `${kind}_${id}`;
+      const box = $(`p1bReplyBox_${domKey}`);
+      const txt = (box ? box.value : '').trim();
+      if (!txt) { toast('Nội dung reply không được để trống.'); return; }
+      const btn = $(`btnSendRep_${domKey}`);
+      const oldHtml = btn ? btn.innerHTML : '';
+      if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Đang bắn...'; }
+      try {
+        if (kind === 'hot') {
+          const res = await req(`/api/threads/hot-feed/${encodeURIComponent(id)}/reply`, {
+            method: 'POST',
+            body: JSON.stringify({ reply_text: txt, profile_id: CURRENT_PAGE, wait_seconds: 24 }),
+          });
+          toast(res.submitted ? '✅ Đã bắn Reply vào Hot Thread thành công!' : `⚠️ Đã gửi lệnh nhưng chưa xác nhận đóng hộp thoại: ${res.error || ''}`);
+        } else {
+          await req(`/api/threads/comments/${encodeURIComponent(id)}/reply`, {
+            method: 'POST',
+            body: JSON.stringify({ reply_text: txt, action: 'send' }),
+          });
+          toast('✅ Đã bắn lệnh Reply comment xuống Chrome Extension!');
+        }
+        await loadPhase1BThreadsData(CURRENT_PAGE);
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = oldHtml; }
+      }
+    };
+
+    window.openQuotaConfigModal = async (pid) => {
+      const bd = $('quotaModalBackdrop');
+      const body = $('quotaModalBody');
+      if (!bd || !body) return;
+      bd.classList.add('open');
+      body.innerHTML = `<div style="padding:18px;text-align:center;color:var(--text-dim);">Đang tải cấu hình quota...</div>`;
+      try {
+        const res = await req(`/api/quotas${pid ? `?profile_id=${encodeURIComponent(pid)}` : ''}`);
+        const quotas = res.quotas || [];
+        if (!quotas.length) {
+          body.innerHTML = `<div style="padding:16px;color:var(--text-muted);font-size:12.5px;">Chưa có kênh nào trong dự án này. Hãy gắn kênh Threads/Facebook trước.</div>`;
+          return;
+        }
+        body.innerHTML = quotas.map((q, idx) => `
+          <div style="padding:12px;background:#131724;border:1px solid var(--border);border-radius:10px;display:flex;flex-direction:column;gap:9px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:13px;color:var(--text);">${p1bEsc(q.label || q.account_key)}</strong>
+                <div style="font-size:11px;color:var(--text-dim);">Hôm nay: ${q.posts_today || 0}/${q.max_posts_day} bài · ${q.replies_today || 0}/${q.max_replies_day} reply · Thiết bị: ${p1bEsc(q.device_label || 'Tự động')}</div>
+              </div>
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:#93c5fd;cursor:pointer;">
+                <input type="checkbox" id="qAuto_${idx}" ${q.auto_schedule_enabled ? 'checked' : ''}>
+                Tự đăng 60s
+              </label>
+            </div>
+            ${q.is_circuit_broken ? `<div style="font-size:11.5px;color:#fca5a5;background:rgba(239,68,68,0.14);padding:6px 9px;border-radius:6px;">🚨 Đang ngắt bảo vệ: ${p1bEsc(q.paused_reason || 'CHECKPOINT')}</div>` : ''}
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;">
+              <div>
+                <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px;">Max bài/ngày</label>
+                <input id="qMaxP_${idx}" type="number" min="0" max="100" class="brand-input" value="${q.max_posts_day}">
+              </div>
+              <div>
+                <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px;">Max reply/ngày</label>
+                <input id="qMaxR_${idx}" type="number" min="0" max="300" class="brand-input" value="${q.max_replies_day}">
+              </div>
+              <div>
+                <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px;">Giãn cách reply (phút)</label>
+                <input id="qGap_${idx}" type="number" min="0" max="240" class="brand-input" value="${q.min_reply_gap_min}">
+              </div>
+            </div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <input id="qPause_${idx}" class="brand-input" style="flex:1;font-size:11.5px;" placeholder="Ghi chú tạm dừng (để trống = chạy bình thường)" value="${p1bEsc(q.paused_reason || '')}">
+              <button type="button" class="btn-notion primary" style="padding:5px 12px;font-size:11.5px;" onclick="saveQuotaRow('${p1bEsc(q.account_key)}', '${p1bEsc(q.profile_id || '')}', ${idx})">Lưu</button>
+            </div>
+          </div>
+        `).join('');
+      } catch (e) {
+        body.innerHTML = `<div style="padding:14px;color:#fca5a5;">${p1bEsc(e.message)}</div>`;
+      }
+    };
+
+    window.closeQuotaConfigModal = () => {
+      $('quotaModalBackdrop')?.classList.remove('open');
+    };
+
+    window.saveQuotaRow = async (accountKey, profileId, idx) => {
+      try {
+        await req('/api/quotas', {
+          method: 'POST',
+          body: JSON.stringify({
+            account_key: accountKey,
+            profile_id: profileId,
+            max_posts_day: Number($(`qMaxP_${idx}`)?.value || 6),
+            max_replies_day: Number($(`qMaxR_${idx}`)?.value || 25),
+            min_reply_gap_min: Number($(`qGap_${idx}`)?.value || 3),
+            auto_schedule_enabled: Boolean($(`qAuto_${idx}`)?.checked),
+            paused_reason: ($(`qPause_${idx}`)?.value || '').trim(),
+          }),
+        });
+        toast('✅ Đã lưu cấu hình Quota & Tự đăng!');
+        await loadPhase1BThreadsData(CURRENT_PAGE);
+      } catch (e) { toast(e.message); }
+    };
+  </script>
 </body>
 </html>
