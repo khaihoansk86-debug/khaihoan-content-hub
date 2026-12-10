@@ -1,0 +1,34 @@
+services:
+  content-hub:
+    build:
+      context: .
+      target: hub
+    container_name: khaihoan-content-hub
+    restart: unless-stopped
+    ports:
+      - "${CONTENT_HUB_PORT:-8896}:8896"
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - CONTENT_HUB_HOST=0.0.0.0
+      - CONTENT_HUB_PORT=8896
+      - CONTENT_HUB_DB=/app/data/content_hub.sqlite
+      - CONTENT_HUB_AUTO_SCHEDULER=${CONTENT_HUB_AUTO_SCHEDULER:-1}
+    volumes:
+      - ./data:/app/data
+      - ./uploads:/app/uploads
+
+  cloudflared:
+    build:
+      context: .
+      target: tunnel
+    container_name: khaihoan-cloudflared
+    restart: unless-stopped
+    depends_on:
+      - content-hub
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
