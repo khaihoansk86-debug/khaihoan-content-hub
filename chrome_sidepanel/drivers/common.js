@@ -97,32 +97,39 @@
     return null;
   }
 
+  async function fetchMediaViaBackground(mf, authToken) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("Quá thời gian tải media qua Service Worker (20s)")), 20000);
+      try {
+        chrome.runtime.sendMessage({ action: "FETCH_MEDIA_BLOB", mf, authToken }, resp => {
+          clearTimeout(timer);
+          if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+          if (!resp || !resp.ok || !resp.base64) return reject(new Error(resp?.error || "Không tải được media"));
+          const raw = atob(resp.base64);
+          const arr = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+          resolve({ blob: new Blob([arr], { type: resp.mime || "" }), mime: resp.mime || "" });
+        });
+      } catch (e) {
+        clearTimeout(timer);
+        reject(e);
+      }
+    });
+  }
+
   async function injectMediaFiles(filesToLoad, authToken, customSelector, opts = {}) {
     const notes = [];
     if (!Array.isArray(filesToLoad) || !filesToLoad.length) return notes;
     try {
       const dt = new DataTransfer();
       let loadedCount = 0;
-      const fetchOpts = authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {};
       for (const mf of filesToLoad) {
-        let resp = null;
-        // Local-first Eagle SSD load (zero LAN bandwidth for heavy MP4/MOV videos!)
-        if (mf.local_eagle_url) {
-          try {
-            const locResp = await fetch(mf.local_eagle_url);
-            if (locResp && locResp.ok) resp = locResp;
-          } catch (_) {}
-        }
-        if (!resp) {
-          if (!mf.url) throw new Error(`Không tìm thấy file Eagle cục bộ (${mf.filename || mf.eagle_id || "media"}) trên máy này`);
-          resp = await fetch(mf.url, fetchOpts);
-        }
-        if (!resp.ok) throw new Error(`Không tải được media (${resp.status})`);
-        const blob = await resp.blob();
+        // Fetch via Extension Service Worker (bypasses Chrome HTTPS->localhost Private Network Access blocks!)
+        const { blob, mime } = await fetchMediaViaBackground(mf, authToken);
         const fname = mf.filename || (mf.type === "video" ? "video.mp4" : "media.jpg");
         const ext = (fname.split(".").pop() || "").toLowerCase();
-        const fallbackMime = ext === "mp4" ? "video/mp4" : (ext === "mov" ? "video/quicktime" : (ext === "webm" ? "video/webm" : "image/jpeg"));
-        dt.items.add(new File([blob], fname, { type: blob.type || fallbackMime }));
+        const fallbackMime = ext === "mp4" ? "video/mp4" : (ext === "mov" ? "video/quicktime" : (ext === "webm" ? "video/webm" : (ext === "png" ? "image/png" : "image/jpeg")));
+        dt.items.add(new File([blob], fname, { type: mime || blob.type || fallbackMime }));
         loadedCount++;
       }
       const scope = opts.root || document;
@@ -152,14 +159,17 @@
   }
 
   async function waitForMediaReady(root = document, { hasVideo = false, postBtnTexts = ["post", "đăng"], timeoutMs } = {}) {
-    const maxMs = Number(timeoutMs) || (hasVideo ? 65000 : 20000);
+    const maxMs = Number(timeoutMs) || (hasVideo ? 45000 : 12000);
     const start = Date.now();
     const targets = postBtnTexts.map(t => String(t).toLowerCase().trim());
-    // Allow React a brief beat to mount preview / start upload
     await waitMs(hasVideo ? 1500 : 800);
     while (Date.now() - start < maxMs) {
       const scope = (root && document.contains(root)) ? root : (document.querySelector('div[role="dialog"]') || document);
-      const hasPreview = Boolean(
+      const bigPreviewImg = [...scope.querySelectorAll("img")].some(img => {
+        const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
+        return r.width >= 70 && r.height >= 70;
+      });
+      const hasPreview = bigPreviewImg || Boolean(
         scope.querySelector('video, img[src^="blob:"], img[src^="data:"], div[aria-label*="Remove" i], button[aria-label*="Remove" i], svg[aria-label*="Remove" i], div[aria-label*="Xóa" i]')
       );
       const hasProgress = Boolean(scope.querySelector('[role="progressbar"]'));
@@ -175,7 +185,7 @@
       if (hasPreview && !hasProgress && submitEnabled) {
         return { ready: true, elapsed_ms: Date.now() - start };
       }
-      await waitMs(600);
+      await waitMs(500);
     }
     return { ready: false, elapsed_ms: Date.now() - start, reason: hasVideo ? "video_upload_timeout" : "image_upload_timeout" };
   }

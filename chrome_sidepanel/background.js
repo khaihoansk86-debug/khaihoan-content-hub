@@ -1240,6 +1240,53 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch(() => sendResponse({}));
     return true;
   }
+  if (msg?.action === "FETCH_MEDIA_BLOB") {
+    (async () => {
+      const mf = msg.mf || {};
+      const authToken = msg.authToken || "";
+      const fetchOpts = authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {};
+      let resp = null;
+      let lastErr = "";
+      if (mf.local_eagle_url) {
+        try {
+          const locResp = await fetch(mf.local_eagle_url, {
+            signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined,
+          });
+          if (locResp && locResp.ok) resp = locResp;
+          else lastErr = `local_eagle HTTP ${locResp?.status}`;
+        } catch (e) {
+          lastErr = String(e?.message || e);
+        }
+      }
+      if (!resp && mf.url) {
+        try {
+          const remResp = await fetch(mf.url, {
+            ...fetchOpts,
+            signal: AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined,
+          });
+          if (remResp && remResp.ok) resp = remResp;
+          else lastErr = `remote HTTP ${remResp?.status}`;
+        } catch (e) {
+          lastErr = String(e?.message || e);
+        }
+      }
+      if (!resp) {
+        return { ok: false, error: lastErr || `Không tải được media (${mf.filename || mf.eagle_id || "file"})` };
+      }
+      const buf = await resp.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = "";
+      const CHUNK = 0x8000;
+      for (let i = 0; i < bytes.length; i += CHUNK) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CHUNK));
+      }
+      const mime = resp.headers.get("content-type") || "";
+      return { ok: true, base64: btoa(bin), mime, size: bytes.length };
+    })()
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
   if (msg?.action === "REPORT_DOM_DRIFT") {
     getCfg().then(cfg => {
       fetch("http://127.0.0.1:8897/_local/hub/dom-drift", {
