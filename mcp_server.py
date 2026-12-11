@@ -2717,7 +2717,8 @@ async def api_channel_credentials_set(request):
         is_mgr = auth.can_manage_profiles(user)
         if not is_mgr and (body.get("access_token") or body.get("clear_token")):
             return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được gắn/xóa System User Access Token."}, status_code=403)
-        res = hub.set_channel_credentials(
+        res = await asyncio.to_thread(
+            hub.set_channel_credentials,
             profile_id=pid,
             channel_id=cid,
             page_id=body.get("page_id") if "page_id" in body else None,
@@ -2726,6 +2727,9 @@ async def api_channel_credentials_set(request):
             reply_mode=body.get("reply_mode") if "reply_mode" in body else None,
             persona=body.get("persona") if "persona" in body else None,
             device_id=body.get("device_id") if "device_id" in body else None,
+            app_id=str(body.get("app_id") or "") if is_mgr else "",
+            app_secret=str(body.get("app_secret") or "") if is_mgr else "",
+            resolve_user_token=bool(body.get("resolve_user_token")) if is_mgr else False,
         )
         hub.log_activity(user["display_name"], "channel_config", "profile", pid, f"Cập nhật cấu hình kênh {cid}", user_id=user["id"])
         await broadcast_event("profiles_updated", res)
@@ -3099,10 +3103,14 @@ async def api_routing_bm_upsert(request):
         body = await request.json()
         res = await asyncio.to_thread(
             hub.upsert_meta_bm_connection,
-            label=str(body.get("label") or "Meta Business Manager Tổng"),
+            label=str(body.get("label") or "Facebook User Access Token"),
             access_token=str(body.get("access_token") or ""),
             bm_id=str(body.get("id") or ""),
             sync_now=bool(body.get("sync_now", True)),
+            app_id=str(body.get("app_id") or ""),
+            app_secret=str(body.get("app_secret") or ""),
+            target_profile_id=str(body.get("target_profile_id") or ""),
+            assign_unmatched_to_target=bool(body.get("assign_unmatched_to_target", False)),
         )
         sync_info = res.get("sync") or {}
         hub.log_activity(
@@ -3128,7 +3136,13 @@ async def api_routing_bm_sync(request):
         return JSONResponse({"error": "Chỉ Admin hoặc Manager mới được đồng bộ Fanpage từ Meta BM."}, status_code=403)
     try:
         bm_id = request.path_params["bm_id"]
-        res = await asyncio.to_thread(hub.sync_meta_bm_pages, bm_id)
+        body = await request.json() if await request.body() else {}
+        res = await asyncio.to_thread(
+            hub.sync_meta_bm_pages,
+            bm_id,
+            str(body.get("target_profile_id") or ""),
+            bool(body.get("assign_unmatched_to_target", False)),
+        )
         hub.log_activity(user["display_name"], "bm_sync", "meta_bm", bm_id, f"Đồng bộ {res['pages_discovered']} Fanpage từ BM", user_id=user["id"])
         await broadcast_event("profiles_updated", res)
         await broadcast_event("devices_updated", res)
@@ -4409,7 +4423,7 @@ async def api_post_publish_now(request):
             and body.get("force_mode") != "extension"
         )
         target_dev, chk_dev = hub.resolve_owning_device_for_channel(post, all_devs, prof)
-        if chk_dev:
+        if chk_dev and not has_fb_api:
             msg = f"🚨 Thiết bị '{chk_dev.get('machine_label') or chk_dev['device_id']}' đang dính CHECKPOINT — Hệ thống tự ngắt đăng bài để bảo vệ tài khoản!"
             return JSONResponse({"error": msg, "checkpoint_blocked": True}, status_code=423)
 
@@ -4424,9 +4438,10 @@ async def api_post_publish_now(request):
             profile_id=post["profile_id"],
             platform_name=post["platform"],
             channel_id=post.get("channel_id", ""),
-            device_id=eff_dev_id,
+            device_id="" if has_fb_api else eff_dev_id,
             action_kind="post",
             enforce_enabled=False,
+            ignore_device_checkpoint=has_fb_api,
         )
         if not ok_q:
             return JSONResponse({"error": q_reason, "quota_blocked": True}, status_code=429)

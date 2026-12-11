@@ -491,6 +491,10 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE threads_hot_feed ADD COLUMN reply_error TEXT DEFAULT ''",
         "ALTER TABLE social_comments_inbox ADD COLUMN is_priority INTEGER DEFAULT 0",
         "ALTER TABLE social_comments_inbox ADD COLUMN priority_keywords TEXT DEFAULT ''",
+        "ALTER TABLE meta_bm_connections ADD COLUMN app_id TEXT DEFAULT ''",
+        "ALTER TABLE meta_bm_connections ADD COLUMN token_kind TEXT DEFAULT 'user_token'",
+        "ALTER TABLE meta_bm_connections ADD COLUMN owner_name TEXT DEFAULT ''",
+        "ALTER TABLE meta_bm_connections ADD COLUMN token_expires_at TEXT DEFAULT ''",
     ):
         try:
             conn.execute(alter_sql)
@@ -4595,6 +4599,132 @@ def _get_raw_profile_channels(profile_id: str, db_path: Path = DB_PATH) -> tuple
     return row["id"], row["name"], chs
 
 
+def exchange_fb_long_lived_user_token(
+    user_token: str,
+    app_id: str,
+    app_secret: str,
+) -> dict[str, Any]:
+    """
+    Exchange a short-lived Meta User Access Token (1-2h) into a 60-day Long-Lived User Token.
+    When `/v21.0/me/accounts` is called with a Long-Lived User Token, Meta issues NEVER-EXPIRING
+    child Page Access Tokens (`expires_at = 0`) for every managed Fanpage.
+    """
+    clean_tok = (user_token or "").strip()
+    clean_aid = (app_id or "").strip()
+    clean_sec = (app_secret or "").strip()
+    if not clean_tok or not clean_aid or not clean_sec:
+        raise ValueError("Cần đủ User Access Token, App ID và App Secret để đổi sang Long-Lived Token.")
+    resp = _graph_api_request(
+        "https://graph.facebook.com/v21.0/oauth/access_token",
+        method="GET",
+        form_fields={
+            "grant_type": "fb_exchange_token",
+            "client_id": clean_aid,
+            "client_secret": clean_sec,
+            "fb_exchange_token": clean_tok,
+        },
+    )
+    new_tok = str(resp.get("access_token") or "").strip()
+    if not new_tok:
+        raise RuntimeError("Meta Graph API không trả về Long-Lived Access Token mới.")
+    expires_in = int(resp.get("expires_in") or 0)
+    exp_iso = (
+        (dt.datetime.now() + dt.timedelta(seconds=expires_in)).isoformat(timespec="seconds")
+        if expires_in > 0
+        else "never"
+    )
+    return {
+        "access_token": new_tok,
+        "expires_in": expires_in,
+        "expires_at": exp_iso,
+        "token_kind": "user_long_lived",
+    }
+
+
+def _resolve_fb_page_from_user_or_page_token(
+    raw_token: str,
+    target_page_id: str = "",
+    target_channel_name: str = "",
+    app_id: str = "",
+    app_secret: str = "",
+) -> dict[str, str]:
+    """
+    Accept either a Facebook User Access Token OR a direct Page Access Token:
+    - Optional `app_id` + `app_secret` first exchanges User Token -> Long-Lived User Token -> Never-Expiring Page Token.
+    - Queries `/v21.0/me/accounts` to extract the exact child `Page Access Token` + numeric `page_id` matching
+      `target_page_id` or `target_channel_name`.
+    - Falls back to `/v21.0/me` if `raw_token` is already a single Fanpage's Page Access Token.
+    """
+    tok = (raw_token or "").strip()
+    if not tok:
+        return {}
+    token_kind = "page_or_user_token"
+    if (app_id or "").strip() and (app_secret or "").strip():
+        ex = exchange_fb_long_lived_user_token(tok, app_id, app_secret)
+        tok = ex["access_token"]
+        token_kind = "page_never_expire"
+
+    want_pid = (target_page_id or "").strip()
+    want_norm = _norm_ascii_text(target_channel_name or "")
+
+    try:
+        resp = _graph_api_request(
+            "https://graph.facebook.com/v21.0/me/accounts",
+            method="GET",
+            form_fields={"fields": "id,name,access_token,link", "limit": "100", "access_token": tok},
+        )
+        pages = resp.get("data") if isinstance(resp.get("data"), list) else []
+    except Exception:
+        pages = []
+
+    if pages:
+        chosen = None
+        if want_pid:
+            chosen = next((p for p in pages if str(p.get("id") or "").strip() == want_pid), None)
+        if not chosen and want_norm:
+            chosen = next((p for p in pages if _norm_ascii_text(str(p.get("name") or "")) == want_norm), None)
+        if not chosen and want_norm:
+            chosen = next(
+                (
+                    p for p in pages
+                    if want_norm in _norm_ascii_text(str(p.get("name") or ""))
+                    or _norm_ascii_text(str(p.get("name") or "")) in want_norm
+                ),
+                None,
+            )
+        if not chosen and len(pages) == 1:
+            chosen = pages[0]
+        if chosen:
+            return {
+                "page_id": str(chosen.get("id") or want_pid).strip(),
+                "page_name": str(chosen.get("name") or "").strip(),
+                "access_token": str(chosen.get("access_token") or tok).strip(),
+                "token_kind": token_kind if token_kind == "page_never_expire" else "page_from_user_token",
+            }
+
+    # Check if raw_token is already a direct Page Access Token
+    try:
+        me = _graph_api_request(
+            "https://graph.facebook.com/v21.0/me",
+            method="GET",
+            form_fields={"fields": "id,name,category", "access_token": tok},
+        )
+        if me.get("id") and (me.get("category") or not pages):
+            # Only overwrite page_id from /me if it's actually a Page (has category) or matches want_pid
+            me_id = str(me["id"]).strip()
+            if me.get("category") or (want_pid and me_id == want_pid) or not want_pid:
+                return {
+                    "page_id": me_id if (me.get("category") or not want_pid) else want_pid,
+                    "page_name": str(me.get("name") or "").strip(),
+                    "access_token": tok,
+                    "token_kind": "page_token",
+                }
+    except Exception:
+        pass
+
+    return {"page_id": want_pid, "access_token": tok, "token_kind": token_kind}
+
+
 def set_channel_credentials(
     profile_id: str,
     channel_id: str,
@@ -4604,23 +4734,50 @@ def set_channel_credentials(
     reply_mode: str | None = None,
     persona: str | None = None,
     device_id: str | None = None,
+    app_id: str = "",
+    app_secret: str = "",
+    resolve_user_token: bool = False,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    """Update per-channel Meta System User Token / Threads Token, Page ID, Reply Mode (autopilot|copilot), or Persona without exposing raw tokens."""
+    """Update per-channel Meta User/Page Token / Threads Token, Page ID, Reply Mode (autopilot|copilot), or Persona without exposing raw tokens."""
     pid, _, chs = _get_raw_profile_channels(profile_id, db_path=db_path)
     found = False
     for ch in chs:
         if str(ch.get("id") or "") == str(channel_id).strip():
             found = True
-            if page_id is not None:
-                clean_pid = str(page_id).strip()
-                ch["page_id"] = clean_pid
-                if clean_pid:
-                    ch["asset_id"] = clean_pid
+            eff_pid = str(page_id).strip() if page_id is not None else str(ch.get("page_id") or ch.get("asset_id") or "").strip()
             if clear_token:
                 ch["access_token"] = ""
+                ch["token_kind"] = ""
+                if page_id is not None:
+                    ch["page_id"] = eff_pid
+                    if eff_pid:
+                        ch["asset_id"] = eff_pid
             elif access_token is not None and str(access_token).strip():
-                ch["access_token"] = str(access_token).strip()
+                raw_tok = str(access_token).strip()
+                if ch.get("platform") == "fb" and (resolve_user_token or bool(app_id and app_secret) or not eff_pid):
+                    resolved = _resolve_fb_page_from_user_or_page_token(
+                        raw_tok,
+                        target_page_id=eff_pid,
+                        target_channel_name=str(ch.get("name") or ""),
+                        app_id=app_id,
+                        app_secret=app_secret,
+                    )
+                    if resolved.get("access_token"):
+                        raw_tok = resolved["access_token"]
+                    if resolved.get("page_id"):
+                        eff_pid = resolved["page_id"]
+                    if resolved.get("token_kind"):
+                        ch["token_kind"] = resolved["token_kind"]
+                ch["access_token"] = raw_tok
+                if eff_pid or page_id is not None:
+                    ch["page_id"] = eff_pid
+                    if eff_pid:
+                        ch["asset_id"] = eff_pid
+            elif page_id is not None:
+                ch["page_id"] = eff_pid
+                if eff_pid:
+                    ch["asset_id"] = eff_pid
             if reply_mode is not None:
                 rm = str(reply_mode).strip().lower()
                 if rm in ("autopilot", "copilot"):
@@ -4701,21 +4858,57 @@ def _graph_api_request(
 
 
 def _resolve_local_media_bytes_for_api(m: dict[str, Any]) -> tuple[str, bytes, str] | None:
-    """Resolve local uploaded image/video bytes (or Eagle local server file) when publishing directly via Graph API."""
+    """
+    Resolve uploaded image/video bytes on Xeon Server (from Mac/Windows disk upload `/api/media/...`,
+    relative upload path, Eagle synced media, or local disk path) for direct Meta Graph API upload.
+    """
     import mimetypes
+    import re
     import media as _media_mod
 
-    rel_or_url = str(m.get("path") or m.get("url") or "").strip()
-    if rel_or_url.startswith("/api/media/"):
-        rel = rel_or_url[len("/api/media/"):]
+    def _finalize_file(fpath: Path) -> tuple[str, bytes, str]:
+        raw_bytes = fpath.read_bytes()
+        fname = fpath.name
+        fname, raw_bytes, _ = _media_mod._try_convert_heic_bytes_to_jpeg(fname, raw_bytes)
+        ext = Path(fname).suffix.lower()
+        if ext in {".heic", ".heif"}:
+            raise ValueError(
+                f"Ảnh '{fname}' đang ở định dạng iPhone .HEIC gốc chưa chuyển sang .JPG/.PNG — Meta Facebook Graph API chỉ nhận JPG, PNG, GIF, WEBP."
+            )
+        mime = mimetypes.guess_type(fname)[0] or "application/octet-stream"
+        return fname, raw_bytes, mime
+
+    # 1. Check explicit `rel_path` or `/api/media/...` URL first (100% OS & Docker container portable!)
+    candidates_rel: list[str] = []
+    if m.get("rel_path"):
+        candidates_rel.append(str(m["rel_path"]).strip().lstrip("/"))
+    for key in ("url", "path", "thumb_url"):
+        val = str(m.get(key) or "").strip()
+        if not val:
+            continue
+        if "/api/media/" in val:
+            rel = val.split("/api/media/", 1)[1].split("?", 1)[0].strip("/")
+            if rel:
+                candidates_rel.append(rel)
+        else:
+            # Rescue migrated host path ending in `uploads/YYYY-MM/filename.ext`
+            um = re.search(r"uploads[/\\](\d{4}-\d{2}[/\\][^/\\]+)$", val)
+            if um:
+                candidates_rel.append(um.group(1).replace("\\", "/"))
+
+    for rel in candidates_rel:
         fpath = _media_mod.resolve_uploaded_file(rel)
         if fpath and fpath.is_file():
-            mime = mimetypes.guess_type(fpath.name)[0] or "application/octet-stream"
-            return fpath.name, fpath.read_bytes(), mime
-    if rel_or_url and Path(rel_or_url).is_file():
-        fp = Path(rel_or_url)
-        mime = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
-        return fp.name, fp.read_bytes(), mime
+            return _finalize_file(fpath)
+
+    # 2. Direct local filesystem path if running on same host
+    raw_path = str(m.get("path") or "").strip()
+    if raw_path and not raw_path.startswith(("/api/", "http://", "https://", "eagle://")):
+        fp = Path(raw_path)
+        if fp.is_file():
+            return _finalize_file(fp)
+
+    # 3. Local Eagle library fallback (if Eagle runs on same host)
     if m.get("eagle_id"):
         try:
             lib = eagle_library_path()
@@ -4723,8 +4916,7 @@ def _resolve_local_media_bytes_for_api(m: dict[str, Any]) -> tuple[str, bytes, s
             if it_info:
                 fp = resolve_eagle_file(lib, it_info)
                 if fp and fp.is_file():
-                    mime = mimetypes.guess_type(fp.name)[0] or "application/octet-stream"
-                    return fp.name, fp.read_bytes(), mime
+                    return _finalize_file(fp)
         except Exception:
             pass
     return None
@@ -6110,58 +6302,156 @@ def upsert_meta_bm_connection(
     access_token: str = "",
     bm_id: str = "",
     sync_now: bool = True,
+    app_id: str = "",
+    app_secret: str = "",
+    target_profile_id: str = "",
+    assign_unmatched_to_target: bool = False,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    """Save 1 Meta Business Manager System User Token and optionally pull & AI-route all managed Fanpages across Projects."""
+    """
+    Save 1 Meta Facebook User Access Token (or BM System User / Page Token), optionally exchange
+    short-lived User Token -> 60-day Long-Lived User Token via `app_id` + `app_secret` so child
+    Page Access Tokens NEVER EXPIRE, and pull & route all managed Fanpages across Projects.
+    """
     now = _now()
     cid = (bm_id or "").strip() or f"bm_{int(time.time()*1000)}_{random.randint(10,99)}"
-    clean_label = (label or "").strip() or "Meta Business Manager Tổng"
+    clean_label = (label or "").strip() or "Facebook User Access Token"
     clean_tok = (access_token or "").strip()
+    clean_aid = (app_id or "").strip()
+    clean_sec = (app_secret or "").strip()
+    token_kind = "user_token"
+    token_expires_at = ""
+
+    if clean_tok and clean_aid and clean_sec:
+        ex = exchange_fb_long_lived_user_token(clean_tok, clean_aid, clean_sec)
+        clean_tok = ex["access_token"]
+        token_kind = "user_long_lived"
+        token_expires_at = "never_page_tokens"
+
     with get_db(db_path) as db:
         prev = db.execute("SELECT * FROM meta_bm_connections WHERE id=?", (cid,)).fetchone()
         if not clean_tok and prev:
             clean_tok = prev["access_token"]
+            token_kind = str(prev["token_kind"] or token_kind)
+            token_expires_at = str(prev["token_expires_at"] or token_expires_at)
+            if not clean_aid:
+                clean_aid = str(prev["app_id"] or "")
         if not clean_tok:
-            raise ValueError("Cần dán System User Access Token của Meta Business Manager.")
+            raise ValueError("Cần dán Facebook User Access Token (hoặc System User / Page Token).")
         db.execute(
             """
-            INSERT INTO meta_bm_connections(id, label, access_token, business_name, pages_count, last_synced_at, created_at, updated_at)
-            VALUES(?,?,?,'',0,'',?,?)
+            INSERT INTO meta_bm_connections(
+                id, label, access_token, business_name, pages_count, last_synced_at,
+                app_id, token_kind, owner_name, token_expires_at, created_at, updated_at
+            )
+            VALUES(?,?,?,'',0,'',?,?,'',?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 label=excluded.label,
                 access_token=excluded.access_token,
+                app_id=CASE WHEN excluded.app_id != '' THEN excluded.app_id ELSE meta_bm_connections.app_id END,
+                token_kind=excluded.token_kind,
+                token_expires_at=CASE WHEN excluded.token_expires_at != '' THEN excluded.token_expires_at ELSE meta_bm_connections.token_expires_at END,
                 updated_at=excluded.updated_at
             """,
-            (cid, clean_label, clean_tok, now, now),
+            (cid, clean_label, clean_tok, clean_aid, token_kind, token_expires_at, now, now),
         )
     sync_res = None
     if sync_now:
-        sync_res = sync_meta_bm_pages(cid, db_path=db_path)
+        sync_res = sync_meta_bm_pages(
+            cid,
+            target_profile_id=target_profile_id,
+            assign_unmatched_to_target=assign_unmatched_to_target,
+            db_path=db_path,
+        )
     conns = [c for c in list_meta_bm_connections(db_path=db_path) if c["id"] == cid]
     return {"ok": True, "bm": conns[0] if conns else {"id": cid, "label": clean_label}, "sync": sync_res}
 
 
-def sync_meta_bm_pages(bm_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+def sync_meta_bm_pages(
+    bm_id: str,
+    target_profile_id: str = "",
+    assign_unmatched_to_target: bool = False,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
     """
-    Use 1 Meta BM System User Token to fetch ALL Fanpages (`/v21.0/me/accounts`),
-    split out each Fanpage's dedicated child `Page Access Token`, and run AI Auto-Router across all Projects!
+    Use 1 Facebook User Access Token (or System User / Page Token) to fetch ALL Fanpages (`/v21.0/me/accounts`),
+    split out each Fanpage's dedicated child `Page Access Token`, and run AI Auto-Router across Projects!
+    Also handles direct single-Page Access Tokens seamlessly via `/v21.0/me`.
     """
     with get_db(db_path) as db:
         bm = db.execute("SELECT * FROM meta_bm_connections WHERE id=?", (bm_id.strip(),)).fetchone()
         if not bm:
-            raise KeyError(f"Không tìm thấy nguồn BM '{bm_id}'.")
+            raise KeyError(f"Không tìm thấy nguồn Token '{bm_id}'.")
         master_tok = str(bm["access_token"] or "").strip()
+        cur_kind = str(bm["token_kind"] or "user_token")
 
-    resp = _graph_api_request(
-        "https://graph.facebook.com/v21.0/me/accounts",
-        method="GET",
-        form_fields={"fields": "id,name,access_token,category,link,followers_count,fan_count", "limit": "100", "access_token": master_tok},
-    )
-    pages = resp.get("data") if isinstance(resp.get("data"), list) else []
+    owner_name = ""
+    me_info: dict[str, Any] = {}
+    try:
+        me_info = _graph_api_request(
+            "https://graph.facebook.com/v21.0/me",
+            method="GET",
+            form_fields={"fields": "id,name,category,link,followers_count,fan_count", "access_token": master_tok},
+        )
+        owner_name = str(me_info.get("name") or "").strip()
+    except Exception:
+        me_info = {}
+
+    pages: list[dict[str, Any]] = []
+    next_url = "https://graph.facebook.com/v21.0/me/accounts"
+    first_req = True
+    try:
+        for _ in range(3):
+            if not next_url:
+                break
+            if first_req:
+                resp = _graph_api_request(
+                    next_url,
+                    method="GET",
+                    form_fields={
+                        "fields": "id,name,access_token,category,link,followers_count,fan_count",
+                        "limit": "100",
+                        "access_token": master_tok,
+                    },
+                )
+                first_req = False
+            else:
+                resp = _graph_api_request(next_url, method="GET")
+            batch = resp.get("data") if isinstance(resp.get("data"), list) else []
+            pages.extend(batch)
+            paging = resp.get("paging") if isinstance(resp.get("paging"), dict) else {}
+            next_url = str(paging.get("next") or "").strip()
+    except Exception as exc:
+        # If master_tok is actually a single Page Access Token, `/me/accounts` fails or returns empty while `/me` has `id` + `category`
+        if not me_info.get("id"):
+            raise
+        if not me_info.get("category"):
+            raise exc
+
+    if not pages and me_info.get("id") and me_info.get("category"):
+        cur_kind = "page_token"
+        pages = [{
+            "id": str(me_info["id"]),
+            "name": str(me_info.get("name") or me_info["id"]),
+            "access_token": master_tok,
+            "category": str(me_info.get("category") or ""),
+            "link": str(me_info.get("link") or f"https://www.facebook.com/{me_info['id']}"),
+            "followers_count": me_info.get("followers_count") or 0,
+            "fan_count": me_info.get("fan_count") or 0,
+        }]
+
     now = _now()
     today_str = dt.date.today().isoformat()
+    discovered_keys: list[str] = []
 
     with get_db(db_path) as db:
+        resolved_target_pid = ""
+        if (target_profile_id or "").strip():
+            try:
+                resolved_target_pid = _resolve_profile_id(db, target_profile_id.strip())
+            except Exception:
+                resolved_target_pid = ""
+
         for pg in pages:
             if not isinstance(pg, dict) or not pg.get("id"):
                 continue
@@ -6171,6 +6461,7 @@ def sync_meta_bm_pages(bm_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
             pcat = str(pg.get("category") or "").strip()
             child_tok = str(pg.get("access_token") or master_tok).strip()
             akey = _build_asset_key("fb", page_id, pname, plink)
+            discovered_keys.append(akey)
 
             # Check if an existing URL/name-based FB asset in pool matches this page name so we merge cleanly without duplicating!
             existing = db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
@@ -6209,26 +6500,63 @@ def sync_meta_bm_pages(bm_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
 
         routing_summary = auto_route_social_assets(db)
 
+        # Optional convenience when connecting User Token directly inside a specific Project's Facebook tab:
+        if resolved_target_pid and assign_unmatched_to_target:
+            t_prof = db.execute("SELECT id, name FROM profiles WHERE id=?", (resolved_target_pid,)).fetchone()
+            if t_prof:
+                for akey in discovered_keys:
+                    ar = db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
+                    if ar and not ar["assigned_profile_id"] and ar["routing_mode"] != "manual":
+                        db.execute(
+                            """
+                            UPDATE social_assets_pool
+                            SET assigned_profile_id=?, routing_mode='ai', routing_confidence=85,
+                                routing_reason=?, updated_at=?
+                            WHERE asset_key=?
+                            """,
+                            (resolved_target_pid, f"📘 Gắn trực tiếp vào dự án '{t_prof['name']}' khi nạp User Token", now, akey),
+                        )
+                        ar_up = dict(db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone())
+                        _sync_routed_asset_into_profiles(db, ar_up)
+                        routing_summary["routed_count"] = int(routing_summary.get("routed_count", 0)) + 1
+                        routing_summary["unassigned_count"] = max(0, int(routing_summary.get("unassigned_count", 0)) - 1)
+
         # Also record initial followers/likes metrics for routed pages right away!
+        page_summaries = []
         for pg in pages:
             if not isinstance(pg, dict) or not pg.get("id"):
                 continue
             akey = _build_asset_key("fb", str(pg["id"]), str(pg.get("name") or ""), str(pg.get("link") or ""))
             arow = db.execute("SELECT * FROM social_assets_pool WHERE asset_key=?", (akey,)).fetchone()
-            if arow and arow["assigned_profile_id"] and arow["channel_id"]:
+            assigned_pid = arow["assigned_profile_id"] if arow else ""
+            page_summaries.append({
+                "page_id": str(pg["id"]),
+                "name": str(pg.get("name") or pg["id"]),
+                "assigned_profile_id": assigned_pid,
+                "has_page_token": bool(pg.get("access_token") or master_tok),
+            })
+            if arow and assigned_pid and arow["channel_id"]:
                 flw = int(pg.get("followers_count") or 0)
                 lks = int(pg.get("fan_count") or 0)
                 if flw > 0 or lks > 0:
                     _upsert_daily_metric_row(
-                        db, today_str, arow["assigned_profile_id"], arow["channel_id"],
+                        db, today_str, assigned_pid, arow["channel_id"],
                         arow["name"], "fb", "meta_bm_api", flw, 0, lks, extra={"source": "meta_bm_api"},
                     )
 
         db.execute(
-            "UPDATE meta_bm_connections SET pages_count=?, last_synced_at=?, updated_at=? WHERE id=?",
-            (len(pages), now, now, bm["id"]),
+            "UPDATE meta_bm_connections SET pages_count=?, owner_name=CASE WHEN ? != '' THEN ? ELSE owner_name END, token_kind=?, last_synced_at=?, updated_at=? WHERE id=?",
+            (len(pages), owner_name, owner_name, cur_kind, now, now, bm["id"]),
         )
-    return {"ok": True, "bm_id": bm["id"], "pages_discovered": len(pages), "routing": routing_summary}
+    return {
+        "ok": True,
+        "bm_id": bm["id"],
+        "owner_name": owner_name,
+        "token_kind": cur_kind,
+        "pages_discovered": len(pages),
+        "pages": page_summaries,
+        "routing": routing_summary,
+    }
 
 
 def delete_meta_bm_connection(bm_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
@@ -7673,6 +8001,7 @@ def check_account_quota_and_health_on_conn(
     action_kind: str = "post",
     enforce_enabled: bool = False,
     enforce_reply_gap: bool = True,
+    ignore_device_checkpoint: bool = False,
 ) -> tuple[bool, str, dict[str, Any]]:
     _seed_account_quotas_on_conn(conn)
     plat = (platform_name or "threads").strip().lower()
@@ -7700,15 +8029,16 @@ def check_account_quota_and_health_on_conn(
 
     # 1. Checkpoint Circuit Breaker check on target device or bound project device
     chk_dev = None
-    if device_id:
-        chk_dev = conn.execute("SELECT device_id, machine_label, auth_state FROM profile_bindings WHERE device_id=?", (device_id,)).fetchone()
-    if (not chk_dev or chk_dev["auth_state"] != "checkpoint") and profile_id:
-        chk_dev_prof = conn.execute(
-            "SELECT device_id, machine_label, auth_state FROM profile_bindings WHERE profile_id=? AND auth_state='checkpoint' LIMIT 1",
-            (profile_id,),
-        ).fetchone()
-        if chk_dev_prof and (not device_id or chk_dev_prof["device_id"] == device_id):
-            chk_dev = chk_dev_prof
+    if not ignore_device_checkpoint:
+        if device_id:
+            chk_dev = conn.execute("SELECT device_id, machine_label, auth_state FROM profile_bindings WHERE device_id=?", (device_id,)).fetchone()
+        if (not chk_dev or chk_dev["auth_state"] != "checkpoint") and profile_id:
+            chk_dev_prof = conn.execute(
+                "SELECT device_id, machine_label, auth_state FROM profile_bindings WHERE profile_id=? AND auth_state='checkpoint' LIMIT 1",
+                (profile_id,),
+            ).fetchone()
+            if chk_dev_prof and (not device_id or chk_dev_prof["device_id"] == device_id):
+                chk_dev = chk_dev_prof
 
     if chk_dev and chk_dev["auth_state"] == "checkpoint":
         reason = f"🚨 Thiết bị '{chk_dev['machine_label'] or chk_dev['device_id']}' đang dính CHECKPOINT — Tự ngắt hàng đợi để bảo vệ tài khoản!"
@@ -7761,6 +8091,7 @@ def check_account_quota_and_health(
     action_kind: str = "post",
     enforce_enabled: bool = False,
     enforce_reply_gap: bool = True,
+    ignore_device_checkpoint: bool = False,
     db_path: Path = DB_PATH,
 ) -> tuple[bool, str, dict[str, Any]]:
     with get_db(db_path) as db:
@@ -7773,6 +8104,7 @@ def check_account_quota_and_health(
             action_kind=action_kind,
             enforce_enabled=enforce_enabled,
             enforce_reply_gap=enforce_reply_gap,
+            ignore_device_checkpoint=ignore_device_checkpoint,
         )
 
 
@@ -7896,7 +8228,7 @@ def claim_due_scheduled_posts(
             )
 
             target_dev, chk_dev = resolve_owning_device_for_channel(post, all_devs, prof)
-            if chk_dev:
+            if chk_dev and not has_fb_api:
                 err_msg = f"Ngắt hàng đợi tự động: Thiết bị {chk_dev.get('machine_label') or chk_dev['device_id']} đang dính CHECKPOINT."
                 _insert_hub_notification_on_conn(
                     db,
@@ -7922,9 +8254,10 @@ def claim_due_scheduled_posts(
                 profile_id=post["profile_id"],
                 platform_name=post["platform"],
                 channel_id=post.get("channel_id", ""),
-                device_id=eff_dev_id,
+                device_id="" if has_fb_api else eff_dev_id,
                 action_kind="post",
                 enforce_enabled=True,
+                ignore_device_checkpoint=has_fb_api,
             )
             if not ok_quota:
                 skipped.append({"post_id": pid, "reason": "quota_or_paused", "detail": quota_reason})

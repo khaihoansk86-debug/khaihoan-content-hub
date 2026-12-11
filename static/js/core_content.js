@@ -2144,11 +2144,15 @@ const $ = id => document.getElementById(id);
           <div style="min-width:0;flex:1;">
             <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
               <strong style="font-size:13px;color:var(--text);">🔑 ${esc(b.label)}</strong>
+              ${b.owner_name ? `<span class="pill" style="font-size:10.5px;color:#cbd5e1;">👤 ${esc(b.owner_name)}</span>` : ''}
               <code style="font-size:11px;color:#6ee7b7;background:rgba(16,185,129,0.12);padding:1px 6px;border-radius:4px;">${esc(b.token_preview || '***')}</code>
               <span class="pill fb" style="font-size:10.5px;">${Number(b.pages_count || 0)} Fanpage</span>
+              ${b.token_kind === 'user_long_lived' || b.token_expires_at === 'never_page_tokens'
+                ? `<span class="pill" style="font-size:10px;background:rgba(16,185,129,0.18);color:#6ee7b7;border:1px solid rgba(16,185,129,0.35);">♾️ Page Token Vĩnh Viễn</span>`
+                : ''}
             </div>
             <div style="font-size:11px;color:var(--text-dim);margin-top:3px;">
-              Đồng bộ cuối: ${b.last_synced_at ? esc(b.last_synced_at.replace('T', ' ').slice(0, 16)) : 'Chưa đồng bộ'}
+              Đồng bộ cuối: ${b.last_synced_at ? esc(b.last_synced_at.replace('T', ' ').slice(0, 16)) : 'Chưa đồng bộ'}${b.app_id ? ` · App ID: <code>${esc(b.app_id)}</code>` : ''}
             </div>
           </div>
           <div style="display:flex;gap:6px;">
@@ -2156,7 +2160,7 @@ const $ = id => document.getElementById(id);
             <button type="button" class="btn-notion danger" style="padding:4px 8px;font-size:11px;" onclick="deleteExistingMetaBm('${esc(b.id)}', '${esc(b.label)}')">Gỡ</button>
           </div>
         </div>
-      `).join('') : '<div style="font-size:11.5px;color:var(--text-dim);padding:8px 10px;background:#12141e;border:1px dashed var(--border);border-radius:var(--radius-md);">Chưa gắn Token tổng Meta BM nào. Dán 1 System User Token ở trên để tự kéo &amp; chia toàn bộ Fanpage về các Dự án.</div>';
+      `).join('') : '<div style="font-size:11.5px;color:var(--text-dim);padding:8px 10px;background:#12141e;border:1px dashed var(--border);border-radius:var(--radius-md);">Chưa gắn Facebook User Access Token nào. Dán 1 User Access Token ở trên để Server Xeon tự tách Page Token từng Fanpage &amp; đăng ngầm 24/7.</div>';
 
       const rowsHtml = filteredAssets.length ? filteredAssets.map(a => {
         const isManual = a.routing_mode === 'manual';
@@ -2265,20 +2269,24 @@ const $ = id => document.getElementById(id);
           </div>
 
           <div class="routing-deck-grid">
-            <!-- CARD 1: CENTRAL META BM MASTER TOKEN SPLITTER -->
+            <!-- CARD 1: CENTRAL META USER / BM MASTER TOKEN SPLITTER -->
             <div class="brand-voice-card" style="gap:10px;">
               <div>
-                <h3 style="margin:0 0 4px 0;font-size:15px;font-weight:700;">🔑 1. Kho Token Tổng Meta BM (1 Token → Tự Chia Nhiều Dự Án)</h3>
+                <h3 style="margin:0 0 4px 0;font-size:15px;font-weight:700;">🔑 1. Kho Facebook User Access Token (1 Token → Server Xeon Tự Tách &amp; Đăng 24/7)</h3>
                 <div style="font-size:12px;color:var(--text-muted);line-height:1.45;">
-                  Dán <b>1 System User Access Token</b> của Business Manager. Server tự gọi Graph API lấy toàn bộ Fanpage kèm <b>Page Token con riêng từng Page</b>, rồi AI tự chia vào <b>Dự án 1, 2, 3</b> (nhân sự dự án nào chỉ đăng được Page dự án đó, tuyệt đối không lộ Token tổng).
+                  Dán <b>1 User Access Token</b> (hoặc System User Token). Server Xeon tự gọi Graph API tách <b>Page Access Token con riêng từng Fanpage</b> và chia về từng Dự án. Nếu là Token ngắn hạn 1–2h, điền thêm <b>App ID + App Secret</b> bên dưới để Server tự đổi sang <b>Page Token Vĩnh Viễn ♾️</b>.
                 </div>
               </div>
               <div style="display:grid;grid-template-columns:1fr 1.3fr auto;gap:8px;align-items:center;">
-                <input id="bmInputLabel" class="brand-input" style="font-size:12px;" placeholder="Tên BM (vd: BM Tổng Khải Hoàn)">
-                <input id="bmInputToken" type="password" class="brand-input" style="font-size:12px;" placeholder="Dán System User Token (EAA...)">
+                <input id="bmInputLabel" class="brand-input" style="font-size:12px;" placeholder="Tên gợi nhớ (vd: FB Danny Tổng)">
+                <input id="bmInputToken" type="password" class="brand-input" style="font-size:12px;" placeholder="Dán User Access Token (EAA...)">
                 <button type="button" class="btn-notion primary" style="white-space:nowrap;font-size:12px;" onclick="connectAndSyncMetaBm()">
                   ⚡ Quét &amp; Chia Dự Án
                 </button>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;align-items:center;">
+                <input id="bmInputAppId" class="brand-input" style="font-size:11.5px;" placeholder="Tùy chọn: Meta App ID (đổi sang Page Token Vĩnh Viễn)">
+                <input id="bmInputAppSecret" type="password" class="brand-input" style="font-size:11.5px;" placeholder="Tùy chọn: Meta App Secret">
               </div>
               <div style="display:flex;flex-direction:column;gap:7px;">
                 ${bmListHtml}
@@ -2342,19 +2350,23 @@ const $ = id => document.getElementById(id);
     }
 
     window.connectAndSyncMetaBm = async () => {
-      const label = ($('bmInputLabel')?.value || '').trim() || 'Meta Business Manager Tổng';
+      const label = ($('bmInputLabel')?.value || '').trim() || 'Facebook User Access Token';
       const access_token = ($('bmInputToken')?.value || '').trim();
-      if (!access_token) return toast('Hãy dán System User Access Token của Meta BM!');
+      const app_id = ($('bmInputAppId')?.value || '').trim();
+      const app_secret = ($('bmInputAppSecret')?.value || '').trim();
+      if (!access_token) return toast('Hãy dán Facebook User Access Token (EAA...)!');
       try {
-        toast('⏳ Đang kết nối Meta Graph API & tách Fanpage cho các Dự án...');
+        toast('⏳ Server Xeon đang kết nối Meta Graph API & tách Page Token cho từng Fanpage...');
         const res = await req('/api/routing/bm', {
           method: 'POST',
-          body: JSON.stringify({ label, access_token, sync_now: true }),
+          body: JSON.stringify({ label, access_token, app_id, app_secret, sync_now: true }),
         });
         if ($('bmInputToken')) $('bmInputToken').value = '';
+        if ($('bmInputAppSecret')) $('bmInputAppSecret').value = '';
         const pagesCnt = res.sync?.pages_discovered || 0;
         const routedCnt = res.sync?.routing?.routed_count || 0;
-        toast(`✅ Đã kéo ${pagesCnt} Fanpage từ BM & AI tự chia ${routedCnt} kênh về các Dự án!`);
+        const ownerTxt = res.sync?.owner_name ? ` (TK: ${res.sync.owner_name})` : '';
+        toast(`✅ Đã tách ${pagesCnt} Fanpage${ownerTxt} & chia ${routedCnt} kênh về các Dự án trên Server Xeon!`);
         await loadData();
         await loadRoutingHubData(true);
       } catch (e) { toast(e.message); }
@@ -2505,11 +2517,11 @@ const $ = id => document.getElementById(id);
               🎭 ${esc(ch.persona || 'Chưa đặt vai diễn riêng')}
             </div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
-              <span class="pill" style="font-size:10.5px;background:${hasApi ? 'rgba(16,185,129,0.16)' : 'rgba(59,130,246,0.14)'};color:${hasApi ? '#6ee7b7' : '#93c5fd'};">
-                ${hasApi ? '⚡ Token API Ngầm' : '🧩 Chrome Script'}
+              <span class="pill" style="font-size:10.5px;background:${hasApi ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.14)'};color:${hasApi ? '#6ee7b7' : '#fcd34d'};" title="${hasApi ? `Page ID: ${esc(ch.page_id)} — Server Xeon tự đăng ngầm 24/7 qua Graph API` : 'Chưa gắn Token — bấm Nạp User Access Token để Server Xeon tự đăng'}">
+                ${hasApi ? `⚡ Server Đăng API${ch.token_kind === 'page_never_expire' ? ' ♾️' : ''}` : '🟡 Chưa gắn Token'}
               </span>
               <div style="display:flex;gap:4px;" onclick="event.stopPropagation()">
-                ${isMgr ? `<button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="openChannelTokenModal('${esc(shop.id)}', '${esc(ch.id)}')" title="Cấu hình Meta System User Token & Page ID">🔑 Token</button>` : ''}
+                ${isMgr ? `<button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="openChannelTokenModal('${esc(shop.id)}', '${esc(ch.id)}')" title="Gắn User Access Token hoặc Page Token cho Fanpage này">🔑 Token</button>` : ''}
                 <button type="button" class="btn-notion primary" style="padding:2px 7px;font-size:10.5px;" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(ch.id)}')">+ Bài</button>
               </div>
             </div>
@@ -2562,13 +2574,14 @@ const $ = id => document.getElementById(id);
         <div style="display:flex;flex-direction:column;gap:14px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#131622;border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;">
             <div>
-              <strong style="font-size:14.5px;color:var(--text);">📘 Module Facebook Đa Fanpage (${fbChannels.length} Page · ${tokenizedCnt} Page đã gắn System User Token)</strong>
-              <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
-                Page gắn <b>System User Token</b> sẽ đăng/hẹn giờ ngầm từ Server &amp; <b>tự bắn First Comment chứa Link sau 2 giây</b>. Page chưa gắn Token tự động đổ qua Chrome Extension.
+              <strong style="font-size:14.5px;color:var(--text);">📘 Module Facebook Đa Fanpage (${fbChannels.length} Page · ${tokenizedCnt}/${fbChannels.length} Page đã gắn Token trên Server Xeon)</strong>
+              <div style="font-size:12px;color:var(--text-muted);margin-top:3px;line-height:1.45;">
+                Content tải Ảnh/Video từ ổ đĩa máy Mac lên Hub ➔ file lưu trực tiếp trên ổ đĩa <b>Server Xeon</b> ➔ tới giờ hẹn Server tự bắn <b>Meta Graph API + First Comment</b> 24/7 (tắt máy Mac vẫn đăng).
               </div>
             </div>
             <div style="display:flex;gap:7px;flex-wrap:wrap;">
               ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="btn-notion" onclick="toggleFbModulePageFilter('')">Hiện tất cả ${fbChannels.length} Fanpage</button>` : ''}
+              ${isMgr ? `<button type="button" class="btn-notion" style="border-color:rgba(16,185,129,0.5);color:#6ee7b7;background:rgba(16,185,129,0.1);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')">🔑 Nạp User Access Token (Tự Tách Fanpage)</button>` : ''}
               ${tokenizedCnt > 0 ? `<button type="button" class="btn-notion" onclick="syncFbGraphInsights('${esc(shop.id)}')">📊 Kéo Followers từ Graph API</button>` : ''}
               <button type="button" class="btn-notion primary" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}')">+ Tạo bài Facebook mới</button>
             </div>
@@ -2635,6 +2648,71 @@ const $ = id => document.getElementById(id);
       } catch (e) { toast(e.message); }
     };
 
+    window.openFbUserTokenConnectModal = pid => {
+      const shop = (STATE.profiles || []).find(x => x.id === pid);
+      const shopName = shop ? shop.name : 'Dự án hiện tại';
+      openQuickModal(`🔑 Nạp Facebook User Access Token — Server Xeon Tự Đăng 24/7`, `
+        <div style="display:flex;flex-direction:column;gap:11px;">
+          <div style="font-size:12px;color:var(--text-muted);line-height:1.5;background:#111420;border:1px solid var(--border-subtle);border-radius:8px;padding:9px 11px;">
+            Dán <b>1 User Access Token</b> của bạn vào ô dưới. Server Xeon sẽ tự gọi <code>/v21.0/me/accounts</code> quét toàn bộ Fanpage bạn làm Admin, <b>tự tách Page Access Token con + Page ID</b> cho từng Fanpage và giữ kín trên Server (nhân sự Content trên Mac chỉ tải bài/ảnh lên, không bao giờ thấy Token).
+          </div>
+          <div>
+            <label style="font-size:11.5px;color:var(--text-muted);display:block;margin-bottom:4px;">Tên gợi nhớ nguồn Token:</label>
+            <input id="qmFbUserLabel" class="brand-input" style="width:100%;" value="FB User Token — ${esc(shopName)}" placeholder="VD: FB Cá nhân Danny">
+          </div>
+          <div>
+            <label style="font-size:11.5px;color:var(--text-muted);display:block;margin-bottom:4px;">Facebook User Access Token (hoặc Page Token):</label>
+            <input id="qmFbUserToken" type="password" class="brand-input" style="width:100%;" placeholder="Dán mã EAA... vào đây">
+          </div>
+          <div style="background:rgba(16,185,129,0.06);border:1px dashed rgba(16,185,129,0.35);border-radius:8px;padding:9px 11px;display:flex;flex-direction:column;gap:7px;">
+            <div style="font-size:11.5px;color:#6ee7b7;font-weight:600;">♾️ Tùy chọn đổi sang Page Token Vĩnh Viễn (nếu bạn đang dán User Token ngắn hạn 1–2 giờ):</div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <input id="qmFbAppId" class="brand-input" style="width:100%;font-size:12px;" placeholder="Meta App ID (bỏ trống nếu đã Long-Lived)">
+              <input id="qmFbAppSecret" type="password" class="brand-input" style="width:100%;font-size:12px;" placeholder="Meta App Secret">
+            </div>
+          </div>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer;">
+            <input id="qmFbAssignUnmatched" type="checkbox" checked>
+            <span>Gắn luôn các Fanpage mới quét được (chưa phân dự án khác) vào <b>${esc(shopName)}</b></span>
+          </label>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button type="button" class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+            <button type="button" class="btn-notion primary" onclick="submitFbUserTokenConnectModal('${esc(pid || '')}')">⚡ Quét Fanpage &amp; Lưu Lên Server Xeon</button>
+          </div>
+        </div>
+      `);
+    };
+
+    window.submitFbUserTokenConnectModal = async pid => {
+      const label = ($('qmFbUserLabel')?.value || '').trim() || 'Facebook User Access Token';
+      const access_token = ($('qmFbUserToken')?.value || '').trim();
+      const app_id = ($('qmFbAppId')?.value || '').trim();
+      const app_secret = ($('qmFbAppSecret')?.value || '').trim();
+      const assign_unmatched_to_target = Boolean($('qmFbAssignUnmatched')?.checked);
+      if (!access_token) return toast('Hãy dán Facebook User Access Token (EAA...) vào ô!');
+      try {
+        toast('⏳ Server Xeon đang trao đổi Token & quét danh sách Fanpage từ Meta Graph API...');
+        const res = await req('/api/routing/bm', {
+          method: 'POST',
+          body: JSON.stringify({
+            label,
+            access_token,
+            app_id,
+            app_secret,
+            target_profile_id: pid || '',
+            assign_unmatched_to_target,
+            sync_now: true,
+          }),
+        });
+        closeQuickModal();
+        const pagesCnt = res.sync?.pages_discovered || 0;
+        const ownerTxt = res.sync?.owner_name ? ` (TK: ${res.sync.owner_name})` : '';
+        toast(`✅ Đã nạp thành công ${pagesCnt} Fanpage${ownerTxt} lên Server Xeon — sẵn sàng tự đăng 24/7!`);
+        await loadData();
+        if (SHOP_SUBTAB === 'mod_fb') renderFacebookModuleView();
+      } catch (e) { toast(e.message); }
+    };
+
     window.openChannelTokenModal = (pid, chId) => {
       const shop = (STATE.profiles || []).find(x => x.id === pid);
       const ch = (shop?.channels || []).find(c => c.id === chId);
@@ -2644,19 +2722,25 @@ const $ = id => document.getElementById(id);
         <div style="display:flex;flex-direction:column;gap:10px;">
           <div style="font-size:12px;color:var(--text-muted);line-height:1.5;">
             ${isFb
-              ? 'Dán <b>Page ID</b> và <b>System User Page Access Token</b> (từ Meta Business Manager). Khi có Token, hệ thống tự đăng/hẹn giờ ngầm &amp; bắn First Comment tự động không cần mở Chrome.'
+              ? 'Dán <b>User Access Token</b> (Server tự dò đúng Fanpage này để rút <b>Page Access Token con + Page ID</b>) hoặc dán trực tiếp Page Token. Để trống Page ID Server cũng tự điền!'
               : 'Dán <b>Threads User ID</b> (hoặc để <code>me</code>) và <b>Threads Access Token</b> (tùy chọn — nếu để trống hệ thống vẫn tự trả lời qua Chrome Extension).'}
           </div>
           <div>
-            <label style="font-size:11.5px;color:var(--text-muted);display:block;margin-bottom:4px;">${isFb ? 'Facebook Page ID (số):' : 'Threads User ID:'}</label>
-            <input id="qmChPageId" class="brand-input" style="width:100%;" value="${esc(ch.page_id || ch.asset_id || '')}" placeholder="${isFb ? 'VD: 108423918472910' : 'me'}">
+            <label style="font-size:11.5px;color:var(--text-muted);display:block;margin-bottom:4px;">${isFb ? 'Facebook Page ID (để trống = tự dò theo tên Fanpage):' : 'Threads User ID:'}</label>
+            <input id="qmChPageId" class="brand-input" style="width:100%;" value="${esc(ch.page_id || ch.asset_id || '')}" placeholder="${isFb ? 'Tự động điền hoặc nhập số ID Page...' : 'me'}">
           </div>
           <div>
             <label style="font-size:11.5px;color:var(--text-muted);display:block;margin-bottom:4px;">
-              Access Token ${ch.has_token ? `<span style="color:#6ee7b7;">(Đang lưu: ${esc(ch.token_preview)})</span>` : '(Chưa gắn)'}:
+              ${isFb ? 'User Access Token / Page Token' : 'Access Token'} ${ch.has_token ? `<span style="color:#6ee7b7;">(Đang lưu: ${esc(ch.token_preview)})</span>` : '(Chưa gắn)'}:
             </label>
             <input id="qmChAccessToken" type="password" class="brand-input" style="width:100%;" placeholder="${ch.has_token ? 'Để trống nếu giữ nguyên Token cũ, hoặc dán Token mới...' : 'EAABsbCS1iHgBO...'}">
           </div>
+          ${isFb ? `
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <input id="qmChAppId" class="brand-input" style="width:100%;font-size:11.5px;" placeholder="Tùy chọn: App ID (đổi Token vĩnh viễn)">
+              <input id="qmChAppSecret" type="password" class="brand-input" style="width:100%;font-size:11.5px;" placeholder="Tùy chọn: App Secret">
+            </div>
+          ` : ''}
           <div style="display:flex;justify-content:space-between;gap:8px;margin-top:6px;">
             ${ch.has_token ? `<button type="button" class="btn-notion danger" onclick="submitChannelTokenModal('${esc(pid)}', '${esc(chId)}', true)">Gỡ Token</button>` : '<span></span>'}
             <div style="display:flex;gap:8px;">
@@ -2671,6 +2755,8 @@ const $ = id => document.getElementById(id);
     window.submitChannelTokenModal = async (pid, chId, clearToken = false) => {
       const page_id = ($('qmChPageId')?.value || '').trim();
       const access_token = ($('qmChAccessToken')?.value || '').trim();
+      const app_id = ($('qmChAppId')?.value || '').trim();
+      const app_secret = ($('qmChAppSecret')?.value || '').trim();
       try {
         await req('/api/channels/credentials', {
           method: 'POST',
@@ -2678,11 +2764,14 @@ const $ = id => document.getElementById(id);
             profile_id: pid,
             channel_id: chId,
             page_id,
+            app_id,
+            app_secret,
+            resolve_user_token: Boolean(access_token),
             ...(clearToken ? { clear_token: true } : (access_token ? { access_token } : {})),
           }),
         });
         closeQuickModal();
-        toast(clearToken ? '🗑️ Đã gỡ Token khỏi kênh (chuyển về chế độ Chrome Extension).' : '✅ Đã lưu cấu hình Token API cho kênh!');
+        toast(clearToken ? '🗑️ Đã gỡ Token khỏi kênh (chuyển về chế độ Chrome Extension).' : '✅ Đã lưu Page Token API lên Server Xeon cho Fanpage!');
         await loadData();
       } catch (e) { toast(e.message); }
     };
@@ -4581,11 +4670,64 @@ const $ = id => document.getElementById(id);
       _scheduleNativeMetaSave();
     };
 
+    async function _normalizeMacUploadFileForServer(file) {
+      // Automatically convert iPhone/Mac .HEIC/.HEIF images to high-quality .JPG (92%) in the Mac browser
+      // before uploading to Xeon so Meta Facebook Graph API `/photos` always accepts them 100%!
+      try {
+        if (!file || !file.name) return file;
+        const lower = file.name.toLowerCase();
+        const isHeic = lower.endsWith('.heic') || lower.endsWith('.heif') || file.type === 'image/heic' || file.type === 'image/heif';
+        if (!isHeic || typeof document === 'undefined') return file;
+        let bmp = null;
+        if (typeof createImageBitmap === 'function') {
+          try { bmp = await createImageBitmap(file); } catch (_) { bmp = null; }
+        }
+        let width = bmp ? bmp.width : 0;
+        let height = bmp ? bmp.height : 0;
+        let drawSource = bmp;
+        let objUrl = '';
+        if (!drawSource && typeof Image !== 'undefined' && typeof URL !== 'undefined') {
+          objUrl = URL.createObjectURL(file);
+          const img = await new Promise((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = reject;
+            el.src = objUrl;
+          });
+          drawSource = img;
+          width = img.naturalWidth || img.width;
+          height = img.naturalHeight || img.height;
+        }
+        if (!drawSource || !width || !height) {
+          if (objUrl) URL.revokeObjectURL(objUrl);
+          return file;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(drawSource, 0, 0, width, height);
+        if (bmp && typeof bmp.close === 'function') bmp.close();
+        if (objUrl) URL.revokeObjectURL(objUrl);
+        const jpgBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+        if (!jpgBlob || !jpgBlob.size) return file;
+        const newName = file.name.replace(/\.(heic|heif)$/i, '') + '.jpg';
+        return new File([jpgBlob], newName, { type: 'image/jpeg' });
+      } catch (_) {
+        return file;
+      }
+    }
+
     window.uploadThreadPartMediaFiles = async (partIdx, fileList) => {
       if (!fileList || !fileList.length) return;
       const fd = new FormData();
-      for (const f of fileList) fd.append('files', f);
-      toast(`⏳ Đang tải media lên Tầng ${partIdx + 2}...`);
+      for (const f of fileList) {
+        const normFile = await _normalizeMacUploadFileForServer(f);
+        fd.append('files', normFile);
+      }
+      toast(`⏳ Đang tải media lên Server Xeon (Tầng ${partIdx + 2})...`);
       try {
         const res = await req('/api/media/upload', { method: 'POST', body: fd });
         if (!Array.isArray(CURRENT_DOC_PLATFORM_META.thread_part_media)) CURRENT_DOC_PLATFORM_META.thread_part_media = [];
@@ -4866,8 +5008,11 @@ const $ = id => document.getElementById(id);
     window.uploadPostMedia = async files => {
       if (!files || !files.length) return;
       const fd = new FormData();
-      for (const f of files) fd.append('files', f);
-      toast(`Đang tải lên ${files.length} file media...`);
+      for (const f of files) {
+        const normFile = await _normalizeMacUploadFileForServer(f);
+        fd.append('files', normFile);
+      }
+      toast(`⏳ Đang tải ${files.length} file từ máy lên ổ đĩa Server Xeon...`);
       try {
         const res = await req('/api/media/upload', { method: 'POST', body: fd });
         const items = res.items || [];
@@ -5237,25 +5382,69 @@ const $ = id => document.getElementById(id);
       closeEaglePickerModal();
     };
 
+    async function _syncEagleImageToCentralServer(eagleId, sourceMode, filenameHint = '', serverFilePath = '', serverThumbPath = '') {
+      // For IMAGES picked from Mac's local Eagle (:8897), push the full-HD image file (or best available image)
+      // directly onto Xeon Server `/api/media/upload` so Xeon can publish 24/7 via Meta Graph API even when Mac is turned off!
+      const urlsToTry = [];
+      if (sourceMode === 'eagle_local') {
+        urlsToTry.push(`http://127.0.0.1:8897/_local/eagle/file?id=${encodeURIComponent(eagleId)}`);
+        urlsToTry.push(`http://127.0.0.1:8897/_local/eagle/thumb?id=${encodeURIComponent(eagleId)}`);
+      } else {
+        if (serverFilePath) urlsToTry.push(`/api/image?path=${encodeURIComponent(serverFilePath)}`);
+        if (serverThumbPath) urlsToTry.push(`/api/image?path=${encodeURIComponent(serverThumbPath)}`);
+      }
+      for (const u of urlsToTry) {
+        try {
+          const resp = await _fetchWithTimeout(u, {}, 6000);
+          if (!resp || !resp.ok) continue;
+          const blob = await resp.blob();
+          if (!blob || blob.size === 0 || blob.size > 35 * 1024 * 1024) continue;
+          const rawFile = new File([blob], filenameHint || `eagle_${eagleId}.jpg`, { type: blob.type || 'image/jpeg' });
+          const normFile = await _normalizeMacUploadFileForServer(rawFile);
+          const fd = new FormData();
+          fd.append('files', normFile);
+          const up = await req('/api/media/upload', { method: 'POST', body: fd });
+          if (up.items && up.items[0] && up.items[0].url) {
+            return up.items[0];
+          }
+        } catch (_) {}
+      }
+      return null;
+    }
+
     async function _attachResolvedEagleItem(it) {
       const ext = String(it.ext || '').toLowerCase();
       const isVid = it.type === 'video' || ['mp4', 'mov', 'webm', 'm4v'].includes(ext);
       const sourceMode = it.source === 'eagle_local' ? 'eagle_local' : 'server';
-      toast(isVid ? '🦅 Đang gắn tham chiếu Video Eagle & đồng bộ ảnh bìa nhẹ...' : '🦅 Đang gắn ảnh từ Eagle...');
-      const syncedThumbUrl = await _syncLightweightEagleThumbnail(it.eagle_id, sourceMode, it.thumb_path || (!isVid ? it.file_path : ''));
+      const fname = ext ? `${it.name}.${ext}` : (it.name || `${it.eagle_id}.jpg`);
+      toast(isVid ? '🦅 Đang gắn tham chiếu Video Eagle & đồng bộ ảnh bìa nhẹ...' : '🦅 Đang đồng bộ Ảnh từ Eagle Mac lên Server Xeon...');
+
+      let syncedImgObj = null;
+      let syncedThumbUrl = '';
+      if (!isVid) {
+        syncedImgObj = await _syncEagleImageToCentralServer(it.eagle_id, sourceMode, fname, it.file_path || '', it.thumb_path || '');
+        syncedThumbUrl = syncedImgObj ? syncedImgObj.url : await _syncLightweightEagleThumbnail(it.eagle_id, sourceMode, it.thumb_path || it.file_path || '');
+      } else {
+        syncedThumbUrl = await _syncLightweightEagleThumbnail(it.eagle_id, sourceMode, it.thumb_path || '');
+      }
+
+      const resolvedServerUrl = (syncedImgObj && syncedImgObj.url)
+        || (!isVid ? syncedThumbUrl : '')
+        || (sourceMode === 'server' && it.file_path ? ('/api/image?path=' + encodeURIComponent(it.file_path)) : '');
 
       const item = {
         type: isVid ? 'video' : 'image',
-        source: sourceMode,
+        source: syncedImgObj ? 'server_upload' : sourceMode,
         eagle_id: it.eagle_id,
         eagle_link: it.eagle_link || `eagle://item/${it.eagle_id}`,
-        filename: ext ? `${it.name}.${ext}` : (it.name || it.eagle_id),
+        filename: (syncedImgObj && syncedImgObj.filename) || fname,
         ext,
         duration: Number(it.duration || 0),
-        size: Number(it.size || 0),
-        path: it.file_path || '',
+        size: Number((syncedImgObj && syncedImgObj.size) || it.size || 0),
+        rel_path: (syncedImgObj && syncedImgObj.rel_path) || '',
+        path: (syncedImgObj && syncedImgObj.path) || it.file_path || '',
         thumb_url: syncedThumbUrl,
-        url: sourceMode === 'server' && it.file_path ? ('/api/image?path=' + encodeURIComponent(it.file_path)) : '',
+        url: resolvedServerUrl,
       };
 
       CURRENT_DOC_MEDIA = [...CURRENT_DOC_MEDIA, item];
