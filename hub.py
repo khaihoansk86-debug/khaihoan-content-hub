@@ -495,6 +495,12 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE meta_bm_connections ADD COLUMN token_kind TEXT DEFAULT 'user_token'",
         "ALTER TABLE meta_bm_connections ADD COLUMN owner_name TEXT DEFAULT ''",
         "ALTER TABLE meta_bm_connections ADD COLUMN token_expires_at TEXT DEFAULT ''",
+        "ALTER TABLE posts ADD COLUMN metrics_views INTEGER DEFAULT 0",
+        "ALTER TABLE posts ADD COLUMN metrics_likes INTEGER DEFAULT 0",
+        "ALTER TABLE posts ADD COLUMN metrics_replies INTEGER DEFAULT 0",
+        "ALTER TABLE posts ADD COLUMN metrics_reposts INTEGER DEFAULT 0",
+        "ALTER TABLE posts ADD COLUMN metrics_updated_at TEXT DEFAULT ''",
+        "ALTER TABLE profile_bindings ADD COLUMN last_patrol_at TEXT DEFAULT ''",
     ):
         try:
             conn.execute(alter_sql)
@@ -1298,6 +1304,11 @@ def _hydrate_post(row: sqlite3.Row) -> dict[str, Any]:
     d["auto_attempt_count"] = int(d.get("auto_attempt_count") or 0)
     d["last_auto_attempt_at"] = str(d.get("last_auto_attempt_at") or "")
     d["auto_publish_error"] = str(d.get("auto_publish_error") or "")
+    d["metrics_views"] = int(d.get("metrics_views") or 0)
+    d["metrics_likes"] = int(d.get("metrics_likes") or 0)
+    d["metrics_replies"] = int(d.get("metrics_replies") or 0)
+    d["metrics_reposts"] = int(d.get("metrics_reposts") or 0)
+    d["metrics_updated_at"] = str(d.get("metrics_updated_at") or "")
     d["revisions"] = revs
     return d
 
@@ -2165,6 +2176,15 @@ def _hydrate_ext_cmd(row: sqlite3.Row) -> dict[str, Any]:
     return d
 
 
+_EXT_COMMAND_WAKEUP_HOOK: Any = None
+
+
+def set_ext_command_wakeup_hook(fn: Any) -> None:
+    """Register an SSE/realtime wakeup callback invoked immediately whenever an Extension command is queued."""
+    global _EXT_COMMAND_WAKEUP_HOOK
+    _EXT_COMMAND_WAKEUP_HOOK = fn
+
+
 def enqueue_ext_command(
     action: str,
     payload: dict[str, Any] | None = None,
@@ -2184,7 +2204,13 @@ def enqueue_ext_command(
             (cid, device_id.strip(), profile_id.strip(), action.strip(), json.dumps(payload or {}, ensure_ascii=False), created_by, now, now),
         )
         row = db.execute("SELECT * FROM ext_commands WHERE id=?", (cid,)).fetchone()
-    return _hydrate_ext_cmd(row)
+    hydrated = _hydrate_ext_cmd(row)
+    if _EXT_COMMAND_WAKEUP_HOOK is not None:
+        try:
+            _EXT_COMMAND_WAKEUP_HOOK(hydrated)
+        except Exception:
+            pass
+    return hydrated
 
 
 def claim_next_ext_command(device_id: str = "", profile_id: str = "", max_age_seconds: int = 180, db_path: Path = DB_PATH) -> dict[str, Any] | None:
@@ -7370,11 +7396,22 @@ def get_daily_performance_summary(
     today_iso = dt.date.today().isoformat()
     for pr in post_rows:
         hp = _hydrate_post(pr)
-        p_cmts = replies_by_post.get(hp["id"], 0)
+        p_cmts = max(int(hp.get("metrics_replies") or 0), replies_by_post.get(hp["id"], 0))
+        p_views = int(hp.get("metrics_views") or 0)
+        p_likes = int(hp.get("metrics_likes") or 0)
+        p_reposts = int(hp.get("metrics_reposts") or 0)
         ch_boost = max(0, ch_delta_map.get(hp.get("channel_id", ""), 0))
         audit = audit_post_content(hp.get("caption", ""), hp["platform"], db_path=db_path)
         status_weight = 25 if hp["status"] == "posted" else (10 if hp["status"] in ("approved", "filled") else 0)
-        engagement_score = p_cmts * 20 + status_weight + min(40, ch_boost // 25) - len(audit.get("warnings") or []) * 8
+        engagement_score = (
+            min(250, p_views // 20)
+            + p_likes * 4
+            + p_cmts * 20
+            + p_reposts * 8
+            + status_weight
+            + min(40, ch_boost // 25)
+            - len(audit.get("warnings") or []) * 8
+        )
         first_line = ((hp.get("caption") or "").splitlines() or [""])[0][:140]
         scored_posts.append({
             "id": hp["id"],
@@ -7385,7 +7422,13 @@ def get_daily_performance_summary(
             "title": hp.get("title", ""),
             "hook_first_line": first_line,
             "status": hp["status"],
+            "post_url": hp.get("post_url", ""),
             "scheduled_date": hp.get("scheduled_date", ""),
+            "views": p_views,
+            "likes": p_likes,
+            "replies": p_cmts,
+            "reposts": p_reposts,
+            "metrics_updated_at": hp.get("metrics_updated_at", ""),
             "comments_count": p_cmts,
             "thread_parts_count": len((hp.get("platform_meta") or {}).get("thread_parts") or []),
             "audit_warnings": audit.get("warnings") or [],
@@ -7396,7 +7439,7 @@ def get_daily_performance_summary(
     top_posts = [p for p in scored_posts if p["performance_score"] > 0][:5]
     flop_candidates = [
         p for p in reversed(scored_posts)
-        if (p["status"] in ("posted", "filled") and p["comments_count"] == 0)
+        if (p["status"] in ("posted", "filled") and p["comments_count"] == 0 and p["views"] < 500 and p["likes"] < 5)
         or (p["scheduled_date"] and p["scheduled_date"] < today_iso and p["status"] != "posted")
         or len(p["audit_warnings"]) > 0
     ][:5]
@@ -8254,7 +8297,28 @@ def claim_due_scheduled_posts(
 
             eff_dev_id = target_dev["device_id"] if target_dev else ""
             if not has_fb_api and not eff_dev_id:
-                skipped.append({"post_id": pid, "reason": "no_online_device"})
+                # Alert Content once per hour if a scheduled post is >= 10 min overdue because Mac Chrome is offline!
+                try:
+                    t_part = (post.get("scheduled_time") or "09:00").strip()[:5]
+                    due_dt = dt.datetime.fromisoformat(f"{post['scheduled_date']}T{t_part}:00")
+                    overdue_min = int((now_dt - due_dt).total_seconds() // 60)
+                except Exception:
+                    overdue_min = 0
+                if 10 <= overdue_min <= 1080:
+                    ref_lbl = post.get("ref_code") or pid
+                    ch_lbl = (ch_raw or {}).get("name") or post["platform"].upper()
+                    _insert_hub_notification_on_conn(
+                        db,
+                        category="device_offline_due",
+                        severity="warning",
+                        title=f"⚠️ Trễ lịch đăng #{ref_lbl} ({overdue_min} phút) — Chrome máy Mac đang Offline",
+                        body=f"Bài hẹn lúc {post.get('scheduled_time') or '09:00'} trên {ch_lbl} chưa đăng được vì Chrome gắn Extension đang đóng hoặc mất kết nối. Mở Chrome lên Server sẽ tự đăng bù ngay!",
+                        profile_id=post["profile_id"],
+                        meta={"post_id": pid, "ref_code": ref_lbl, "subtab": "mod_threads"},
+                        dedupe_key=f"offline_due:{pid}",
+                        cooldown_sec=3600,
+                    )
+                skipped.append({"post_id": pid, "reason": "no_online_device", "overdue_minutes": overdue_min})
                 continue
 
             ok_quota, quota_reason, _ = check_account_quota_and_health_on_conn(
@@ -8421,7 +8485,218 @@ def finalize_ext_command_side_effects(cmd_id: str, db_path: Path = DB_PATH) -> d
                     (err_msg, hid),
                 )
                 return {"replied": False, "hot_thread_id": hid, "error": err_msg}
+
+        if action in ("patrol_threads_round", "scrape_post_metrics") and st == "done":
+            raw_metrics = result.get("post_metrics")
+            entries = raw_metrics if isinstance(raw_metrics, list) else ([raw_metrics] if isinstance(raw_metrics, dict) else [])
+            updated_pids = []
+            for m_ent in entries:
+                if not isinstance(m_ent, dict) or not m_ent.get("post_id"):
+                    continue
+                mpid = str(m_ent["post_id"]).strip()
+                vw = max(0, int(m_ent.get("views") or 0))
+                lk = max(0, int(m_ent.get("likes") or 0))
+                rp = max(0, int(m_ent.get("replies") or 0))
+                rt = max(0, int(m_ent.get("reposts") or 0))
+                db.execute(
+                    """
+                    UPDATE posts
+                    SET metrics_views = MAX(COALESCE(metrics_views, 0), ?),
+                        metrics_likes = MAX(COALESCE(metrics_likes, 0), ?),
+                        metrics_replies = MAX(COALESCE(metrics_replies, 0), ?),
+                        metrics_reposts = MAX(COALESCE(metrics_reposts, 0), ?),
+                        metrics_updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (vw, lk, rp, rt, now, mpid),
+                )
+                updated_pids.append(mpid)
+            return {"patrol_done": True, "metrics_updated_posts": updated_pids}
     return {}
+
+
+PATROL_DEFAULT_KEYWORDS = [
+    "mụn",
+    "chăm sóc da",
+    "skincare",
+    "phục hồi da",
+    "peel da",
+    "kem chống nắng",
+    "thâm mụn",
+    "retinol",
+    "da mỏng đỏ",
+    "dưỡng ẩm",
+]
+
+
+def update_post_engagement_metrics(
+    post_id: str,
+    views: int = 0,
+    likes: int = 0,
+    replies: int = 0,
+    reposts: int = 0,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    now = _now()
+    with get_db(db_path) as db:
+        resolved = _resolve_post_id(db, post_id)
+        db.execute(
+            """
+            UPDATE posts
+            SET metrics_views = MAX(COALESCE(metrics_views, 0), ?),
+                metrics_likes = MAX(COALESCE(metrics_likes, 0), ?),
+                metrics_replies = MAX(COALESCE(metrics_replies, 0), ?),
+                metrics_reposts = MAX(COALESCE(metrics_reposts, 0), ?),
+                metrics_updated_at = ?
+            WHERE id = ?
+            """,
+            (max(0, int(views or 0)), max(0, int(likes or 0)), max(0, int(replies or 0)), max(0, int(reposts or 0)), now, resolved),
+        )
+        row = db.execute("SELECT * FROM posts WHERE id=?", (resolved,)).fetchone()
+    if not row:
+        raise KeyError(f"Không tìm thấy bài viết '{post_id}'")
+    return _hydrate_post(row)
+
+
+def plan_due_threads_patrol_jobs(
+    force: bool = False,
+    target_profile_id: str = "",
+    target_device_id: str = "",
+    interval_minutes: int | None = None,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Proactive Server Auto-Patrol Loop (solves passive tab staleness!):
+    Every ~30 min during active hours (07:30-23:30, or immediately when `force=True`),
+    dispatches a quiet background-tab `patrol_threads_round` job to online Threads Chrome profiles to:
+      1. Check `/activity` for new customer comments/replies on our own posts.
+      2. Search 2 rotating niche keywords for fresh `<3h` Hot Threads (which then auto-curate into a 3-4 reply batch!).
+      3. Re-visit up to 2 recent `status='posted'` Threads URLs (e.g. `#KH-007`) to measure real Views / Likes / Replies!
+    """
+    now_dt = dt.datetime.now()
+    now_iso = now_dt.isoformat(timespec="seconds")
+    eff_interval = max(5, int(interval_minutes or os.environ.get("CONTENT_HUB_PATROL_INTERVAL_MIN", "30")))
+
+    # Quiet night window unless manually forced
+    hm = now_dt.strftime("%H:%M")
+    if not force and not ("07:30" <= hm <= "23:30"):
+        return {"ok": True, "queued": [], "count": 0, "skipped_reason": "quiet_hours"}
+
+    devs = list_device_bindings(db_path=db_path)
+    online_devs = [
+        d for d in devs
+        if (d.get("is_online") or d.get("online")) and d.get("auth_state") != "checkpoint"
+        and (not target_device_id or d["device_id"] == target_device_id.strip())
+    ]
+    if not online_devs:
+        return {"ok": True, "queued": [], "count": 0, "skipped_reason": "no_online_devices"}
+
+    profs = {p["id"]: p for p in list_profiles(db_path=db_path)}
+    queued_jobs: list[dict[str, Any]] = []
+
+    with get_db(db_path) as db:
+        busy_devs = {
+            str(r["device_id"])
+            for r in db.execute(
+                "SELECT DISTINCT device_id FROM ext_commands WHERE status IN ('pending','running') AND COALESCE(device_id,'') != ''"
+            ).fetchall()
+        }
+        resolved_target_pid = _resolve_profile_id(db, target_profile_id.strip()) if (target_profile_id or "").strip() else ""
+
+        for dev in online_devs:
+            did = dev["device_id"]
+            if not force and did in busy_devs:
+                continue
+
+            # Check last_patrol_at on profile_bindings
+            brow = db.execute("SELECT profile_id, last_patrol_at FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
+            last_patrol = str((brow["last_patrol_at"] if brow else "") or "")
+            if not force and last_patrol:
+                try:
+                    elapsed_min = (now_dt - dt.datetime.fromisoformat(last_patrol)).total_seconds() / 60.0
+                    if elapsed_min < eff_interval:
+                        continue
+                except Exception:
+                    pass
+
+            # Determine which project & Threads channels belong to this Chrome profile
+            dev_pid = str(dev.get("profile_id") or "")
+            dev_chs = dev.get("channels") if isinstance(dev.get("channels"), list) else []
+            has_threads = any(c.get("platform") == "threads" for c in dev_chs) or dev.get("active_platform") == "threads"
+            matched_prof = profs.get(dev_pid)
+            if not matched_prof:
+                for pr in profs.values():
+                    if any(c.get("platform") == "threads" and (c.get("device_id") == did or has_threads) for c in (pr.get("channels") or [])):
+                        matched_prof = pr
+                        break
+            if not matched_prof:
+                continue
+            if resolved_target_pid and matched_prof["id"] != resolved_target_pid:
+                continue
+
+            th_channels = [c for c in (matched_prof.get("channels") or []) if c.get("platform") == "threads" and c.get("active") is not False]
+            if not th_channels and not has_threads:
+                continue
+
+            # Pick 2 rotating niche keywords for this patrol round
+            raw_rk = [k.strip() for k in str(matched_prof.get("routing_keywords") or "").replace(";", ",").split(",") if len(k.strip()) >= 3]
+            kw_pool = list(dict.fromkeys([*raw_rk, *PATROL_DEFAULT_KEYWORDS]))
+            rot_seed = int(now_dt.timestamp() // 600) % max(1, len(kw_pool))
+            chosen_kws = [kw_pool[(rot_seed + offset) % len(kw_pool)] for offset in range(min(2, len(kw_pool)))]
+
+            # Find up to 2 recent posted Threads posts (last 72h) needing fresh View/Like/Reply metrics!
+            cutoff_72h = (now_dt - dt.timedelta(hours=72)).date().isoformat()
+            stale_metrics_cutoff = (now_dt - dt.timedelta(minutes=0 if force else 90)).isoformat(timespec="seconds")
+            post_rows = db.execute(
+                """
+                SELECT id, ref_code, post_url, channel_id, metrics_updated_at
+                FROM posts
+                WHERE COALESCE(deleted_at, '') = ''
+                  AND profile_id = ?
+                  AND platform = 'threads'
+                  AND status = 'posted'
+                  AND COALESCE(post_url, '') LIKE 'http%'
+                  AND scheduled_date >= ?
+                  AND (COALESCE(metrics_updated_at, '') = '' OR metrics_updated_at <= ?)
+                ORDER BY COALESCE(metrics_updated_at, '') ASC, updated_at DESC
+                LIMIT 2
+                """,
+                (matched_prof["id"], cutoff_72h, stale_metrics_cutoff),
+            ).fetchall()
+            track_posts = [
+                {"post_id": r["id"], "ref_code": r["ref_code"], "post_url": r["post_url"]}
+                for r in post_rows
+            ]
+
+            db.execute("UPDATE profile_bindings SET last_patrol_at=? WHERE device_id=?", (now_iso, did))
+            queued_jobs.append({
+                "device_id": did,
+                "profile_id": matched_prof["id"],
+                "channel_id": th_channels[0]["id"] if th_channels else "",
+                "keywords": chosen_kws,
+                "track_posts": track_posts,
+            })
+
+    dispatched = []
+    for job in queued_jobs:
+        cmd = enqueue_ext_command(
+            action="patrol_threads_round",
+            payload={
+                "profile_id": job["profile_id"],
+                "channel_id": job["channel_id"],
+                "check_activity": True,
+                "keywords": job["keywords"],
+                "track_posts": job["track_posts"],
+                "limit": 16,
+            },
+            device_id=job["device_id"],
+            profile_id=job["profile_id"],
+            created_by="auto_patrol",
+            db_path=db_path,
+        )
+        dispatched.append({**job, "command_id": cmd["id"]})
+
+    return {"ok": True, "queued": dispatched, "count": len(dispatched)}
 
 
 # ---------------------------------------------------------------------------

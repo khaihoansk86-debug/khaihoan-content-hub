@@ -90,6 +90,45 @@
     };
   }
 
+  function scrapePostMetrics() {
+    const authState = C.detectAuthState();
+    const ownAcc = detectAccountName(authState);
+    const blocks = [...document.querySelectorAll('div[data-pressable-container="true"], article')];
+    const focal = blocks[0] || document.querySelector("main") || document.body;
+    const fullText = ((document.querySelector("main") || document.body)?.innerText || "").replace(/\s+/g, " ");
+
+    // Parse post Views ("1,240 views", "40.5K views", "328 lượt xem")
+    let views = 0;
+    const viewMatches = [
+      ...fullText.matchAll(/\b([\d.,]+\s*[KMBkmb]?)\s*(?:views|view|lượt xem)\b/gi),
+    ];
+    for (const vm of viewMatches) {
+      // Skip profile-level "recent views" banner if present
+      const snippet = fullText.slice(Math.max(0, (vm.index || 0) - 8), (vm.index || 0) + (vm[0]?.length || 0) + 18).toLowerCase();
+      if (snippet.includes("recent views")) continue;
+      const val = C.parseHumanCount(vm[1]);
+      if (val > views) views = val;
+    }
+
+    const likes = focal ? parseActionCount(focal, ["like", "thích"]) : 0;
+    const repliesCount = focal ? parseActionCount(focal, ["reply", "trả lời", "comment", "bình luận"]) : 0;
+    const reposts = focal ? parseActionCount(focal, ["repost", "đăng lại"]) : 0;
+    const comments = extractReplyItemsFromDom(ownAcc).slice(0, 20);
+
+    return {
+      ok: true,
+      platform: "threads",
+      auth_state: authState,
+      account_name: ownAcc,
+      url: window.location.href,
+      views,
+      likes,
+      replies: Math.max(repliesCount, comments.length),
+      reposts,
+      comments,
+    };
+  }
+
   function scrapeComments(limit = 20) {
     const authState = C.detectAuthState();
     const ownAcc = detectAccountName(authState);
@@ -675,6 +714,7 @@
     detectAccountName,
     scrapeNotifications,
     scrapeComments,
+    scrapePostMetrics,
     scrapeHotFeed,
     replyComment,
     scrapeMetrics,

@@ -105,6 +105,17 @@ def _push_sse_threadsafe(event_type: str, data: dict[str, Any] | None = None) ->
 
 
 hub.register_notification_hook(lambda notif: _push_sse_threadsafe("notification_created", notif))
+hub.set_ext_command_wakeup_hook(
+    lambda cmd: _push_sse_threadsafe(
+        "ext_command_queued",
+        {
+            "id": cmd.get("id", ""),
+            "device_id": cmd.get("device_id", ""),
+            "profile_id": cmd.get("profile_id", ""),
+            "action": cmd.get("action", ""),
+        },
+    )
+)
 
 
 async def broadcast_event(event_type: str, data: dict[str, Any] | None = None) -> None:
@@ -1360,7 +1371,7 @@ async def _dispatch_async(name: str, args: dict) -> object:
                 profile_id=post["profile_id"],
                 created_by="gemini_web_mcp",
             )
-            finished = await _wait_for_ext_command_completion(cmd["id"], 28.0)
+            finished = await _await_ext_command_completion(cmd["id"], 28.0)
             return {"ok": finished.get("status") == "done", "submitted": False, "filled_only": True, "device_id": eff_dev, "command": finished, "post": hub.get_post(post["id"])}
 
         pub_out = await _execute_scheduled_or_instant_post(
@@ -1434,7 +1445,7 @@ async def _dispatch_async(name: str, args: dict) -> object:
             created_by="mcp_agent",
         )
         wait_s = min(max(int(args.get("wait_seconds", 28)), 3), 90)
-        finished = await _wait_for_ext_command_completion(cmd["id"], float(wait_s))
+        finished = await _await_ext_command_completion(cmd["id"], float(wait_s))
         return finished
     raise ValueError(f"Unknown tool: {name}")
 
@@ -1680,8 +1691,12 @@ async def api_events(request) -> StreamingResponse:
             init_data = json.dumps({"status": "connected", "time": hub._now()})
             yield f"event: ready\ndata: {init_data}\n\n"
             while True:
-                msg = await q.get()
-                yield msg
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=18.0)
+                    yield msg
+                except asyncio.TimeoutError:
+                    # 18s SSE heartbeat keeps Cloudflare Tunnel (<100s timeout) & Chrome MV3 Service Worker (<30s idle) alive 24/7!
+                    yield ": ping\n\n"
         except (asyncio.CancelledError, GeneratorExit):
             pass
         finally:
@@ -3669,11 +3684,24 @@ async def api_threads_hot_feed_ingest(request):
             device_id=device_id,
         )
         if res["ingested_count"] > 0:
-            if isinstance(body, dict) and body.get("auto_curate"):
+            allow_auto_curate = not (isinstance(body, dict) and body.get("auto_curate") is False)
+            if allow_auto_curate:
                 affected_pids = sorted({it.get("profile_id") for it in res["items"] if it.get("profile_id")})
                 for apid in affected_pids:
                     try:
-                        await asyncio.to_thread(hub.curate_threads_reply_batch, apid, "", 4, False, True)
+                        # Auto-curate & notify ONLY when explicit auto_curate=True OR current waiting batch has < 3 threads!
+                        should_curate = bool(isinstance(body, dict) and body.get("auto_curate") is True)
+                        if not should_curate:
+                            with hub.get_db() as _cdb:
+                                ready_cnt = int(
+                                    _cdb.execute(
+                                        "SELECT COUNT(*) FROM threads_hot_feed WHERE profile_id=? AND status='batch_ready'",
+                                        (apid,),
+                                    ).fetchone()[0]
+                                )
+                            should_curate = ready_cnt < 3
+                        if should_curate:
+                            await asyncio.to_thread(hub.curate_threads_reply_batch, apid, "", 4, False, True)
                     except Exception:
                         pass
             await broadcast_event(
@@ -4294,7 +4322,7 @@ async def api_download_extension(request):
             if any(part in ("__pycache__", ".git", ".DS_Store", "Thumbs.db") or part.endswith(".pyc") for part in file_path.parts):
                 continue
             arcname = f"content_hub_extension/{rel}"
-            if rel == "sidepanel.js":
+            if rel in ("sidepanel.js", "background.js", "sidepanel.html"):
                 text = file_path.read_text(encoding="utf-8")
                 text = text.replace("http://127.0.0.1:8896", base_url)
                 zf.writestr(arcname, text.encode("utf-8"))
@@ -4355,6 +4383,8 @@ async def api_ext_commands_result(request):
             await broadcast_event("hot_threads_updated", {"id": sfx["hot_thread_id"], "status": "replied"})
         if sfx.get("comment_id"):
             await broadcast_event("threads_comments_updated", {"id": sfx["comment_id"], "status": "replied"})
+        if sfx.get("metrics_updated_posts"):
+            await broadcast_event("posts_updated", {"metrics_updated_posts": sfx["metrics_updated_posts"]})
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -4516,6 +4546,12 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
             d_out = await _execute_drip_queued_reply(d_entry, wait_seconds=min(wait_seconds, 26.0))
             drip_results.append(d_out)
 
+        # 3. Proactive Auto-Patrol Radar & Own-Post View/Like/Reply Tracker (every ~30 min on online Chrome devices)
+        try:
+            patrol_scan = await asyncio.to_thread(hub.plan_due_threads_patrol_jobs, False)
+        except Exception as p_exc:
+            patrol_scan = {"ok": False, "error": str(p_exc), "queued": []}
+
         summary = {
             "tick_at": _SCHEDULER_RUNTIME["last_tick_at"],
             "now_slot": scan.get("now_slot", ""),
@@ -4524,6 +4560,8 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
             "results": results,
             "drip_claimed_count": len(drip_scan.get("claimed") or []),
             "drip_results": drip_results,
+            "patrol_queued_count": len(patrol_scan.get("queued") or []),
+            "patrol_queued": patrol_scan.get("queued") or [],
         }
         _SCHEDULER_RUNTIME["last_summary"] = summary
         return summary
@@ -4545,6 +4583,22 @@ async def _auto_scheduler_loop() -> None:
         pass
     finally:
         _SCHEDULER_RUNTIME["running"] = False
+
+
+async def api_threads_patrol_now(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        did = str(body.get("device_id") or "").strip()
+        if pid and not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền kích hoạt tuần tra cho Dự án này."}, status_code=403)
+        res = await asyncio.to_thread(hub.plan_due_threads_patrol_jobs, True, pid, did)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 async def api_notifications_list(request):
@@ -4999,6 +5053,7 @@ routes = [
     Route("/api/threads/comments/ingest", api_threads_comments_ingest, methods=["POST"]),
     Route("/api/threads/comments/{cid}/reply", api_threads_comment_reply, methods=["POST"]),
     Route("/api/threads/radar-scan", api_threads_radar_scan, methods=["POST"]),
+    Route("/api/threads/patrol-now", api_threads_patrol_now, methods=["POST"]),
     Route("/api/threads/hot-feed/ingest", api_threads_hot_feed_ingest, methods=["POST"]),
     Route("/api/threads/hot-feed", api_threads_hot_feed_list, methods=["GET"]),
     Route("/api/threads/hot-feed/{hid}/reply", api_threads_hot_feed_send_reply, methods=["POST"]),

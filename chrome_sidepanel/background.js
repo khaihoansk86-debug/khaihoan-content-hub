@@ -599,6 +599,7 @@ async function executeRemoteCommand(cmd, cfg) {
   if (action === "run_platform_script" && payload?.task) {
     const delegated = new Set([
       "view_page", "inspect_dom", "scrape_comments", "scrape_hot_feed", "reply_comment",
+      "scrape_post_metrics", "patrol_threads_round",
       "check_scheduled_posts", "schedule_post",
       "deep_scan_channels", "scrape_notifications", "switch_channel"
     ]);
@@ -721,6 +722,126 @@ async function executeRemoteCommand(cmd, cfg) {
 
   if (action === "scrape_hot_feed") {
     return await runThreadsHotFeedRadar(cfg, payload);
+  }
+
+  if (action === "scrape_post_metrics") {
+    const url = String(payload.post_url || payload.url || "").trim();
+    if (!url) throw new Error("Thiếu post_url để đo chỉ số bài viết.");
+    const bgTab = await chrome.tabs.create({ url, active: false });
+    try {
+      await waitForTabComplete(bgTab.id, 14000);
+      await waitMs(2600);
+      const m = await sendTabMessage(bgTab.id, { action: "SCRAPE_POST_METRICS" });
+      if (Array.isArray(m?.comments) && m.comments.length && cfg?.hub_url && cfg?.auth_token) {
+        const base = cfg.hub_url.replace(/\/+$/, "");
+        await fetch(`${base}/api/threads/comments/ingest`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "Authorization": `Bearer ${cfg.auth_token}` },
+          body: JSON.stringify({ device_id: cfg.device_id || "", profile_id: payload.profile_id || "auto", items: m.comments }),
+        }).catch(() => {});
+      }
+      return {
+        ok: true,
+        post_metrics: [{
+          post_id: payload.post_id || "",
+          post_url: url,
+          views: Number(m?.views || 0),
+          likes: Number(m?.likes || 0),
+          replies: Number(m?.replies || 0),
+          reposts: Number(m?.reposts || 0),
+        }],
+        comments_ingested: (m?.comments || []).length,
+      };
+    } finally {
+      chrome.tabs.remove(bgTab.id).catch(() => {});
+    }
+  }
+
+  if (action === "patrol_threads_round") {
+    const base = (cfg?.hub_url || "").replace(/\/+$/, "");
+    const tempTabs = [];
+    const postMetrics = [];
+    let activityCommentsCount = 0;
+
+    try {
+      // 1. Quietly patrol `/activity` in a background tab to catch new customer comments on our own posts!
+      if (payload.check_activity !== false && base && cfg?.auth_token) {
+        const actTab = await chrome.tabs.create({ url: "https://www.threads.com/activity", active: false });
+        tempTabs.push(actTab.id);
+        await waitForTabComplete(actTab.id, 14000);
+        await waitMs(2800);
+        const notif = await sendTabMessage(actTab.id, { action: "SCRAPE_NOTIFICATIONS" }).catch(() => null);
+        if (Array.isArray(notif?.replies) && notif.replies.length) {
+          activityCommentsCount = notif.replies.length;
+          await fetch(`${base}/api/threads/comments/ingest`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "Authorization": `Bearer ${cfg.auth_token}` },
+            body: JSON.stringify({
+              device_id: cfg.device_id || "",
+              profile_id: payload.profile_id || "auto",
+              items: notif.replies.map(r => ({ ...r, source: "auto_patrol_activity" })),
+            }),
+          }).catch(() => {});
+        }
+        chrome.tabs.remove(actTab.id).catch(() => {});
+      }
+
+      // 2. Measure Views / Likes / Replies (+ direct post comments) on recent `status='posted'` Threads URLs!
+      const trackPosts = Array.isArray(payload.track_posts) ? payload.track_posts.slice(0, 3) : [];
+      for (const tp of trackPosts) {
+        if (!tp?.post_url) continue;
+        const pTab = await chrome.tabs.create({ url: tp.post_url, active: false });
+        tempTabs.push(pTab.id);
+        await waitForTabComplete(pTab.id, 14000);
+        await waitMs(2600);
+        const pm = await sendTabMessage(pTab.id, { action: "SCRAPE_POST_METRICS" }).catch(() => null);
+        if (pm) {
+          postMetrics.push({
+            post_id: tp.post_id || "",
+            ref_code: tp.ref_code || "",
+            post_url: tp.post_url,
+            views: Number(pm.views || 0),
+            likes: Number(pm.likes || 0),
+            replies: Number(pm.replies || 0),
+            reposts: Number(pm.reposts || 0),
+          });
+          if (Array.isArray(pm.comments) && pm.comments.length && base && cfg?.auth_token) {
+            await fetch(`${base}/api/threads/comments/ingest`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "Authorization": `Bearer ${cfg.auth_token}` },
+              body: JSON.stringify({
+                device_id: cfg.device_id || "",
+                profile_id: payload.profile_id || "auto",
+                items: pm.comments.map(c => ({ ...c, post_id: tp.post_id || "", source: "auto_patrol_own_post" })),
+              }),
+            }).catch(() => {});
+          }
+        }
+        chrome.tabs.remove(pTab.id).catch(() => {});
+      }
+    } finally {
+      for (const tid of tempTabs) {
+        chrome.tabs.remove(tid).catch(() => {});
+      }
+    }
+
+    // 3. Proactively hunt fresh niche Hot Threads (background search tabs -> auto-ingest & auto-curate 3-4 batch on Server!)
+    let hotRes = { count: 0 };
+    const kws = Array.isArray(payload.keywords) ? payload.keywords.filter(Boolean) : [];
+    if (kws.length) {
+      hotRes = await runThreadsHotFeedRadar(cfg, {
+        keywords: kws.slice(0, 2),
+        limit: Number(payload.limit) || 16,
+        scroll_rounds: 1,
+      }).catch(() => ({ count: 0 }));
+    }
+
+    return {
+      ok: true,
+      activity_comments_found: activityCommentsCount,
+      hot_threads_found: Number(hotRes?.count || 0),
+      post_metrics: postMetrics,
+    };
   }
 
   if (action === "reply_comment") {
@@ -1075,8 +1196,99 @@ async function passiveThreadsRadarSweep() {
   } catch (_) {}
 }
 
+let _sseStreamAbort = null;
+let _sseStreamKey = "";
+let _sseConnecting = false;
+
+async function ensureRealtimeCommandStream() {
+  if (_sseConnecting) return;
+  try {
+    const cfg = await getCfg();
+    if (!cfg || !cfg.hub_url || !cfg.auth_token) {
+      if (_sseStreamAbort) {
+        try { _sseStreamAbort.abort(); } catch (_) {}
+        _sseStreamAbort = null;
+        _sseStreamKey = "";
+      }
+      return;
+    }
+    const base = cfg.hub_url.replace(/\/+$/, "");
+    const wantKey = `${base}|${cfg.auth_token.slice(-10)}`;
+    if (_sseStreamAbort && _sseStreamKey === wantKey) return;
+
+    if (_sseStreamAbort) {
+      try { _sseStreamAbort.abort(); } catch (_) {}
+      _sseStreamAbort = null;
+    }
+
+    _sseConnecting = true;
+    const ctrl = new AbortController();
+    _sseStreamAbort = ctrl;
+    _sseStreamKey = wantKey;
+
+    const resp = await fetch(`${base}/api/events`, {
+      method: "GET",
+      headers: {
+        "Accept": "text/event-stream",
+        "Authorization": `Bearer ${cfg.auth_token}`,
+      },
+      cache: "no-store",
+      signal: ctrl.signal,
+    });
+    _sseConnecting = false;
+
+    if (!resp.ok || !resp.body) {
+      _sseStreamAbort = null;
+      _sseStreamKey = "";
+      return;
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buf = "";
+
+    (async () => {
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buf += decoder.decode(value, { stream: true });
+          const frames = buf.split("\n\n");
+          buf = frames.pop() || "";
+          for (const frame of frames) {
+            if (frame.includes("event: ext_command_queued")) {
+              // Instant <0.2s command pickup whenever Server/Gemini Web/Dashboard enqueues a command!
+              pollRemoteCommands();
+            }
+          }
+        }
+      } catch (_) {
+      } finally {
+        if (_sseStreamAbort === ctrl) {
+          _sseStreamAbort = null;
+          _sseStreamKey = "";
+        }
+      }
+    })();
+  } catch (_) {
+    _sseConnecting = false;
+    _sseStreamAbort = null;
+    _sseStreamKey = "";
+  }
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.ch_v2_config) {
+    ensureRealtimeCommandStream();
+    pollRemoteCommands();
+  }
+});
+
+ensureRealtimeCommandStream();
+
 chrome.runtime.onInstalled.addListener(() => {
   ensureAlarms();
+  ensureRealtimeCommandStream();
   scheduleSync(2000);
   pollRemoteCommands();
   setTimeout(checkPendingAutoScan, 1500);
@@ -1084,12 +1296,14 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.runtime.onStartup.addListener(() => {
   ensureAlarms();
+  ensureRealtimeCommandStream();
   scheduleSync(2000);
   pollRemoteCommands();
   setTimeout(checkPendingAutoScan, 1500);
 });
 
 chrome.alarms.onAlarm.addListener(async alarm => {
+  ensureRealtimeCommandStream();
   if (alarm.name === "ch_heartbeat") {
     scanAllTabsAndSync("");
     pollRemoteCommands();

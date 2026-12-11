@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Content Hub v3 (Profile Switcher · Drivers · Scraper)",
-  "version": "3.0.0",
+  "name": "Content Hub v3.4 (Realtime SSE · Auto-Patrol · Drivers)",
+  "version": "3.4.0",
   "description": "Quản lý & chuyển đổi Chrome Profile/Kênh MXH, chạy script nghiệp vụ riêng cho Facebook/IG/Threads/TikTok và cào thông báo + dữ liệu về Content Hub Backend.",
   "permissions": [
     "sidePanel",

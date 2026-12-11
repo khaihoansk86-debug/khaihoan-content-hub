@@ -1934,6 +1934,15 @@
                   ? `<div class="p1b-tier2-box"><strong>↳ Tầng 2${t2MediaCnt ? ` (🖼️ ${t2MediaCnt} media)` : ''}:</strong> ${p1bEsc((parts[0] || '').slice(0, 180))}${(parts[0] || '').length > 180 ? '…' : ''}${parts.length > 1 ? ` <span style="opacity:0.75;">(+${parts.length - 1} tầng nữa)</span>` : ''}</div>`
                   : `<div style="font-size:11px;color:var(--text-dim);margin-top:3px;">↳ Chưa có Tầng 2 (Bấm Sửa để thêm Tầng 2 + đính ảnh minh họa)</div>`
                 }
+                ${p.status === 'posted' ? `
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:11.3px;color:#93c5fd;background:rgba(37,99,235,0.1);border:1px solid rgba(59,130,246,0.25);padding:4px 9px;border-radius:6px;">
+                    <span>📊 <b>👁️ ${Number(p.metrics_views || 0).toLocaleString()}</b> views</span>
+                    <span>· <b>❤️ ${Number(p.metrics_likes || 0).toLocaleString()}</b> tym</span>
+                    <span>· <b>💬 ${Number(p.metrics_replies || 0).toLocaleString()}</b> replies</span>
+                    ${Number(p.metrics_reposts || 0) > 0 ? `<span>· <b>🔁 ${Number(p.metrics_reposts).toLocaleString()}</b></span>` : ''}
+                    <span style="color:var(--text-dim);margin-left:auto;font-size:10.5px;">${p.metrics_updated_at ? `Đo lúc ${p1bEsc(p1bRelTime(p.metrics_updated_at))}` : 'Chờ vòng tuần tra 30p đo số liệu'}</span>
+                  </div>
+                ` : ''}
                 ${p.auto_publish_error ? `<div style="margin-top:5px;font-size:11.2px;color:#fca5a5;background:rgba(239,68,68,0.12);padding:4px 8px;border-radius:6px;">❌ Lỗi đăng gần nhất: ${p1bEsc(p.auto_publish_error)}</div>` : ''}
               </div>
               <div style="display:flex;flex-direction:column;gap:5px;align-items:stretch;min-width:122px;" onclick="event.stopPropagation()">
@@ -2229,6 +2238,7 @@
               <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="promptGeminiAiKeyConfig()" title="Cấu hình Gemini API Key để Server tự viết nháp 24/7 theo SKILL.md">
                 ${aiCfg.has_key ? '🤖 AI Auto-Draft: Gemini Flash' : '🔑 Gắn Gemini Key (Đang dùng Smart Draft)'}
               </button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="runThreadsPatrolNow('${p1bEsc(shop.id)}')" title="Bảo Chrome máy Mac mở tab ngầm quét /activity + săn Hot Threads mới + đo View/Tym bài đã đăng">📡 Tuần tra &amp; Đo View ngay</button>
               <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="openQuotaConfigModal('${p1bEsc(shop.id)}')">⚙️ Quota &amp; Giãn cách</button>
               <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="runSchedulerTickNow()">⚡ Chạy nhịp 60s ngay</button>
             </div>
@@ -2239,6 +2249,21 @@
       `;
       refreshIcons();
     }
+
+    window.runThreadsPatrolNow = async (pid) => {
+      toast('📡 Đang phát lệnh Tuần tra ngầm (/activity + Hot Threads + Đo View bài đã đăng) xuống Chrome máy Mac...');
+      try {
+        const res = await req('/api/threads/patrol-now', {
+          method: 'POST',
+          body: JSON.stringify({ profile_id: pid || CURRENT_PAGE || '' }),
+        });
+        if (res.count > 0) {
+          toast(`✅ Đã gửi vòng tuần tra ngầm xuống ${res.count} Chrome máy Mac! Số liệu View & Mẻ Reply mới sẽ tự đổ về sau ~15s.`);
+        } else {
+          toast('⚠️ Hiện chưa có Chrome máy Mac nào đang Online để nhận lệnh tuần tra. Hãy kiểm tra Extension trên Mac!');
+        }
+      } catch (e) { toast(`❌ ${e.message}`); }
+    };
 
     window.scaffoldDailyThreadsSlots = async (pid, cid) => {
       try {

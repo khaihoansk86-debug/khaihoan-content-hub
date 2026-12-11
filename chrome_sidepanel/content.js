@@ -51,6 +51,14 @@
       return true;
     }
 
+    if (req.action === "SCRAPE_POST_METRICS") {
+      const res = driver?.scrapePostMetrics
+        ? driver.scrapePostMetrics()
+        : { ok: false, platform: plat, auth_state: authState, url: window.location.href, views: 0, likes: 0, replies: 0, reposts: 0, comments: [] };
+      sendResponse(res);
+      return true;
+    }
+
     if (req.action === "SCRAPE_COMMENTS") {
       const limit = Number(req.payload?.limit) || 25;
       if (driver?.scrapeComments) {
