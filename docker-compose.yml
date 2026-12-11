@@ -18,6 +18,14 @@ services:
     volumes:
       - ./data:/app/data
       - ./uploads:/app/uploads
+      - ./hub.py:/app/hub.py
+      - ./mcp_server.py:/app/mcp_server.py
+      - ./auth.py:/app/auth.py
+      - ./media.py:/app/media.py
+      - ./zalo_notify.py:/app/zalo_notify.py
+      - ./dashboard.html:/app/dashboard.html
+      - ./static:/app/static
+      - ./chrome_sidepanel:/app/chrome_sidepanel
 
   cloudflared:
     build:

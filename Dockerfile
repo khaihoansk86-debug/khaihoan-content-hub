@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # =============================================================================
 # Khải Hoàn Content Hub — Multi-Stage Docker Build (24/7 Xeon Windows / Linux)
 #   - target `tunnel`: Cloudflare HTTPS Tunnel (auto Named Tunnel OR Quick Tunnel)
