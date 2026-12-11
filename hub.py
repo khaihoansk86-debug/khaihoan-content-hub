@@ -1281,8 +1281,12 @@ def _hydrate_post(row: sqlite3.Row) -> dict[str, Any]:
     t_parts = pmeta.get("thread_parts")
     t_pmedia = pmeta.get("thread_part_media")
     s_notes = pmeta.get("slide_notes")
+    clean_parts = [str(x) for x in t_parts if str(x).strip()] if isinstance(t_parts, list) else []
+    cap_trim = str(d.get("caption") or "").strip()
+    if clean_parts and cap_trim and clean_parts[0].strip() == cap_trim:
+        clean_parts = clean_parts[1:]
     d["platform_meta"] = {
-        "thread_parts": [str(x) for x in t_parts if str(x).strip()] if isinstance(t_parts, list) else [],
+        "thread_parts": clean_parts,
         "thread_part_media": [x if isinstance(x, list) else [] for x in t_pmedia] if isinstance(t_pmedia, list) else [],
         "topic_tag": str(pmeta.get("topic_tag") or "").strip().lstrip("#"),
         "first_comment": str(pmeta.get("first_comment") or ""),
@@ -1362,12 +1366,16 @@ def _append_revision(prev_row: sqlite3.Row | None, new_caption: str) -> str | No
     return json.dumps(revs[:8], ensure_ascii=False)
 
 
-def _normalize_platform_meta(raw: dict[str, Any] | None) -> dict[str, Any]:
+def _normalize_platform_meta(raw: dict[str, Any] | None, caption: str = "") -> dict[str, Any]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, Any] = {}
     if isinstance(raw.get("thread_parts"), list):
-        out["thread_parts"] = [str(x) for x in raw["thread_parts"] if str(x).strip()]
+        parts = [str(x) for x in raw["thread_parts"] if str(x).strip()]
+        cap_trim = (caption or "").strip()
+        if parts and cap_trim and parts[0].strip() == cap_trim:
+            parts = parts[1:]
+        out["thread_parts"] = parts
     if isinstance(raw.get("thread_part_media"), list):
         out["thread_part_media"] = [
             [m for m in slot if isinstance(m, dict)] if isinstance(slot, list) else []
