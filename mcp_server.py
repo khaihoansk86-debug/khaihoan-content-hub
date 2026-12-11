@@ -805,7 +805,7 @@ TOOLS: list[types.Tool] = [
                 "profile_id": {"type": "string", "description": "ID hoặc Mã dự án (để trống = toàn bộ)"},
                 "status": {
                     "type": "string",
-                    "enum": ["new", "drafted", "replied", "ignored", "all", ""],
+                    "enum": ["new", "drafted", "batch_ready", "drip_queued", "replied", "ignored", "all", ""],
                     "description": "Mặc định 'new' (các bài hot mới quét chưa soạn comment)",
                 },
                 "limit": {"type": "integer", "description": "Số bài tối đa (mặc định 20)"},
@@ -826,8 +826,8 @@ TOOLS: list[types.Tool] = [
                 "drafted_reply": {"type": "string", "description": "Nội dung comment mồi tự nhiên, giá trị cao, không spam link"},
                 "status": {
                     "type": "string",
-                    "enum": ["drafted", "replied", "ignored"],
-                    "description": "Mặc định 'drafted' (hoặc 'ignored' nếu bài không phù hợp để comment)",
+                    "enum": ["drafted", "batch_ready", "drip_queued", "replied", "ignored"],
+                    "description": "Mặc định 'drafted' (hoặc 'batch_ready' / 'ignored')",
                 },
             },
             "required": ["id", "drafted_reply"],
@@ -3434,6 +3434,13 @@ async def api_threads_hot_feed_ingest(request):
             device_id=device_id,
         )
         if res["ingested_count"] > 0:
+            if isinstance(body, dict) and body.get("auto_curate"):
+                affected_pids = sorted({it.get("profile_id") for it in res["items"] if it.get("profile_id")})
+                for apid in affected_pids:
+                    try:
+                        await asyncio.to_thread(hub.curate_threads_reply_batch, apid, "", 4, False, True)
+                    except Exception:
+                        pass
             await broadcast_event(
                 "hot_threads_updated",
                 {"ingested_count": res["ingested_count"], "inserted_count": res["inserted_count"]},
@@ -4214,10 +4221,43 @@ async def _execute_scheduled_or_instant_post(
     }
 
 
+async def _execute_drip_queued_reply(entry: dict[str, Any], wait_seconds: float = 26.0) -> dict[str, Any]:
+    item = entry["item"]
+    dev_id = entry["device_id"]
+    cid = entry.get("channel_id") or ""
+    ch_handle = entry.get("channel_handle") or ""
+    cmd = hub.enqueue_ext_command(
+        action="reply_comment",
+        payload={
+            "url": item["post_url"],
+            "match_text": "",
+            "reply_text": item["drafted_reply"],
+            "auto_submit": True,
+            "hot_thread_id": item["id"],
+            "channel_id": cid,
+            "channel_handle": ch_handle,
+        },
+        device_id=dev_id,
+        profile_id=item.get("profile_id") or "",
+        created_by="drip_scheduler",
+    )
+    finished = await _await_ext_command_completion(
+        cmd["id"],
+        wait_seconds=wait_seconds,
+        timeout_reason=f"Chrome Extension ({dev_id}) chưa xác nhận reply Drip Queue sau {int(wait_seconds)}s.",
+    )
+    res_obj = finished.get("result") if isinstance(finished.get("result"), dict) else {}
+    rep_ok = (finished.get("status") == "done") and bool(res_obj.get("submitted") is True or res_obj.get("ok") is True)
+    await broadcast_event("hot_threads_updated", {"id": item["id"], "status": "replied" if rep_ok else "batch_ready"})
+    return {"id": item["id"], "submitted": rep_ok, "device_id": dev_id, "command_id": cmd["id"]}
+
+
 async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int | None = None) -> dict[str, Any]:
     async with _AUTO_SCHEDULER_LOCK:
         _SCHEDULER_RUNTIME["last_tick_at"] = hub._now()
         _SCHEDULER_RUNTIME["ticks_count"] = int(_SCHEDULER_RUNTIME.get("ticks_count", 0)) + 1
+
+        # 1. Auto-publish due Wall Posts (`status='approved'`)
         scan = await asyncio.to_thread(hub.claim_due_scheduled_posts, 3, lookback_days)
         results: list[dict[str, Any]] = []
         for item in scan.get("claimed") or []:
@@ -4233,12 +4273,22 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
             else:
                 _SCHEDULER_RUNTIME["failed_count"] = int(_SCHEDULER_RUNTIME.get("failed_count", 0)) + 1
             results.append(out)
+
+        # 2. Auto-drip approved Hot Thread replies (`status='drip_queued'`, spaced 3-5 min apart per account)
+        drip_scan = await asyncio.to_thread(hub.claim_due_drip_replies, 2)
+        drip_results: list[dict[str, Any]] = []
+        for d_entry in drip_scan.get("claimed") or []:
+            d_out = await _execute_drip_queued_reply(d_entry, wait_seconds=min(wait_seconds, 26.0))
+            drip_results.append(d_out)
+
         summary = {
             "tick_at": _SCHEDULER_RUNTIME["last_tick_at"],
             "now_slot": scan.get("now_slot", ""),
             "claimed_count": len(scan.get("claimed") or []),
             "skipped": scan.get("skipped") or [],
             "results": results,
+            "drip_claimed_count": len(drip_scan.get("claimed") or []),
+            "drip_results": drip_results,
         }
         _SCHEDULER_RUNTIME["last_summary"] = summary
         return summary
@@ -4526,6 +4576,150 @@ async def api_threads_hot_feed_send_reply(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_threads_workspace_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "").strip()
+    cid = request.query_params.get("channel_id", "").strip()
+    date_str = request.query_params.get("date", "").strip()
+    if not pid:
+        profs = [p for p in hub.list_profiles() if auth.can_access_profile(user, p["id"])]
+        if not profs:
+            return JSONResponse({"error": "Chưa có Dự án Content nào."}, status_code=404)
+        pid = profs[0]["id"]
+    if not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền truy cập Dự án này."}, status_code=403)
+    try:
+        res = await asyncio.to_thread(hub.get_threads_workspace_data, pid, cid, date_str)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_curate_batch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        if not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền thao tác trên Dự án này."}, status_code=403)
+        cid = str(body.get("channel_id") or "").strip()
+        if cid == "all":
+            cid = ""
+        batch_size = int(body.get("batch_size") or 4)
+        force_redraft = bool(body.get("force_redraft", False))
+        notify = bool(body.get("notify", True))
+        res = await asyncio.to_thread(hub.curate_threads_reply_batch, pid, cid, batch_size, force_redraft, notify)
+        await broadcast_event("hot_threads_updated", {"profile_id": pid, "batch_count": res["batch_count"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_batch_approve(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        pid = str(body.get("profile_id") or "").strip()
+        if not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền duyệt reply của Dự án này."}, status_code=403)
+        cid = str(body.get("channel_id") or "").strip()
+        if cid == "all":
+            cid = ""
+        items = body.get("items") if isinstance(body.get("items"), list) else []
+        gap_min = int(body.get("gap_minutes") or 0)
+        res = await asyncio.to_thread(
+            hub.approve_threads_batch_to_drip_queue,
+            items=items,
+            profile_id=pid,
+            channel_id=cid,
+            gap_minutes=gap_min,
+            actor=user["display_name"],
+        )
+        await broadcast_event("hot_threads_updated", {"profile_id": pid, "drip_queued": res["queued_count"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_batch_swap(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        pid = str(body.get("profile_id") or "").strip()
+        if pid and not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền thao tác trên Dự án này."}, status_code=403)
+        hid = str(body.get("id") or body.get("hot_id") or "").strip()
+        cid = str(body.get("channel_id") or "").strip()
+        if cid == "all":
+            cid = ""
+        res = await asyncio.to_thread(hub.swap_out_batch_hot_thread, hid, pid, cid)
+        await broadcast_event("hot_threads_updated", {"profile_id": pid, "swapped_out": hid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_create_wall_slots(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        pid = str(body.get("profile_id") or "").strip()
+        if not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền lên lịch cho Dự án này."}, status_code=403)
+        cid = str(body.get("channel_id") or "").strip()
+        if cid == "all":
+            cid = ""
+        date_str = str(body.get("date") or "").strip()
+        slots = body.get("slots") if isinstance(body.get("slots"), list) else None
+        res = hub.create_daily_threads_wall_slots(pid, cid, date_str, slots=slots, owner_agent=user["username"])
+        await broadcast_event("posts_updated", {"profile_id": pid, "created_slots": res["created_count"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_threads_sanitize(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    body = await request.json() if await request.body() else {}
+    pid = str(body.get("profile_id") or "").strip()
+    if pid and not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền thao tác trên Dự án này."}, status_code=403)
+    res = await asyncio.to_thread(hub.sanitize_threads_polluted_data, pid)
+    await broadcast_event("hot_threads_updated", res)
+    await broadcast_event("threads_comments_updated", res)
+    return JSONResponse(res)
+
+
+async def api_threads_ai_config(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if request.method == "GET":
+        cfg = hub.get_gemini_ai_config()
+        cfg.pop("_raw_key", None)
+        return JSONResponse({"ok": True, "config": cfg})
+    if not auth.can_manage_profiles(user):
+        return JSONResponse({"error": "Chỉ Admin/Manager mới chỉnh được Gemini API Key."}, status_code=403)
+    body = await request.json()
+    saved = hub.save_gemini_ai_config(
+        api_key=body.get("api_key") if "api_key" in body else None,
+        model=str(body.get("model") or "gemini-2.5-flash"),
+    )
+    return JSONResponse({"ok": True, "config": saved})
+
+
 routes = [
     Route("/", ui_index, methods=["GET"]),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
@@ -4573,6 +4767,13 @@ routes = [
     Route("/api/threads/hot-feed", api_threads_hot_feed_list, methods=["GET"]),
     Route("/api/threads/hot-feed/{hid}/reply", api_threads_hot_feed_send_reply, methods=["POST"]),
     Route("/api/threads/hot-feed/{hid}", api_threads_hot_feed_patch, methods=["PATCH", "POST"]),
+    Route("/api/threads/workspace", api_threads_workspace_get, methods=["GET"]),
+    Route("/api/threads/curate-batch", api_threads_curate_batch, methods=["POST"]),
+    Route("/api/threads/batch-approve", api_threads_batch_approve, methods=["POST"]),
+    Route("/api/threads/batch-swap", api_threads_batch_swap, methods=["POST"]),
+    Route("/api/threads/wall-slots", api_threads_create_wall_slots, methods=["POST"]),
+    Route("/api/threads/sanitize", api_threads_sanitize, methods=["POST"]),
+    Route("/api/threads/ai-config", api_threads_ai_config, methods=["GET", "POST"]),
     Route("/api/notifications", api_notifications_list, methods=["GET"]),
     Route("/api/notifications/read", api_notifications_mark_read, methods=["POST"]),
     Route("/api/quotas", api_quotas_list, methods=["GET"]),

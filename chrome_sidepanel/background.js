@@ -634,7 +634,7 @@ async function executeRemoteCommand(cmd, cfg) {
       const ch = (prof?.channels || []).find(c => c.id === post.channel_id);
       if (ch?.asset_id || ch?.page_id) channelAssetId = ch.asset_id || ch.page_id;
       if (ch?.name) channelName = channelName || ch.name;
-      media_files = (post.media || []).map(m => {
+      const _hydrateMediaEntry = m => {
         const rawUrl = m.url || (m.path ? `/api/image?path=${encodeURIComponent(m.path)}` : "");
         const remoteUrl = rawUrl ? (rawUrl.startsWith("http") ? rawUrl : (base + rawUrl)) : "";
         const localEagleUrl = m.eagle_id
@@ -647,7 +647,16 @@ async function executeRemoteCommand(cmd, cfg) {
           type: m.type || "image",
           filename: m.filename || (m.type === "video" ? "video.mp4" : "media.jpg"),
         };
-      });
+      };
+      media_files = (post.media || []).map(_hydrateMediaEntry);
+      if (Array.isArray(platform_meta?.thread_part_media)) {
+        platform_meta = {
+          ...platform_meta,
+          thread_part_media: platform_meta.thread_part_media.map(slot =>
+            Array.isArray(slot) ? slot.map(_hydrateMediaEntry) : []
+          ),
+        };
+      }
       if (!media_files.length && (post.eagle_id || post.image_path)) {
         media_files = [{
           url: post.image_path ? `${base}/api/image?path=${encodeURIComponent(post.image_path)}` : "",
@@ -857,6 +866,7 @@ async function ingestHotThreads(cfg, items, channelHandle = "") {
     device_id: cfg.device_id || "",
     profile_id: cfg.bound_profile_id || "auto",
     channel_handle: channelHandle || items[0]?.account_name || "",
+    auto_curate: true,
     items,
   };
   try {
@@ -994,27 +1004,49 @@ async function passiveThreadsRadarSweep() {
     if (!cfg || !cfg.auth_token || !cfg.hub_url) return;
     const thTabs = await chrome.tabs.query({ url: ["*://*.threads.net/*", "*://*.threads.com/*"] });
     if (!thTabs.length) return;
+
+    // Build set of OUR OWN Threads @handles so we NEVER scrape strangers' post comments into our own Inbox!
+    const ownHandles = new Set();
+    const addHandle = h => {
+      const clean = String(h || "").trim().replace(/^@/, "").split(/[/?#\s]/)[0].toLowerCase();
+      if (clean && clean.length >= 2) ownHandles.add(clean);
+    };
+    if (cfg.accounts?.threads) addHandle(cfg.accounts.threads);
+    if (Array.isArray(cfg.discovered_channels)) {
+      for (const dc of cfg.discovered_channels) {
+        if (dc?.platform === "threads") addHandle(dc.name || dc.url);
+      }
+    }
+
     const collected = [];
     const hotCollected = [];
-    const hotKeywords = Array.isArray(cfg.hot_keywords) ? cfg.hot_keywords : [];
+    const defaultNicheKws = ["mụn", "chăm sóc da", "skincare", "peel", "phục hồi da", "thâm", "retinol", "kem chống nắng", "dưỡng ẩm", "b5"];
+    const hotKeywords = (Array.isArray(cfg.hot_keywords) && cfg.hot_keywords.length) ? cfg.hot_keywords : defaultNicheKws;
+
     for (const tab of thTabs) {
       const notif = await sendTabMessage(tab.id, { action: "SCRAPE_NOTIFICATIONS" }).catch(() => null);
-      if (Array.isArray(notif?.replies) && notif.replies.length) {
-        collected.push(...notif.replies);
+      if (notif?.account_name) addHandle(notif.account_name);
+      if (Array.isArray(notif?.replies) && notif.replies.length && /\/activity/i.test(tab.url || "")) {
+        collected.push(...notif.replies.map(r => ({ ...r, source: "activity_tab" })));
       }
-      if (/\/@[^/]+\/post\//i.test(tab.url || "")) {
-        const cmts = await sendTabMessage(tab.id, { action: "SCRAPE_COMMENTS", payload: { limit: 15 } }).catch(() => null);
-        if (Array.isArray(cmts?.comments) && cmts.comments.length) {
-          collected.push(...cmts.comments);
+      const postMatch = (tab.url || "").match(/\/@([a-zA-Z0-9._]+)\/post\//i);
+      if (postMatch) {
+        const postOwner = postMatch[1].toLowerCase();
+        // ONLY scrape comments into "Comment bài mình" if the post belongs to OUR OWN Threads account!
+        if (ownHandles.size > 0 && ownHandles.has(postOwner)) {
+          const cmts = await sendTabMessage(tab.id, { action: "SCRAPE_COMMENTS", payload: { limit: 15 } }).catch(() => null);
+          if (Array.isArray(cmts?.comments) && cmts.comments.length) {
+            collected.push(...cmts.comments.map(c => ({ ...c, source: "passive_tab" })));
+          }
         }
       } else if (/threads\.(com|net)\/($|\?|search)/i.test(tab.url || "")) {
-        // Passively grab hot posts from already-open For You or Search tabs (0 scrolls, zero disruption)
+        // Passively grab hot posts matching niche keywords from already-open For You or Search tabs
         const hot = await sendTabMessage(tab.id, {
           action: "SCRAPE_HOT_FEED",
-          payload: { keywords: hotKeywords, min_likes: 15, min_replies: 3, limit: 12, scroll_rounds: 0 },
+          payload: { keywords: hotKeywords, require_keyword: true, min_likes: 3, min_replies: 1, limit: 12, scroll_rounds: 0 },
         }).catch(() => null);
         if (Array.isArray(hot?.items) && hot.items.length) {
-          hotCollected.push(...hot.items);
+          hotCollected.push(...hot.items.map(h => ({ ...h, source: "passive_for_you" })));
         }
       }
     }

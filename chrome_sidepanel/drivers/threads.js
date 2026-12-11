@@ -1,6 +1,9 @@
 // Content Hub v3 — Threads Driver
 (function () {
   const C = window.CHCommon;
+  function qFallback(sels, root, opts) {
+    return C.querySelectorWithFallback ? C.querySelectorWithFallback(sels, root, opts) : null;
+  }
 
   function detectAccountName(authState) {
     if (authState !== "ok") return "";
@@ -23,10 +26,13 @@
     const replies = [];
     const seen = new Set();
     const ownClean = (ownAcc || "").toLowerCase().replace(/^@/, "");
-    const blocks = [...document.querySelectorAll('div[data-pressable-container="true"], article, div[role="button"], section div')];
+    const blocks = [...document.querySelectorAll('div[data-pressable-container="true"], article')];
     for (const el of blocks) {
       const txt = (el.innerText || "").replace(/\s+/g, " ").trim();
       if (txt.length < 12 || txt.length > 320) continue;
+      // Exclude "Suggested for you" Follow bio cards
+      if (/\bFollow\b[\s\S]{0,160}\b[\d.,]+[KMBkmb]?\s*followers\b/i.test(txt)) continue;
+      if (el.querySelector('div[role="button"]')?.innerText?.trim().toLowerCase() === "follow") continue;
       const authorLink = el.querySelector('a[href^="/@"]');
       const hm = (authorLink?.getAttribute("href") || "").match(/^\/(@[a-zA-Z0-9._]+)/);
       const author = hm ? hm[1] : "";
@@ -135,7 +141,7 @@
       const hit = blocks.find(b => (b.innerText || "").toLowerCase().includes(needle));
       if (hit) container = hit;
     }
-    let replyBtn = C.querySelectorWithFallback(sel.reply_open_selectors, container)
+    let replyBtn = qFallback(sel.reply_open_selectors, container)
       || container.querySelector('svg[aria-label*="Reply" i], svg[aria-label*="Trả lời" i]')?.closest('div[role="button"], button');
     if (replyBtn) {
       C.clickElementRobust(replyBtn);
@@ -144,7 +150,7 @@
     }
     await C.waitMs(950);
     const dialogRoot = document.querySelector('div[role="dialog"]') || document;
-    const box = C.querySelectorWithFallback(sel.reply_textbox_selectors, dialogRoot)
+    const box = qFallback(sel.reply_textbox_selectors, dialogRoot)
       || dialogRoot.querySelector('div[role="textbox"][contenteditable="true"], div[contenteditable="true"]');
     if (!box) {
       if (C.reportDomDrift) C.reportDomDrift("threads", "reply_comment", "reply_textbox");
@@ -206,15 +212,38 @@
   }
 
   function parseActionCount(container, labelPatterns) {
+    // 1. Check buttons/links with aria-label directly containing count + label (e.g. "42 likes", "15 replies")
+    const ariaEls = [...container.querySelectorAll('[aria-label]')];
+    for (const el of ariaEls) {
+      const lbl = (el.getAttribute("aria-label") || "").toLowerCase();
+      if (!labelPatterns.some(p => lbl.includes(p))) continue;
+      const mAria = lbl.match(/([\d.,]+\s*[kmb]?)\s*(?:likes?|replies|reply|comments?|reposts?|lượt thích|thích|trả lời|bình luận|đăng lại)/i)
+        || lbl.match(/(?:like|thích|reply|trả lời|bình luận|repost|đăng lại)[^\d]{0,10}([\d.,]+\s*[kmb]?)/i);
+      if (mAria && mAria[1]) {
+        const v = C.parseHumanCount(mAria[1]);
+        if (v > 0) return v;
+      }
+    }
+    // 2. Check SVG icon -> parent interactive button + adjacent count span
     const svgs = [...container.querySelectorAll("svg[aria-label]")];
     for (const svg of svgs) {
       const lbl = (svg.getAttribute("aria-label") || "").toLowerCase();
       if (!labelPatterns.some(p => lbl.includes(p))) continue;
       const btn = svg.closest('div[role="button"], button, a');
       if (!btn) continue;
-      const txt = (btn.innerText || "").replace(/\s+/g, " ").trim();
-      const m = txt.match(/([\d.,]+\s*[KMBkmb]?)/);
-      if (m) return C.parseHumanCount(m[1]);
+      const candidates = [
+        btn.innerText || "",
+        btn.nextElementSibling ? (btn.nextElementSibling.innerText || "") : "",
+        (btn.parentElement && (btn.parentElement.innerText || "").length <= 18) ? btn.parentElement.innerText : "",
+      ];
+      for (const rawTxt of candidates) {
+        const txt = rawTxt.replace(/\s+/g, " ").trim();
+        const m = txt.match(/^([\d.,]+\s*[KMBkmb]?)$/) || txt.match(/([\d.,]+\s*[KMBkmb]?)/);
+        if (m) {
+          const v = C.parseHumanCount(m[1]);
+          if (v > 0) return v;
+        }
+      }
     }
     return 0;
   }
@@ -434,7 +463,7 @@
       'div[contenteditable="true"]',
     ];
     if (!document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]')) {
-      const openHit = C.querySelectorWithFallback(sel.composer_open_selectors, document);
+      const openHit = qFallback(sel.composer_open_selectors, document);
       if (openHit) {
         C.clickElementRobust(openHit);
         notes.push("✓ Đã mở khung New Thread (remote selector).");
@@ -489,29 +518,47 @@
     const cNotes = await C.injectCaptionText(firstCaption, boxSels);
     notes.push(...cNotes);
 
-    // Optional Threads Official Topic Tag (no '#' prefix)
+    // Optional Threads Official Topic Tag (no '#' prefix) — React controlled input + autocomplete confirmation!
     const topicTag = String(platform_meta?.topic_tag || "").trim().replace(/^#+/, "");
     if (topicTag) {
-      const topicInp = dialogRoot0.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], input[aria-label*="topic" i], input[aria-label*="chủ đề" i]')
+      const setReactTopicInput = async (inp) => {
+        inp.focus();
+        const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement?.prototype || {}, "value")?.set;
+        if (nativeSetter && inp.tagName === "INPUT") {
+          nativeSetter.call(inp, topicTag);
+        } else {
+          document.execCommand("selectAll", false, null);
+          if (!document.execCommand("insertText", false, topicTag)) {
+            inp.value = topicTag;
+          }
+        }
+        inp.dispatchEvent(new Event("input", { bubbles: true }));
+        inp.dispatchEvent(new Event("change", { bubbles: true }));
+        await C.waitMs(550);
+        // Click first autocomplete topic suggestion pill if Threads popped a listbox, otherwise confirm via Enter
+        const opt = document.querySelector('div[role="listbox"] div[role="option"], div[role="listbox"] div[role="button"], ul[role="listbox"] li');
+        if (opt && C.clickElementRobust) {
+          C.clickElementRobust(opt);
+          await C.waitMs(300);
+        } else if (typeof KeyboardEvent !== "undefined") {
+          inp.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+          inp.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+          await C.waitMs(250);
+        }
+      };
+
+      let topicInp = dialogRoot0.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], input[aria-label*="topic" i], input[aria-label*="chủ đề" i]')
         || document.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], input[aria-label*="topic" i], input[aria-label*="chủ đề" i]');
-      if (topicInp) {
-        topicInp.focus();
-        topicInp.value = topicTag;
-        topicInp.dispatchEvent(new Event("input", { bubbles: true }));
-        topicInp.dispatchEvent(new Event("change", { bubbles: true }));
-        notes.push(`✓ Đã gắn Chủ đề Threads: ${topicTag}`);
-      } else {
+      if (!topicInp) {
         const topicBtn = C.clickButtonByText(["add a topic", "thêm chủ đề", "topic"], dialogRoot0);
         if (topicBtn) {
           await C.waitMs(450);
-          const inp2 = dialogRoot0.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], input[type="text"]');
-          if (inp2) {
-            inp2.focus();
-            inp2.value = topicTag;
-            inp2.dispatchEvent(new Event("input", { bubbles: true }));
-            notes.push(`✓ Đã gắn Chủ đề Threads: ${topicTag}`);
-          }
+          topicInp = dialogRoot0.querySelector('input[placeholder*="topic" i], input[placeholder*="chủ đề" i], input[type="text"], div[role="textbox"][aria-label*="topic" i]');
         }
+      }
+      if (topicInp) {
+        await setReactTopicInput(topicInp);
+        notes.push(`✓ Đã gắn & khóa Chủ đề Threads: ${topicTag}`);
       }
     }
 
@@ -520,7 +567,7 @@
       const { text: partText, media_files: partMedia } = normalizedParts[i];
       await C.waitMs(450);
       const dialogRoot = document.querySelector('div[role="dialog"]') || document;
-      const addBtn = C.querySelectorWithFallback(sel.add_thread_selectors, dialogRoot)
+      const addBtn = qFallback(sel.add_thread_selectors, dialogRoot)
         || C.clickButtonByText(sel.add_thread_texts || ["add to thread", "thêm vào chuỗi", "add another", "thêm thread"], dialogRoot);
       if (!addBtn) {
         notes.push(`⚠ Không thấy nút 'Thêm vào chuỗi' cho Tầng ${i + 2} — hãy dán tay từ Content Hub.`);
@@ -567,7 +614,9 @@
     }
 
     let submitted = false;
+    let postedUrl = "";
     let driftDom = null;
+    const ownAccBefore = detectAccountName("ok");
     if (auto_submit || platform_meta?.auto_submit) {
       await C.waitMs(700);
       const dialogRoot = document.querySelector('div[role="dialog"]') || document;
@@ -576,8 +625,32 @@
         await C.waitMs(anyVideoAttached ? 2800 : 1800);
         const stillOpen = Boolean(document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]'));
         submitted = !stillOpen;
-        notes.push(submitted ? "✓ Đã bấm Post/Đăng và đóng khung thành công." : "⚠ Đã bấm Post nhưng khung soạn bài vẫn còn mở — đính kèm DOM để hiệu chỉnh selector.");
-        if (!submitted && C.inspectDom) driftDom = C.inspectDom({ dialog_only: true, limit: 35 });
+        if (submitted) {
+          // Capture "View / Xem" toast link or newest own post link so Hub gets real post_url!
+          for (let attempt = 0; attempt < 4 && !postedUrl; attempt++) {
+            const toastLink = document.querySelector('[role="alert"] a[href*="/post/"], [role="status"] a[href*="/post/"]');
+            const ownClean = (ownAccBefore || "").replace(/^@/, "").toLowerCase();
+            const candidateLinks = toastLink
+              ? [toastLink]
+              : [...document.querySelectorAll('a[href*="/post/"]')].filter(a => {
+                  const h = (a.getAttribute("href") || "").toLowerCase();
+                  return ownClean && h.includes(`/@${ownClean}/post/`);
+                });
+            if (candidateLinks.length) {
+              const rawH = candidateLinks[0].getAttribute("href") || "";
+              const mUrl = rawH.match(/\/(@[a-zA-Z0-9._]+)\/post\/([a-zA-Z0-9_-]+)/);
+              if (mUrl) {
+                postedUrl = `https://www.threads.com/${mUrl[1]}/post/${mUrl[2]}`;
+                break;
+              }
+            }
+            await C.waitMs(500);
+          }
+          notes.push(`✓ Đã bấm Post/Đăng và đóng khung thành công${postedUrl ? ` (${postedUrl})` : ""}.`);
+        } else {
+          notes.push("⚠ Đã bấm Post nhưng khung soạn bài vẫn còn mở — đính kèm DOM để hiệu chỉnh selector.");
+          if (C.inspectDom) driftDom = C.inspectDom({ dialog_only: true, limit: 35 });
+        }
       } else {
         if (C.reportDomDrift) C.reportDomDrift("threads", "inject_post", "dialog_post_btn");
         if (C.inspectDom) driftDom = C.inspectDom({ dialog_only: true, limit: 35 });
@@ -588,6 +661,7 @@
       success: true,
       platform: "threads",
       submitted,
+      ...(postedUrl ? { post_url: postedUrl } : {}),
       media_count: totalMediaAttached,
       has_video: anyVideoAttached,
       parts_count: 1 + normalizedParts.length,

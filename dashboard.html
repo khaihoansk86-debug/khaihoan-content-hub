@@ -1425,8 +1425,40 @@
     }
     .p1b-reply-textarea:focus { outline: none; border-color: #60a5fa; }
     .p1b-age-fresh { background: rgba(249,115,22,0.2); color: #fdba74; border: 1px solid rgba(249,115,22,0.42); font-weight: 700; }
+    .p2-acc-rail {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      padding: 10px 12px; background: #10131d; border: 1px solid var(--border); border-radius: 11px;
+    }
+    .p2-acc-chip {
+      display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px;
+      border-radius: 9px; border: 1px solid rgba(148,163,184,0.2); background: #161a27;
+      color: var(--text-muted); font-size: 12px; cursor: pointer; transition: all 0.14s ease;
+    }
+    .p2-acc-chip:hover { border-color: rgba(96,165,250,0.45); color: var(--text); }
+    .p2-acc-chip.active {
+      background: rgba(37,99,235,0.2); border-color: #60a5fa; color: #f8fafc; font-weight: 600;
+      box-shadow: 0 0 0 1px rgba(96,165,250,0.22);
+    }
+    .p2-subtab-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      border-bottom: 1px solid var(--border); padding-bottom: 8px;
+    }
+    .p2-subtab-btn {
+      display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px;
+      border-radius: 9px; border: 1px solid var(--border); background: #131724;
+      color: var(--text-muted); font-size: 12.8px; font-weight: 600; cursor: pointer;
+    }
+    .p2-subtab-btn.active {
+      background: linear-gradient(135deg, rgba(59,130,246,0.24), rgba(99,102,241,0.2));
+      border-color: #60a5fa; color: #fff;
+    }
+    .p2-history-row {
+      display: grid; grid-template-columns: 150px minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px;
+      padding: 10px 12px; background: #0d1018; border: 1px solid rgba(255,255,255,0.06);
+      border-radius: 9px; align-items: start; font-size: 12.2px;
+    }
     @media (max-width: 860px) {
-      .p1b-inbox-split-row { grid-template-columns: 1fr; }
+      .p1b-inbox-split-row, .p2-history-row { grid-template-columns: 1fr; }
       .p1b-inbox-left { padding-right: 0; border-right: none; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 8px; }
       .p1b-wall-row { grid-template-columns: 60px minmax(0, 1fr); }
     }
@@ -1450,8 +1482,11 @@
       panelOpen: false,
       quotas: [],
       scheduler: {},
-      wallFilter: 'queue', // 'queue' | 'posted' | 'all'
-      inboxFilter: 'actionable', // 'actionable' | 'comments' | 'hot' | 'replied'
+      selectedChannelId: 'all', // 'all' (Tổng hợp Dự án) | specific channel_id (@handle)
+      activeThreadsTab: 'wall', // 'wall' (Tab 1: Kế hoạch Wall ngày) | 'replies' (Tab 2: Duyệt mẻ 3-4 Reply & Lịch sử)
+      planDate: getLocalDateStr(),
+      historyFilter: 'all', // 'all' | 'drip_queued' | 'replied'
+      workspace: null,
       comments: [],
       hotThreads: [],
       loadingPid: '',
@@ -1579,7 +1614,7 @@
       if (!box) return;
       let list = P1B.notifications.slice();
       if (P1B.notifFilter === 'unread') list = list.filter(n => !n.is_read);
-      else if (P1B.notifFilter === 'threads') list = list.filter(n => ['comment_new', 'comment_priority', 'hot_thread_fresh'].includes(n.category));
+      else if (P1B.notifFilter === 'threads') list = list.filter(n => ['comment_new', 'comment_priority', 'hot_thread_fresh', 'threads_batch_ready'].includes(n.category));
       else if (P1B.notifFilter === 'system') list = list.filter(n => ['auto_post_ok', 'auto_post_fail', 'dom_drift', 'checkpoint'].includes(n.category));
 
       if (!list.length) {
@@ -1623,6 +1658,9 @@
         return;
       }
       const targetPid = n.profile_id || ((STATE.profiles || [])[0]?.id || '');
+      if (n.meta?.threads_tab) P1B.activeThreadsTab = n.meta.threads_tab;
+      else if (['threads_batch_ready', 'hot_thread_fresh'].includes(n.category)) P1B.activeThreadsTab = 'replies';
+      if (n.meta?.channel_id) P1B.selectedChannelId = n.meta.channel_id;
       if (targetPid && typeof selectShopSubtabFromSidebar === 'function') {
         selectShopSubtabFromSidebar(targetPid, 'mod_threads');
       }
@@ -1715,35 +1753,41 @@
     setTimeout(() => { syncPhase1BFromState(); bindPhase1BSSE(); }, 600);
 
     // =========================================================================
-    // COMPACT 2-ZONE "VẬN HÀNH THREADS" WORKSPACE
-    //   Zone 1: Hàng đợi bài Wall (Preview ảnh/clip + Topic Tag + Tầng 2 + nút "Đăng ngay")
-    //   Zone 2: Hộp thư Comment & Hot Thread (Trái: Nội dung gốc + Tuổi bài | Phải: Reply sửa được + "Bắn Reply 1-click")
+    // 3-TIER THREADS OPERATIONS WORKSPACE:
+    //   Project -> @Account Switcher (or Project Aggregate) -> 2 Separate Tabs:
+    //     Tab 1 (`wall`): Kế Hoạch Đăng Wall Trong Ngày (theo @account + khách hỏi bài mình)
+    //     Tab 2 (`replies`): Duyệt Mẻ 3–4 Thread Cần Comment + Hàng Đợi Rải & Lịch Sử Replies
     // =========================================================================
 
     async function loadPhase1BThreadsData(pid) {
       if (!pid) return;
       P1B.loadingPid = pid;
       try {
-        const [cmtRes, hotRes, quotaRes] = await Promise.all([
-          req(`/api/threads/comments?profile_id=${encodeURIComponent(pid)}&limit=100`).catch(() => ({ comments: [] })),
-          req(`/api/threads/hot-feed?profile_id=${encodeURIComponent(pid)}&status=all&limit=80`).catch(() => ({ items: [] })),
-          req(`/api/quotas?profile_id=${encodeURIComponent(pid)}`).catch(() => ({ quotas: [], scheduler: {} })),
-        ]);
-        P1B.comments = cmtRes.comments || [];
-        P1B.hotThreads = hotRes.items || [];
-        if (Array.isArray(quotaRes.quotas) && quotaRes.quotas.length) P1B.quotas = quotaRes.quotas;
-        if (quotaRes.scheduler) P1B.scheduler = quotaRes.scheduler;
+        const qs = `profile_id=${encodeURIComponent(pid)}&channel_id=${encodeURIComponent(P1B.selectedChannelId || 'all')}&date=${encodeURIComponent(P1B.planDate || getLocalDateStr())}`;
+        const ws = await req(`/api/threads/workspace?${qs}`);
+        P1B.workspace = ws;
+        P1B.hotThreads = [
+          ...((ws.replies_tab || {}).curated_batch || []),
+          ...((ws.replies_tab || {}).drip_queue || []),
+        ];
+        P1B.comments = (ws.wall_tab || {}).own_post_comments || [];
         paintThreadsSidebarCounter();
         if (SHOP_SUBTAB === 'mod_threads' && CURRENT_PAGE === pid) {
-          paintThreadsUnifiedInbox(pid);
-          paintThreadsOpsHeaderSummary(pid);
+          paintThreadsWorkspaceBody(pid);
         }
-      } catch (_) {}
+      } catch (e) {
+        const mount = $('dbViewMount');
+        if (mount && SHOP_SUBTAB === 'mod_threads') {
+          mount.innerHTML = `<div style="padding:20px;color:#fca5a5;">Lỗi tải Vận Hành Threads: ${p1bEsc(e.message)}</div>`;
+        }
+      }
     }
 
     function _resolvePostMediaPreview(p) {
       const mList = Array.isArray(p.media) ? p.media : [];
-      const first = mList[0] || null;
+      const partMedia = Array.isArray((p.platform_meta || {}).thread_part_media) ? p.platform_meta.thread_part_media.flat() : [];
+      const combined = [...mList, ...partMedia];
+      const first = combined[0] || null;
       if (first) {
         const rawUrl = first.thumb_url || first.url || (first.path ? `/api/image?path=${encodeURIComponent(first.path)}` : '');
         const isVid = first.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(rawUrl);
@@ -1751,7 +1795,7 @@
           if (isVid) {
             return `<div class="p1b-media-thumb"><video src="${p1bEsc(rawUrl)}" muted preload="metadata"></video><span class="p1b-media-badge">▶ CLIP</span></div>`;
           }
-          return `<div class="p1b-media-thumb"><img src="${p1bEsc(rawUrl)}" alt="media" loading="lazy">${mList.length > 1 ? `<span class="p1b-media-badge">+${mList.length}</span>` : ''}</div>`;
+          return `<div class="p1b-media-thumb"><img src="${p1bEsc(rawUrl)}" alt="media" loading="lazy">${combined.length > 1 ? `<span class="p1b-media-badge">+${combined.length}</span>` : ''}</div>`;
         }
       }
       if (p.image_path) {
@@ -1761,307 +1805,549 @@
       return `<div class="p1b-media-thumb"><span>📝 TEXT</span></div>`;
     }
 
-    function paintThreadsOpsHeaderSummary(pid) {
-      const stripEl = $('p1bQuotaQuickSummary');
-      if (!stripEl) return;
-      const thQuotas = (P1B.quotas || []).filter(q => (!q.profile_id || q.profile_id === pid) && q.platform === 'threads');
-      const q0 = thQuotas[0];
-      if (!q0) {
-        stripEl.textContent = 'Quota mặc định: 6 bài/ngày · 30 reply/ngày · cách 3 phút';
-        return;
-      }
-      stripEl.innerHTML = `Bài hôm nay: <b style="color:#93c5fd;">${q0.posts_today || 0}/${q0.max_posts_day}</b> · Reply: <b style="color:#fcd34d;">${q0.replies_today || 0}/${q0.max_replies_day}</b> · Giãn cách: <b>${q0.min_reply_gap_min}p</b>`;
-    }
-
     window.renderThreadsModuleView = function () {
       const shop = (STATE.profiles || []).find(x => x.id === CURRENT_PAGE);
       if (!shop) return;
       const mount = $('dbViewMount');
       if (!mount) return;
-
       const thChannels = (shop.channels || []).filter(c => c.platform === 'threads' && c.active !== false);
-      const primaryTh = thChannels[0] || null;
-      const allDevs = STATE.devices || [];
-      const shopDevs = allDevs.filter(d => d.profile_id === shop.id || thChannels.some(c => c.device_id && c.device_id === d.device_id));
-      const checkpointDev = shopDevs.find(d => d.auth_state === 'checkpoint');
-      const onlineThDev = shopDevs.find(d => d.is_online) || allDevs.find(d => d.is_online && ((d.accounts || {}).threads || d.active_platform === 'threads'));
+      if (P1B.selectedChannelId !== 'all' && !thChannels.some(c => c.id === P1B.selectedChannelId)) {
+        P1B.selectedChannelId = thChannels.length === 1 ? thChannels[0].id : 'all';
+      }
+      if (P1B.workspace && P1B.workspace.profile_id === shop.id) {
+        paintThreadsWorkspaceBody(shop.id);
+      } else {
+        mount.innerHTML = `<div style="padding:28px;text-align:center;color:var(--text-dim);font-size:13px;">⏳ Đang tải không gian Vận Hành Threads của dự án <b>${p1bEsc(shop.name)}</b>...</div>`;
+      }
+      loadPhase1BThreadsData(shop.id);
+    };
 
-      const allThPosts = (STATE.all_posts || STATE.posts || [])
-        .filter(p => p.profile_id === shop.id && p.platform === 'threads')
-        .sort((a, b) => `${a.scheduled_date || ''} ${a.scheduled_time || ''}`.localeCompare(`${b.scheduled_date || ''} ${b.scheduled_time || ''}`));
+    window.selectThreadsAccountScope = (cid) => {
+      P1B.selectedChannelId = cid || 'all';
+      if (CURRENT_PAGE) loadPhase1BThreadsData(CURRENT_PAGE);
+    };
 
-      const queuePosts = allThPosts.filter(p => p.status !== 'posted');
-      const postedPosts = allThPosts.filter(p => p.status === 'posted');
-      const shownPosts = P1B.wallFilter === 'posted' ? postedPosts : (P1B.wallFilter === 'all' ? allThPosts : queuePosts);
+    window.selectThreadsInnerTab = (tabName) => {
+      P1B.activeThreadsTab = tabName === 'replies' ? 'replies' : 'wall';
+      if (CURRENT_PAGE) paintThreadsWorkspaceBody(CURRENT_PAGE);
+    };
 
-      const wallHtml = shownPosts.map(p => {
-        const refTxt = typeof _formatPostRef === 'function' ? _formatPostRef(p, shop) : (p.ref_code ? `#${p.ref_code}` : p.id);
-        const pm = p.platform_meta || {};
-        const parts = Array.isArray(pm.thread_parts) ? pm.thread_parts.filter(Boolean) : [];
-        const topicTag = (pm.topic_tag || '').trim();
-        const stMeta = STATUS_MAP[p.status] || { label: p.status };
-        const ch = thChannels.find(c => c.id === p.channel_id) || primaryTh;
-        const capText = (p.caption || p.title || '(Chưa có nội dung Tầng 1)').trim();
+    window.shiftThreadsPlanDate = (deltaDays) => {
+      if (deltaDays === 0) {
+        P1B.planDate = getLocalDateStr();
+      } else {
+        const base = new Date(`${P1B.planDate || getLocalDateStr()}T00:00:00`);
+        base.setDate(base.getDate() + deltaDays);
+        P1B.planDate = getLocalDateStr(base);
+      }
+      if (CURRENT_PAGE) loadPhase1BThreadsData(CURRENT_PAGE);
+    };
 
-        return `
-          <div class="p1b-wall-row">
-            <div onclick="openSidePeek('${p1bEsc(p.id)}')" style="cursor:pointer;">
-              ${_resolvePostMediaPreview(p)}
-            </div>
-            <div style="min-width:0;cursor:pointer;" onclick="openSidePeek('${p1bEsc(p.id)}')">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
-                <span class="ref-code-pill" onclick="copyRefCode('${p1bEsc(refTxt)}','${p1bEsc(refTxt)}',event)">${p1bEsc(refTxt)}</span>
-                <strong style="font-size:12px;color:var(--text);">${p1bEsc(ch ? ch.name : '@threads')}</strong>
-                <span class="pill" style="font-size:10.5px;background:rgba(59,130,246,0.16);color:#93c5fd;">
-                  🏷️ ${topicTag ? p1bEsc(topicTag) : '<em style="opacity:0.7;">Chưa gắn Topic Tag</em>'}
-                </span>
-                ${parts.length ? `<span class="pill" style="font-size:10.5px;background:rgba(139,92,246,0.18);color:#ddd6fe;">🧵 ${parts.length + 1} tầng</span>` : ''}
-                <span class="pill status-${p1bEsc(p.status)}" style="font-size:10.5px;"><span class="status-dot"></span> ${p1bEsc(stMeta.label)}</span>
-                <span style="font-size:11px;color:var(--text-dim);">⏰ ${p1bEsc(p.scheduled_date || '')} ${p1bEsc((p.scheduled_time || '09:00').slice(0, 5))}</span>
+    window.onThreadsPlanDateInput = (val) => {
+      if (!val) return;
+      P1B.planDate = val;
+      if (CURRENT_PAGE) loadPhase1BThreadsData(CURRENT_PAGE);
+    };
+
+    window.setThreadsHistoryFilter = (f) => {
+      P1B.historyFilter = f;
+      if (CURRENT_PAGE) paintThreadsWorkspaceBody(CURRENT_PAGE);
+    };
+
+    function paintThreadsWorkspaceBody(pid) {
+      const shop = (STATE.profiles || []).find(x => x.id === pid);
+      const mount = $('dbViewMount');
+      const ws = P1B.workspace;
+      if (!shop || !mount || !ws) return;
+
+      const accounts = ws.accounts || [];
+      const selCid = P1B.selectedChannelId || 'all';
+      const activeAcc = accounts.find(a => a.channel_id === selCid) || null;
+      const primaryCid = activeAcc ? activeAcc.channel_id : (accounts[0]?.channel_id || '');
+      const checkpointAcc = accounts.find(a => a.is_checkpoint);
+
+      const totalWallPosted = accounts.reduce((s, a) => s + (a.wall_posted_day || 0), 0);
+      const totalWallPlanned = accounts.reduce((s, a) => s + (a.wall_planned_day || 0), 0);
+      const totalBatchReady = ((ws.replies_tab || {}).curated_batch || []).length;
+      const totalDripQueued = ((ws.replies_tab || {}).drip_queue || []).length;
+      const totalRepliedHist = ((ws.replies_tab || {}).reply_history || []).length;
+      const ownPendingCnt = (ws.wall_tab || {}).own_comments_pending_count || 0;
+      const aiCfg = ws.ai_config || {};
+
+      // 1. Account Switcher Chips (Project Aggregate + Each @handle)
+      const accChipsHtml = `
+        <button type="button" class="p2-acc-chip ${selCid === 'all' ? 'active' : ''}" onclick="selectThreadsAccountScope('all')">
+          <span>📊 Tổng hợp Dự án (${accounts.length} nick)</span>
+          <span class="pill" style="font-size:10px;">Wall ${totalWallPosted}/${totalWallPlanned}</span>
+        </button>
+        ${accounts.map(a => `
+          <button type="button" class="p2-acc-chip ${selCid === a.channel_id ? 'active' : ''}" onclick="selectThreadsAccountScope('${p1bEsc(a.channel_id)}')">
+            <span>${a.is_checkpoint ? '🚨' : (a.is_online ? '🟢' : '⚪')}</span>
+            <span>${p1bEsc(a.handle)}</span>
+            <span class="pill" style="font-size:10px;background:rgba(255,255,255,0.07);">
+              Wall ${a.wall_posted_day}/${a.wall_planned_day || 0} · Reply ${a.replied_today_count}/${a.max_replies_day}
+            </span>
+          </button>
+        `).join('')}
+        <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11px;margin-left:auto;" onclick="switchShopSubTab('brand_voice')" title="Thêm hoặc chỉnh vai diễn (Persona) cho từng nick Threads trong dự án">
+          + Quản lý @Account &amp; Vai diễn
+        </button>
+      `;
+
+      // 2. Build Tab 1 (`wall`) or Tab 2 (`replies`)
+      let tabContentHtml = '';
+      if (P1B.activeThreadsTab === 'wall') {
+        const dayPosts = (ws.wall_tab || {}).day_posts || [];
+        const otherPosts = (ws.wall_tab || {}).other_pending_posts || [];
+        const ownCmts = (ws.wall_tab || {}).own_post_comments || [];
+
+        const renderWallCard = (p) => {
+          const refTxt = typeof _formatPostRef === 'function' ? _formatPostRef(p, shop) : (p.ref_code ? `#${p.ref_code}` : p.id);
+          const pm = p.platform_meta || {};
+          const parts = Array.isArray(pm.thread_parts) ? pm.thread_parts.filter(Boolean) : [];
+          const partMedias = Array.isArray(pm.thread_part_media) ? pm.thread_part_media : [];
+          const t2MediaCnt = Array.isArray(partMedias[0]) ? partMedias[0].length : 0;
+          const topicTag = (pm.topic_tag || '').trim();
+          const stMeta = STATUS_MAP[p.status] || { label: p.status };
+          const accObj = accounts.find(a => a.channel_id === p.channel_id) || accounts[0];
+          const capText = (p.caption || p.title || '(Chưa viết nội dung Tầng 1)').trim();
+
+          return `
+            <div class="p1b-wall-row">
+              <div onclick="openSidePeek('${p1bEsc(p.id)}')" style="cursor:pointer;">
+                ${_resolvePostMediaPreview(p)}
               </div>
-              <div style="font-size:12.8px;color:var(--text);line-height:1.45;white-space:pre-wrap;">${p1bEsc(capText.slice(0, 230))}${capText.length > 230 ? '…' : ''}</div>
-              ${parts.length
-                ? `<div class="p1b-tier2-box"><strong>↳ Tầng 2:</strong> ${p1bEsc(parts[0].slice(0, 170))}${parts[0].length > 170 ? '…' : ''}${parts.length > 1 ? ` <span style="opacity:0.75;">(+${parts.length - 1} tầng nữa)</span>` : ''}</div>`
-                : `<div style="font-size:11px;color:var(--text-dim);margin-top:3px;">↳ Chưa có Tầng 2 (Bấm Sửa để thêm Tầng 2 giữ chân đọc / gắn CTA nhẹ)</div>`
+              <div style="min-width:0;cursor:pointer;" onclick="openSidePeek('${p1bEsc(p.id)}')">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                  <span class="pill" style="font-size:11px;font-weight:700;background:rgba(96,165,250,0.16);color:#bfdbfe;">
+                    ⏰ ${p1bEsc((p.scheduled_time || '09:00').slice(0, 5))}
+                  </span>
+                  <span class="ref-code-pill" onclick="copyRefCode('${p1bEsc(refTxt)}','${p1bEsc(refTxt)}',event)">${p1bEsc(refTxt)}</span>
+                  <strong style="font-size:12px;color:#e2e8f0;">${p1bEsc(accObj ? accObj.handle : '@threads')}</strong>
+                  <span class="pill" style="font-size:10.5px;background:rgba(59,130,246,0.14);color:#93c5fd;">
+                    🏷️ ${topicTag ? p1bEsc(topicTag) : '<em style="opacity:0.7;">Chưa gắn Topic Tag</em>'}
+                  </span>
+                  <span class="pill status-${p1bEsc(p.status)}" style="font-size:10.5px;"><span class="status-dot"></span> ${p1bEsc(stMeta.label)}</span>
+                </div>
+                <div style="font-size:13px;color:var(--text);line-height:1.48;white-space:pre-wrap;">${p1bEsc(capText.slice(0, 250))}${capText.length > 250 ? '…' : ''}</div>
+                ${parts.length || t2MediaCnt
+                  ? `<div class="p1b-tier2-box"><strong>↳ Tầng 2${t2MediaCnt ? ` (🖼️ ${t2MediaCnt} media)` : ''}:</strong> ${p1bEsc((parts[0] || '').slice(0, 180))}${(parts[0] || '').length > 180 ? '…' : ''}${parts.length > 1 ? ` <span style="opacity:0.75;">(+${parts.length - 1} tầng nữa)</span>` : ''}</div>`
+                  : `<div style="font-size:11px;color:var(--text-dim);margin-top:3px;">↳ Chưa có Tầng 2 (Bấm Sửa để thêm Tầng 2 + đính ảnh minh họa)</div>`
+                }
+                ${p.auto_publish_error ? `<div style="margin-top:5px;font-size:11.2px;color:#fca5a5;background:rgba(239,68,68,0.12);padding:4px 8px;border-radius:6px;">❌ Lỗi đăng gần nhất: ${p1bEsc(p.auto_publish_error)}</div>` : ''}
+              </div>
+              <div style="display:flex;flex-direction:column;gap:5px;align-items:stretch;min-width:122px;" onclick="event.stopPropagation()">
+                ${p.status !== 'posted' ? `
+                  <button type="button" id="btnPubNow_${p1bEsc(p.id)}" class="btn-notion primary" style="justify-content:center;padding:5px 10px;font-size:11.5px;background:#2563eb;" onclick="publishThreadsPostNow('${p1bEsc(p.id)}')">
+                    🚀 Đăng ngay
+                  </button>
+                ` : (p.post_url ? `<a href="${p1bEsc(p.post_url)}" target="_blank" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem bài ↗</a>` : '')}
+                ${!['approved', 'posted'].includes(p.status) ? `
+                  <button type="button" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${p1bEsc(p.id)}', event)">
+                    ✓ Duyệt hẹn giờ
+                  </button>
+                ` : ''}
+                <button type="button" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;" onclick="openSidePeek('${p1bEsc(p.id)}')">
+                  ✏️ Sửa bài
+                </button>
+              </div>
+            </div>
+          `;
+        };
+
+        const ownCmtsHtml = ownCmts.length ? `
+          <section class="p1b-zone-card" style="border-color:rgba(59,130,246,0.3);">
+            <div class="p1b-zone-head">
+              <div>
+                <strong style="font-size:13.5px;color:var(--text);">💬 Khách Hỏi Trực Tiếp Trên Bài Nhà Mình (${ownPendingCnt} chờ phản hồi)</strong>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Chỉ gồm comment thật trên bài của ${activeAcc ? p1bEsc(activeAcc.handle) : 'các nick thuộc dự án'} (đã lọc bỏ hoàn toàn bài người lạ &amp; gợi ý kết bạn).</div>
+              </div>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="triggerThreadsRadarScan('${p1bEsc(shop.id)}')">📡 Quét thông báo mới</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              ${ownCmts.slice(0, 12).map(c => {
+                const domKey = `comment_${c.id}`;
+                const isRep = c.status === 'replied';
+                const draft = (isRep ? (c.final_reply || c.ai_draft_reply) : c.ai_draft_reply) || '';
+                const isPrio = Boolean(c.is_priority) || c.risk_level === 'medical_sales';
+                return `
+                  <div class="p1b-inbox-split-row ${isPrio ? 'is-priority' : ''}">
+                    <div class="p1b-inbox-left">
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                          <strong style="font-size:12px;color:var(--text);">${p1bEsc(c.author_handle || '@khach')}</strong>
+                          ${isPrio ? `<span class="pill" style="font-size:10px;background:rgba(239,68,68,0.2);color:#fca5a5;font-weight:700;">💰 ${p1bEsc((c.priority_keywords || 'TƯ VẤN').toUpperCase())}</span>` : ''}
+                          <span style="font-size:11px;color:var(--text-dim);">${p1bEsc(p1bRelTime(c.created_at))}</span>
+                        </div>
+                        ${c.thread_url ? `<a href="${p1bEsc(c.thread_url)}" target="_blank" style="font-size:11px;color:#93c5fd;text-decoration:none;">Mở bài ↗</a>` : ''}
+                      </div>
+                      <div style="font-size:12.6px;color:#e2e8f0;line-height:1.45;">${p1bEsc(c.comment_text || '')}</div>
+                    </div>
+                    <div class="p1b-inbox-right">
+                      <textarea id="p1bReplyBox_${p1bEsc(domKey)}" class="p1b-reply-textarea" style="min-height:62px;">${p1bEsc(draft)}</textarea>
+                      <div style="display:flex;justify-content:space-between;gap:6px;">
+                        <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:var(--text-dim);" onclick="ignoreUnifiedThreadsItem('comment', '${p1bEsc(c.id)}')">Ẩn</button>
+                        <button type="button" id="btnSendRep_${p1bEsc(domKey)}" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;background:#059669;" onclick="sendUnifiedThreadsReply('comment', '${p1bEsc(c.id)}')">
+                          ${isRep ? '↻ Gửi lại' : '⚡ Trả lời khách'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </section>
+        ` : '';
+
+        tabContentHtml = `
+          <section class="p1b-zone-card">
+            <div class="p1b-zone-head">
+              <div>
+                <strong style="font-size:14px;color:var(--text);">
+                  📅 Lịch Đăng Bài Wall Ngày ${p1bEsc(P1B.planDate)} — ${activeAcc ? p1bEsc(activeAcc.handle) : 'Tất cả Account trong Dự án'} (${dayPosts.length} bài)
+                </strong>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+                  Chuẩn vận hành 1 ngày / 1 nick: 2–3 bài Wall (Sáng 08:30 · Trưa 12:30 · Tối 20:30). Bài <b>Đã duyệt</b> tới giờ Server 60s tự đăng &amp; thu link bài thật về.
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="shiftThreadsPlanDate(-1)">◀</button>
+                <input type="date" class="brand-input" style="width:136px;padding:4px 8px;font-size:11.5px;" value="${p1bEsc(P1B.planDate)}" onchange="onThreadsPlanDateInput(this.value)">
+                <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="shiftThreadsPlanDate(0)">Hôm nay</button>
+                <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="shiftThreadsPlanDate(1)">▶</button>
+                <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#a5b4fc;" onclick="scaffoldDailyThreadsSlots('${p1bEsc(shop.id)}', '${p1bEsc(primaryCid)}')">
+                  ⚡ Tạo khung 3 bài/ngày
+                </button>
+                <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;" onclick="createNewPostForShop('${p1bEsc(shop.id)}', 'threads', '${p1bEsc(primaryCid)}')">
+                  + Bài Wall mới
+                </button>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              ${dayPosts.length
+                ? dayPosts.map(renderWallCard).join('')
+                : `<div style="padding:26px 16px;text-align:center;color:var(--text-dim);font-size:12.5px;border:1px dashed var(--border);border-radius:8px;">
+                    Ngày <b>${p1bEsc(P1B.planDate)}</b> chưa có bài Wall Threads nào cho ${activeAcc ? `<b>${p1bEsc(activeAcc.handle)}</b>` : 'dự án này'}.<br>
+                    Bấm <b>⚡ Tạo khung 3 bài/ngày</b> để dựng sẵn 3 ca Sáng · Trưa · Tối cho AI/Content điền nhanh!
+                  </div>`
               }
-              ${p.auto_publish_error ? `<div style="margin-top:5px;font-size:11.2px;color:#fca5a5;background:rgba(239,68,68,0.12);padding:4px 8px;border-radius:6px;">❌ Lỗi lần đăng gần nhất: ${p1bEsc(p.auto_publish_error)}</div>` : ''}
             </div>
-            <div style="display:flex;flex-direction:column;gap:5px;align-items:stretch;min-width:116px;" onclick="event.stopPropagation()">
-              ${p.status !== 'posted' ? `
-                <button type="button" id="btnPubNow_${p1bEsc(p.id)}" class="btn-notion primary" style="justify-content:center;padding:5px 10px;font-size:11.5px;background:#2563eb;" onclick="publishThreadsPostNow('${p1bEsc(p.id)}')">
-                  🚀 Đăng ngay
-                </button>
-              ` : (p.post_url ? `<a href="${p1bEsc(p.post_url)}" target="_blank" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;text-decoration:none;">Xem bài ↗</a>` : '')}
-              ${!['approved', 'posted'].includes(p.status) ? `
-                <button type="button" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${p1bEsc(p.id)}', event)">
-                  ✓ Duyệt hẹn giờ
-                </button>
-              ` : ''}
-              <button type="button" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;" onclick="openSidePeek('${p1bEsc(p.id)}')">
-                ✏️ Sửa bài
-              </button>
+            ${otherPosts.length ? `
+              <details style="margin-top:6px;border-top:1px solid var(--border);padding-top:8px;">
+                <summary style="cursor:pointer;font-size:12px;color:var(--text-muted);font-weight:600;">📂 ${otherPosts.length} bài Wall đang chờ ở các ngày khác</summary>
+                <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+                  ${otherPosts.map(renderWallCard).join('')}
+                </div>
+              </details>
+            ` : ''}
+          </section>
+          ${ownCmtsHtml}
+        `;
+      } else {
+        // TAB 2: CURATED 3-4 THREAD REPLY BATCH + DRIP QUEUE & REPLY HISTORY
+        const rTab = ws.replies_tab || {};
+        const batchList = rTab.curated_batch || [];
+        const dripList = rTab.drip_queue || [];
+        const histList = rTab.reply_history || [];
+        const gapMin = activeAcc ? activeAcc.min_reply_gap_min : (accounts[0]?.min_reply_gap_min || 4);
+
+        const batchCardsHtml = batchList.map(h => {
+          const age = p1bComputeAgeInfo(h, true);
+          const domKey = `batch_${h.id}`;
+          const targetHandle = h.assigned_handle || activeAcc?.handle || accounts[0]?.handle || '@threads';
+          return `
+            <div class="p1b-inbox-split-row ${age.isFresh3h ? 'is-priority' : ''}" data-batch-hid="${p1bEsc(h.id)}">
+              <!-- TRÁI: THREAD CẦN COMMENT -->
+              <div class="p1b-inbox-left">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="pill" style="font-size:10.5px;background:rgba(139,92,246,0.2);color:#ddd6fe;">🧵 Nick đi: ${p1bEsc(targetHandle)}</span>
+                    <span class="pill ${age.isFresh3h ? 'p1b-age-fresh' : ''}" style="font-size:10.5px;">${p1bEsc(age.label)}</span>
+                    ${h.keyword_matched ? `<span class="pill" style="font-size:10.5px;background:rgba(16,185,129,0.16);color:#6ee7b7;">🎯 ${p1bEsc(h.keyword_matched)}</span>` : ''}
+                  </div>
+                  ${h.post_url ? `<a href="${p1bEsc(h.post_url)}" target="_blank" style="font-size:11px;color:#93c5fd;text-decoration:none;">Mở Thread gốc ↗</a>` : ''}
+                </div>
+                <div style="font-size:12px;color:var(--text-muted);">
+                  Chủ thớt: <strong style="color:var(--text);">${p1bEsc(h.author_handle || '@threads_user')}</strong>
+                  <span> · ❤️ ${Number(h.likes || 0)} · 💬 ${Number(h.replies || 0)}</span>
+                </div>
+                <div style="font-size:13px;color:#f1f5f9;line-height:1.5;white-space:pre-wrap;">${p1bEsc(h.content || '')}</div>
+                ${h.reply_error ? `<div style="font-size:11px;color:#fca5a5;background:rgba(239,68,68,0.12);padding:4px 8px;border-radius:6px;">⚠️ Lần bắn trước chưa qua: ${p1bEsc(h.reply_error)}</div>` : ''}
+              </div>
+
+              <!-- PHẢI: CÂU COMMENT AI ĐÃ SOẠN SẴN CHO CONTENT DUYỆT -->
+              <div class="p1b-inbox-right">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                  <span style="font-size:11px;font-weight:600;color:#a5b4fc;">✨ Comment gợi ý cho ${p1bEsc(targetHandle)} (sửa trực tiếp nếu cần):</span>
+                </div>
+                <textarea id="p1bReplyBox_${p1bEsc(domKey)}" class="p1b-reply-textarea">${p1bEsc(h.drafted_reply || '')}</textarea>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;color:#fca5a5;" onclick="swapOutBatchThread('${p1bEsc(h.id)}')" title="Bỏ bài này và rút 1 bài khác trong kho lên thay">
+                    ✕ Đổi bài khác
+                  </button>
+                  <div style="display:flex;gap:6px;">
+                    <button type="button" id="btnSendNow_${p1bEsc(h.id)}" class="btn-notion" style="padding:4px 9px;font-size:11px;color:#93c5fd;" onclick="sendSingleBatchThreadImmediate('${p1bEsc(h.id)}')" title="Bắn trực tiếp ngay lập tức xuống Chrome">
+                      🚀 Bắn ngay
+                    </button>
+                    <button type="button" class="btn-notion primary" style="padding:5px 12px;font-size:11.5px;background:#059669;border-color:#10b981;" onclick="approveSingleBatchThreadToDrip('${p1bEsc(h.id)}')">
+                      ✓ Duyệt đưa vào rải
+                    </button>
+                  </div>
+                </div>
+              </div>
             </div>
+          `;
+        }).join('') || `
+          <div style="padding:24px;text-align:center;color:var(--text-dim);font-size:12.5px;border:1px dashed var(--border);border-radius:8px;">
+            Đã duyệt sạch mẻ hiện tại! Còn <b>${rTab.candidate_pool_remaining || 0}</b> bài trong kho thô — bấm <b>🎯 Rút mẻ 4 Thread mới + AI Soạn</b> hoặc <b>🔥 Quét thêm từ Chrome</b>.
           </div>
         `;
-      }).join('') || `<div style="padding:22px;text-align:center;color:var(--text-dim);font-size:12.5px;border:1px dashed var(--border);border-radius:8px;">Không có bài Wall nào trong bộ lọc này. Bấm <b>+ Bài Wall mới</b> để lên bài Threads.</div>`;
+
+        let combinedHistory = [];
+        if (P1B.historyFilter !== 'replied') {
+          combinedHistory.push(...dripList.map(x => ({ ...x, _histMode: 'drip' })));
+        }
+        if (P1B.historyFilter !== 'drip_queued') {
+          combinedHistory.push(...histList.map(x => ({ ...x, _histMode: 'replied' })));
+        }
+
+        const historyRowsHtml = combinedHistory.map(item => {
+          const isDrip = item._histMode === 'drip';
+          const tsRaw = isDrip ? item.drip_scheduled_at : (item.replied_at || item.scraped_at || '');
+          const timeShort = tsRaw ? tsRaw.replace('T', ' ').slice(5, 16) : '';
+          const handleUsed = item.replied_by || item.assigned_handle || item.channel_handle || '@threads';
+          return `
+            <div class="p2-history-row">
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                ${isDrip
+                  ? `<span class="pill" style="font-size:10.5px;background:rgba(245,158,11,0.18);color:#fcd34d;">⏳ Chờ rải · ${p1bEsc(timeShort)}</span>`
+                  : `<span class="pill" style="font-size:10.5px;background:rgba(16,185,129,0.18);color:#6ee7b7;">✅ Đã đi · ${p1bEsc(timeShort)}</span>`
+                }
+                <strong style="font-size:11.5px;color:#c7d2fe;">${p1bEsc(handleUsed)}</strong>
+              </div>
+              <div style="min-width:0;">
+                <div style="font-size:11.2px;color:var(--text-muted);margin-bottom:2px;">
+                  Bài của <b>${p1bEsc(item.author_handle || '@user')}</b>
+                  ${item.post_url ? ` · <a href="${p1bEsc(item.post_url)}" target="_blank" style="color:#93c5fd;text-decoration:none;">Mở bài ↗</a>` : ''}
+                </div>
+                <div style="color:var(--text-muted);line-height:1.4;">${p1bEsc((item.content || '').slice(0, 130))}${(item.content || '').length > 130 ? '…' : ''}</div>
+              </div>
+              <div style="min-width:0;padding-left:10px;border-left:2px solid ${isDrip ? '#f59e0b' : '#10b981'};">
+                <div style="font-size:11px;color:var(--text-dim);margin-bottom:2px;">Nội dung comment:</div>
+                <div style="color:#f1f5f9;line-height:1.45;">${p1bEsc(item.drafted_reply || '')}</div>
+              </div>
+            </div>
+          `;
+        }).join('') || `<div style="padding:20px;text-align:center;color:var(--text-dim);font-size:12px;">Chưa có lịch sử reply nào trong mục này.</div>`;
+
+        tabContentHtml = `
+          <!-- PHẦN TRÊN: MẺ 3-4 THREAD CẦN COMMENT CHỜ CONTENT DUYỆT -->
+          <section class="p1b-zone-card" style="border-color:rgba(245,158,11,0.32);">
+            <div class="p1b-zone-head">
+              <div>
+                <strong style="font-size:14px;color:var(--text);">
+                  🎯 Mẻ ${batchList.length || '3–4'} Thread Cần Comment Chờ Duyệt ${activeAcc ? `(${p1bEsc(activeAcc.handle)})` : '(Toàn Dự Án)'}
+                </strong>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+                  Chỉ chọn lọc 3–4 bài đúng ngách &amp; AI viết sẵn nháp trước khi báo Chuông. Khi duyệt cả mẻ, Server tự xếp hàng rải cách nhau <b>${gapMin} phút/câu</b> chống spam.
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="triggerHotThreadHunt('${p1bEsc(shop.id)}')">🔥 Quét thêm từ Chrome</button>
+                <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#c7d2fe;" onclick="curateNewThreadsBatch('${p1bEsc(shop.id)}', '${p1bEsc(primaryCid)}', false)">
+                  🎯 Rút mẻ 4 Thread + AI Soạn
+                </button>
+                ${batchList.length > 0 ? `
+                  <button type="button" class="btn-notion primary" style="padding:5px 12px;font-size:11.5px;background:#059669;border-color:#10b981;" onclick="approveAllVisibleBatchThreads('${p1bEsc(shop.id)}', '${p1bEsc(primaryCid)}')">
+                    ⚡ Duyệt cả ${batchList.length} câu (Rải ${gapMin}p/câu)
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:9px;">
+              ${batchCardsHtml}
+            </div>
+          </section>
+
+          <!-- PHẦN DƯỚI: HÀNG ĐỢI ĐANG RẢI & LỊCH SỬ REPLIES -->
+          <section class="p1b-zone-card">
+            <div class="p1b-zone-head">
+              <div>
+                <strong style="font-size:14px;color:var(--text);">
+                  📜 Hàng Đợi Rải Tự Động (${dripList.length}) &amp; Lịch Sử Đã Replies (${histList.length})
+                </strong>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+                  Theo dõi từng câu reply của ${activeAcc ? p1bEsc(activeAcc.handle) : 'tất cả các nick trong dự án'} theo thời gian thực.
+                </div>
+              </div>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                <button type="button" class="notif-filter-chip ${P1B.historyFilter === 'all' ? 'active' : ''}" onclick="setThreadsHistoryFilter('all')">Tất cả (${dripList.length + histList.length})</button>
+                <button type="button" class="notif-filter-chip ${P1B.historyFilter === 'drip_queued' ? 'active' : ''}" onclick="setThreadsHistoryFilter('drip_queued')">⏳ Đang chờ rải (${dripList.length})</button>
+                <button type="button" class="notif-filter-chip ${P1B.historyFilter === 'replied' ? 'active' : ''}" onclick="setThreadsHistoryFilter('replied')">✅ Đã Reply (${histList.length})</button>
+              </div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:7px;">
+              ${historyRowsHtml}
+            </div>
+          </section>
+        `;
+      }
 
       mount.innerHTML = `
         <div class="p1b-threads-shell">
-          ${checkpointDev ? `
+          ${checkpointAcc ? `
             <div class="p1b-checkpoint-banner">
               <div>
-                <strong>🚨 PHÁT HIỆN CHECKPOINT TRÊN THIẾT BỊ: ${p1bEsc(checkpointDev.machine_label || checkpointDev.device_id)}</strong>
-                <div style="font-size:11.5px;opacity:0.9;margin-top:2px;">Auto-Scheduler 60s và nút Bắn tự động trên kênh này đã tự ngắt để bảo vệ nick. Hãy mở Chrome xử lý xong Checkpoint để hệ thống tự mở lại!</div>
+                <strong>🚨 CHECKPOINT TRÊN NICK ${p1bEsc(checkpointAcc.handle)} (${p1bEsc(checkpointAcc.checkpoint_label)})</strong>
+                <div style="font-size:11.5px;opacity:0.9;margin-top:2px;">Hàng đợi đăng bài &amp; rải reply trên thiết bị này đã tự ngắt để bảo vệ tài khoản.</div>
               </div>
               <button type="button" class="btn-notion" onclick="switchHubPillar('fleet')">Mở Đội máy →</button>
             </div>
           ` : ''}
 
-          <!-- COMPACT OPS STATUS & QUOTA STRIP -->
-          <div class="p1b-ops-strip">
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-              <span class="pill" style="font-size:11.5px;background:${onlineThDev ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.16)'};color:${onlineThDev ? '#6ee7b7' : '#fcd34d'};">
-                ${onlineThDev ? `🟢 Chrome Online: ${p1bEsc(onlineThDev.machine_label || onlineThDev.device_id)}` : '🟠 Chưa có Chrome Threads Online'}
-              </span>
-              <span class="pill" style="font-size:11px;background:rgba(59,130,246,0.14);color:#93c5fd;">
-                ⏱ Auto-Scheduler 60s: Đang bật
-              </span>
-              <span id="p1bQuotaQuickSummary" style="font-size:11.5px;color:var(--text-muted);">Đang tải quota...</span>
+          <!-- TẦNG 1: THANH CHỌN ACCOUNT THREADS TRONG DỰ ÁN (HOẶC XEM TỔNG HỢP DỰ ÁN) -->
+          <div class="p2-acc-rail">
+            <span style="font-size:11px;font-weight:700;color:var(--text-dim);letter-spacing:0.03em;">NICK THREADS:</span>
+            ${accChipsHtml}
+          </div>
+
+          <!-- TẦNG 2: 2 TAB NGHIỆP VỤ RIÊNG BIỆT + CẤU HÌNH QUOTA / AI -->
+          <div class="p2-subtab-bar">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="p2-subtab-btn ${P1B.activeThreadsTab === 'wall' ? 'active' : ''}" onclick="selectThreadsInnerTab('wall')">
+                <span>📅 Kế Hoạch Đăng Wall Ngày</span>
+                <span class="pill" style="font-size:10.5px;">${((ws.wall_tab || {}).day_posts || []).length} bài${ownPendingCnt ? ` · 💬 ${ownPendingCnt}` : ''}</span>
+              </button>
+              <button type="button" class="p2-subtab-btn ${P1B.activeThreadsTab === 'replies' ? 'active' : ''}" onclick="selectThreadsInnerTab('replies')">
+                <span>💬 Duyệt Mẻ Reply &amp; Lịch Sử</span>
+                <span class="pill" style="font-size:10.5px;background:${totalBatchReady ? 'rgba(245,158,11,0.25)' : 'rgba(255,255,255,0.08)'};color:${totalBatchReady ? '#fcd34d' : 'inherit'};">
+                  ${totalBatchReady} chờ duyệt · ${totalDripQueued ? `${totalDripQueued} đang rải · ` : ''}${totalRepliedHist} đã đi
+                </span>
+              </button>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="openQuotaConfigModal('${p1bEsc(shop.id)}')">⚙️ Quota</button>
-              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="runSchedulerTickNow()" title="Quét & tự đăng ngay các bài Đã duyệt đã tới giờ">⚡ Quét lịch ngay</button>
-              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;color:#fdba74;" onclick="triggerHotThreadHunt('${p1bEsc(shop.id)}')">🔥 Săn Hot Thread</button>
-              <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;" onclick="createNewPostForShop('${p1bEsc(shop.id)}', 'threads', '${p1bEsc(primaryTh ? primaryTh.id : '')}')">+ Bài Wall mới</button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="promptGeminiAiKeyConfig()" title="Cấu hình Gemini API Key để Server tự viết nháp 24/7 theo SKILL.md">
+                ${aiCfg.has_key ? '🤖 AI Auto-Draft: Gemini Flash' : '🔑 Gắn Gemini Key (Đang dùng Smart Draft)'}
+              </button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="openQuotaConfigModal('${p1bEsc(shop.id)}')">⚙️ Quota &amp; Giãn cách</button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="runSchedulerTickNow()">⚡ Chạy nhịp 60s ngay</button>
             </div>
           </div>
 
-          <!-- KHU VỰC 1: HÀNG ĐỢI BÀI WALL -->
-          <section class="p1b-zone-card" id="threadsWallQueueZone">
-            <div class="p1b-zone-head">
-              <div>
-                <strong style="font-size:14px;color:var(--text);">1️⃣ Hàng Đợi Bài Wall Threads (${queuePosts.length} chờ đăng · ${postedPosts.length} đã đăng)</strong>
-                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Bài <b>Đã duyệt</b> đến giờ hẹn sẽ được Server tự bắn <code>inject_post</code> (<code>auto_submit=True</code>) hoặc bấm <b>🚀 Đăng ngay</b>.</div>
-              </div>
-              <div style="display:inline-flex;gap:5px;">
-                <button type="button" class="notif-filter-chip ${P1B.wallFilter === 'queue' ? 'active' : ''}" onclick="setP1BWallFilter('queue')">Hàng đợi (${queuePosts.length})</button>
-                <button type="button" class="notif-filter-chip ${P1B.wallFilter === 'posted' ? 'active' : ''}" onclick="setP1BWallFilter('posted')">Đã đăng (${postedPosts.length})</button>
-                <button type="button" class="notif-filter-chip ${P1B.wallFilter === 'all' ? 'active' : ''}" onclick="setP1BWallFilter('all')">Tất cả (${allThPosts.length})</button>
-              </div>
-            </div>
-            <div style="display:flex;flex-direction:column;gap:8px;">
-              ${wallHtml}
-            </div>
-          </section>
-
-          <!-- KHU VỰC 2: HỘP THƯ COMMENT & HOT THREAD -->
-          <section class="p1b-zone-card" id="threadsUnifiedInboxZone">
-            <div class="p1b-zone-head">
-              <div>
-                <strong style="font-size:14px;color:var(--text);">2️⃣ Hộp Thư Comment Bài Mình &amp; Hot Thread Săn Được</strong>
-                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Trái: Nội dung gốc &amp; tuổi bài (ưu tiên <b>&lt;3h</b> &amp; hỏi Giá/Địa chỉ/IB) · Phải: Sửa nhanh reply Gemini Web / AI soạn sẵn &amp; bắn 1-click.</div>
-              </div>
-              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                <button type="button" class="notif-filter-chip ${P1B.inboxFilter === 'actionable' ? 'active' : ''}" onclick="setP1BInboxFilter('actionable')">Cần xử lý</button>
-                <button type="button" class="notif-filter-chip ${P1B.inboxFilter === 'comments' ? 'active' : ''}" onclick="setP1BInboxFilter('comments')">💬 Comment bài mình</button>
-                <button type="button" class="notif-filter-chip ${P1B.inboxFilter === 'hot' ? 'active' : ''}" onclick="setP1BInboxFilter('hot')">🔥 Hot Thread</button>
-                <button type="button" class="notif-filter-chip ${P1B.inboxFilter === 'replied' ? 'active' : ''}" onclick="setP1BInboxFilter('replied')">✅ Đã Reply</button>
-                <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="triggerThreadsRadarScan('${p1bEsc(shop.id)}')">📡 Quét Cmt</button>
-              </div>
-            </div>
-            <div id="p1bUnifiedInboxMount" style="display:flex;flex-direction:column;gap:9px;">
-              <div style="padding:20px;text-align:center;color:var(--text-dim);font-size:12px;">Đang đồng bộ Hộp thư Comment &amp; Hot Thread...</div>
-            </div>
-          </section>
+          ${tabContentHtml}
         </div>
       `;
-
       refreshIcons();
-      paintThreadsOpsHeaderSummary(shop.id);
-      if (P1B.loadingPid === shop.id && (P1B.comments.length || P1B.hotThreads.length)) {
-        paintThreadsUnifiedInbox(shop.id);
-      }
-      loadPhase1BThreadsData(shop.id);
-    };
+    }
 
-    window.setP1BWallFilter = (f) => {
-      P1B.wallFilter = f;
-      renderThreadsModuleView();
-    };
-
-    window.setP1BInboxFilter = (f) => {
-      P1B.inboxFilter = f;
-      renderThreadsModuleView();
-    };
-
-    function paintThreadsUnifiedInbox(pid) {
-      const box = $('p1bUnifiedInboxMount');
-      if (!box) return;
-
-      const cmts = (P1B.comments || [])
-        .filter(c => !c.profile_id || c.profile_id === pid)
-        .map(c => ({
-          kind: 'comment',
-          id: c.id,
-          author: c.author_handle || '@khach',
-          channel: c.channel_name || '@threads',
-          content: c.comment_text || '',
-          draft: (c.status === 'replied' ? (c.final_reply || c.ai_draft_reply) : c.ai_draft_reply) || '',
-          status: c.status || 'new',
-          url: c.thread_url || '',
-          isPriority: Boolean(c.is_priority) || c.risk_level === 'medical_sales',
-          priorityKeywords: c.priority_keywords || (c.risk_level === 'medical_sales' ? 'tư vấn/giá' : ''),
-          likes: 0,
-          replies: 0,
-          age: p1bComputeAgeInfo(c, false),
-          raw: c,
-        }));
-
-      const hots = (P1B.hotThreads || [])
-        .filter(h => !h.profile_id || h.profile_id === pid)
-        .map(h => {
-          const age = p1bComputeAgeInfo(h, true);
-          return {
-            kind: 'hot',
-            id: h.id,
-            author: h.author_handle || '@threads_user',
-            channel: h.channel_handle || '',
-            content: h.content || '',
-            draft: h.drafted_reply || '',
-            status: h.status || 'new',
-            url: h.post_url || '',
-            isPriority: age.isFresh3h,
-            keywordMatched: h.keyword_matched || '',
-            likes: Number(h.likes || 0),
-            replies: Number(h.replies || 0),
-            age,
-            raw: h,
-          };
+    window.scaffoldDailyThreadsSlots = async (pid, cid) => {
+      try {
+        const res = await req('/api/threads/wall-slots', {
+          method: 'POST',
+          body: JSON.stringify({ profile_id: pid, channel_id: cid, date: P1B.planDate }),
         });
+        toast(res.created_count ? `✅ Đã dựng ${res.created_count} khung giờ Sáng · Trưa · Tối cho ngày ${P1B.planDate}!` : 'Ngày này đã có đủ 3 khung giờ Sáng · Trưa · Tối rồi.');
+        await loadData();
+        await loadPhase1BThreadsData(pid);
+      } catch (e) { toast(e.message); }
+    };
 
-      let merged = [...cmts, ...hots].filter(x => x.status !== 'ignored');
-      if (P1B.inboxFilter === 'actionable') {
-        merged = merged.filter(x => x.status !== 'replied');
-      } else if (P1B.inboxFilter === 'comments') {
-        merged = merged.filter(x => x.kind === 'comment' && x.status !== 'replied');
-      } else if (P1B.inboxFilter === 'hot') {
-        merged = merged.filter(x => x.kind === 'hot' && x.status !== 'replied');
-      } else if (P1B.inboxFilter === 'replied') {
-        merged = merged.filter(x => x.status === 'replied');
-      }
+    window.curateNewThreadsBatch = async (pid, cid, forceRedraft = false) => {
+      toast('🎯 Đang lọc 4 Thread đúng ngách & soạn sẵn câu comment...');
+      try {
+        const res = await req('/api/threads/curate-batch', {
+          method: 'POST',
+          body: JSON.stringify({ profile_id: pid, channel_id: cid, batch_size: 4, force_redraft: forceRedraft, notify: true }),
+        });
+        toast(`✅ Đã chuẩn bị mẻ ${res.batch_count} Thread cần comment cho ${res.channel_handle}!`);
+        await loadPhase1BThreadsData(pid);
+      } catch (e) { toast(e.message); }
+    };
 
-      // Priority sort: buying-intent comments first, then fresh <3h Hot Threads, then drafted/newest
-      merged.sort((a, b) => {
-        const score = x =>
-          (x.kind === 'comment' && x.isPriority ? 1000 : 0) +
-          (x.kind === 'hot' && x.age.isFresh3h ? 700 : 0) +
-          (x.draft ? 200 : 0) +
-          (x.kind === 'comment' ? 100 : 0) -
-          (x.age.mins >= 0 ? Math.min(90, Math.floor(x.age.mins / 10)) : 40);
-        return score(b) - score(a);
-      });
+    window.swapOutBatchThread = async (hotId) => {
+      try {
+        await req('/api/threads/batch-swap', {
+          method: 'POST',
+          body: JSON.stringify({ id: hotId, profile_id: CURRENT_PAGE, channel_id: P1B.selectedChannelId }),
+        });
+        toast('🔄 Đã bỏ bài cũ & rút bài mới lên thay thế!');
+        await loadPhase1BThreadsData(CURRENT_PAGE);
+      } catch (e) { toast(e.message); }
+    };
 
-      if (!merged.length) {
-        box.innerHTML = `<div style="padding:24px;text-align:center;color:var(--text-dim);font-size:12.5px;border:1px dashed var(--border);border-radius:8px;">Hộp thư đang sạch! Bấm <b>🔥 Săn Hot Thread</b> hoặc <b>📡 Quét Cmt</b> để kéo luồng hội thoại mới về.</div>`;
+    window.approveSingleBatchThreadToDrip = async (hotId) => {
+      const box = $(`p1bReplyBox_batch_${hotId}`);
+      const txt = (box ? box.value : '').trim();
+      if (!txt) { toast('Nội dung comment không được để trống.'); return; }
+      try {
+        const res = await req('/api/threads/batch-approve', {
+          method: 'POST',
+          body: JSON.stringify({
+            profile_id: CURRENT_PAGE,
+            channel_id: P1B.selectedChannelId,
+            items: [{ id: hotId, drafted_reply: txt }],
+          }),
+        });
+        toast(`⏳ Đã duyệt đưa vào Hàng đợi rải tự động (${res.channel_handle})!`);
+        await loadPhase1BThreadsData(CURRENT_PAGE);
+      } catch (e) { toast(`❌ ${e.message}`); }
+    };
+
+    window.approveAllVisibleBatchThreads = async (pid, cid) => {
+      const cards = [...document.querySelectorAll('[data-batch-hid]')];
+      const items = cards.map(el => {
+        const hid = el.getAttribute('data-batch-hid');
+        const txt = ($(`p1bReplyBox_batch_${hid}`)?.value || '').trim();
+        return { id: hid, drafted_reply: txt };
+      }).filter(x => x.id && x.drafted_reply);
+      if (!items.length) {
+        toast('Không có câu comment nào hợp lệ để duyệt.');
         return;
       }
+      try {
+        const res = await req('/api/threads/batch-approve', {
+          method: 'POST',
+          body: JSON.stringify({ profile_id: pid, channel_id: cid, items }),
+        });
+        toast(`✅ Đã duyệt cả ${res.queued_count} câu! Server sẽ tự rải cách nhau ${res.gap_minutes} phút/câu.`);
+        await loadPhase1BThreadsData(pid);
+      } catch (e) { toast(`❌ ${e.message}`); }
+    };
 
-      box.innerHTML = merged.map(item => {
-        const domKey = `${item.kind}_${item.id}`;
-        const isReplied = item.status === 'replied';
-        return `
-          <div class="p1b-inbox-split-row ${item.isPriority ? 'is-priority' : ''}">
-            <!-- TRÁI: NỘI DUNG GỐC + TUỔI BÀI -->
-            <div class="p1b-inbox-left">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  ${item.kind === 'comment'
-                    ? `<span class="pill" style="font-size:10.5px;background:rgba(59,130,246,0.18);color:#93c5fd;">💬 Comment bài mình</span>`
-                    : `<span class="pill" style="font-size:10.5px;background:rgba(249,115,22,0.18);color:#fdba74;">🔥 Hot Thread</span>`
-                  }
-                  <span class="pill ${item.age.isFresh3h ? 'p1b-age-fresh' : ''}" style="font-size:10.5px;">${p1bEsc(item.age.label)}</span>
-                  ${item.kind === 'comment' && item.isPriority
-                    ? `<span class="pill" style="font-size:10.5px;background:rgba(239,68,68,0.2);color:#fca5a5;font-weight:700;">💰 Hỏi: ${p1bEsc(item.priorityKeywords.toUpperCase())}</span>`
-                    : ''
-                  }
-                  ${item.kind === 'hot' && item.keywordMatched
-                    ? `<span class="pill" style="font-size:10.5px;background:rgba(16,185,129,0.15);color:#6ee7b7;">🎯 ${p1bEsc(item.keywordMatched)}</span>`
-                    : ''
-                  }
-                </div>
-                ${item.url ? `<a href="${p1bEsc(item.url)}" target="_blank" style="font-size:11px;color:#93c5fd;text-decoration:none;">Bài gốc ↗</a>` : ''}
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
-                <strong style="color:var(--text);">${p1bEsc(item.author)}</strong>
-                ${item.channel ? `<span style="color:var(--text-dim);font-size:11px;">trên ${p1bEsc(item.channel)}</span>` : ''}
-                ${item.kind === 'hot' ? `<span style="color:var(--text-dim);font-size:11px;">· ❤️ ${item.likes} · 💬 ${item.replies}</span>` : ''}
-              </div>
-              <div style="font-size:12.8px;color:#e2e8f0;line-height:1.5;white-space:pre-wrap;">${p1bEsc(item.content)}</div>
-            </div>
+    window.sendSingleBatchThreadImmediate = async (hotId) => {
+      const box = $(`p1bReplyBox_batch_${hotId}`);
+      const txt = (box ? box.value : '').trim();
+      if (!txt) { toast('Nội dung comment không được để trống.'); return; }
+      const btn = $(`btnSendNow_${hotId}`);
+      const oldTxt = btn ? btn.innerHTML : '';
+      if (btn) { btn.disabled = true; btn.innerHTML = '⏳ Đang bắn...'; }
+      try {
+        const res = await req(`/api/threads/hot-feed/${encodeURIComponent(hotId)}/reply`, {
+          method: 'POST',
+          body: JSON.stringify({ reply_text: txt, profile_id: CURRENT_PAGE, wait_seconds: 24 }),
+        });
+        toast(res.submitted ? '✅ Đã bắn Reply lên Threads thành công!' : `⚠️ Đã gửi lệnh: ${res.error || ''}`);
+        await loadPhase1BThreadsData(CURRENT_PAGE);
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+      } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = oldTxt; }
+      }
+    };
 
-            <!-- PHẢI: REPLY GEMINI WEB / AI SOẠN SẴN (CÓ THỂ SỬA) + NÚT BẮN REPLY 1-CLICK -->
-            <div class="p1b-inbox-right">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                <span style="font-size:11px;font-weight:600;color:${item.draft ? '#a5b4fc' : 'var(--text-dim)'};">
-                  ${isReplied ? '✅ Đã bắn Reply:' : (item.draft ? '✨ Reply Gemini Web / AI soạn sẵn (sửa trực tiếp):' : '✍️ Nhập câu Reply mồi (hoặc để Gemini Web soạn qua MCP):')}
-                </span>
-                ${isReplied ? `<span class="pill status-posted" style="font-size:10px;">Đã gửi</span>` : ''}
-              </div>
-              <textarea id="p1bReplyBox_${p1bEsc(domKey)}" class="p1b-reply-textarea" placeholder="Soạn câu trả lời tự nhiên, chia sẻ giá trị chuyên môn, không spam link...">${p1bEsc(item.draft)}</textarea>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-                <div style="display:flex;gap:5px;">
-                  <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="saveUnifiedThreadsDraft('${item.kind}', '${p1bEsc(item.id)}')">💾 Lưu nháp</button>
-                  ${!isReplied ? `<button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;color:var(--text-dim);" onclick="ignoreUnifiedThreadsItem('${item.kind}', '${p1bEsc(item.id)}')">Bỏ qua</button>` : ''}
-                </div>
-                <button type="button" id="btnSendRep_${p1bEsc(domKey)}" class="btn-notion primary" style="padding:5px 12px;font-size:11.5px;background:#059669;border-color:#10b981;" onclick="sendUnifiedThreadsReply('${item.kind}', '${p1bEsc(item.id)}')">
-                  ⚡ Bắn Reply 1-click
-                </button>
-              </div>
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
+    window.promptGeminiAiKeyConfig = async () => {
+      const cur = P1B.workspace?.ai_config || {};
+      const val = window.prompt(
+        `Nhập Google Gemini API Key (AIza...) để Server tự viết sẵn nháp 3–4 câu theo SKILL.md & Persona${cur.has_key ? ` [Hiện tại: ${cur.key_preview}]` : ''} (để trống nếu muốn xóa key):`,
+        ''
+      );
+      if (val === null) return;
+      try {
+        await req('/api/threads/ai-config', { method: 'POST', body: JSON.stringify({ api_key: val.trim() }) });
+        toast(val.trim() ? '✅ Đã lưu Gemini API Key — Server sẽ dùng Gemini Flash soạn nháp!' : 'Đã chuyển về chế độ Smart Contextual Draft.');
+        if (CURRENT_PAGE) await loadPhase1BThreadsData(CURRENT_PAGE);
+      } catch (e) { toast(e.message); }
+    };
 
     window.publishThreadsPostNow = async (postId) => {
       const btn = $(`btnPubNow_${postId}`);

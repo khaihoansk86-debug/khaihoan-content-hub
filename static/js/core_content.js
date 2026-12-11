@@ -4453,6 +4453,7 @@ const $ = id => document.getElementById(id);
           ta.placeholder = 'Tầng 1 (Hook gây tò mò / quan điểm sắc bén ≤ 500 ký tự)...';
         }
         const parts = Array.isArray(CURRENT_DOC_PLATFORM_META.thread_parts) ? CURRENT_DOC_PLATFORM_META.thread_parts : [];
+        const partMediaArr = Array.isArray(CURRENT_DOC_PLATFORM_META.thread_part_media) ? CURRENT_DOC_PLATFORM_META.thread_part_media : [];
         post.style.display = 'flex';
         post.innerHTML = `
           <div class="native-block-card">
@@ -4464,22 +4465,38 @@ const $ = id => document.getElementById(id);
           </div>
           <div class="native-block-card">
             <div class="native-block-head">
-              <span>🧵 CHUỖI THREAD NỐI TIẾP (${parts.length} tầng phụ — Extension tự bấm "Thêm vào chuỗi")</span>
+              <span>🧵 CHUỖI THREAD NỐI TIẾP (${parts.length} tầng phụ — Hỗ trợ đính ảnh/clip riêng cho Tầng 2!)</span>
               <button type="button" class="btn-notion" style="padding:2px 9px;font-size:11px;color:#a5b4fc;" onclick="addThreadChainPart()">+ Thêm tầng nối tiếp</button>
             </div>
             ${parts.length ? parts.map((txt, idx) => {
               const len = String(txt || '').length;
               const over = len > 500;
+              const pMedias = Array.isArray(partMediaArr[idx]) ? partMediaArr[idx] : [];
+              const thumbsHtml = pMedias.map((m, mIdx) => {
+                const u = m.thumb_url || m.url || '';
+                const isV = m.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(u);
+                return `
+                  <div style="position:relative;width:54px;height:54px;border-radius:6px;overflow:hidden;border:1px solid var(--border);background:#0c0e15;">
+                    ${isV ? `<video src="${esc(u)}" muted preload="metadata" style="width:100%;height:100%;object-fit:cover;"></video>` : `<img src="${esc(u)}" alt="" style="width:100%;height:100%;object-fit:cover;">`}
+                    <button type="button" onclick="removeThreadPartMedia(${idx}, ${mIdx})" style="position:absolute;top:2px;right:2px;background:rgba(0,0,0,0.75);color:#fca5a5;border:none;border-radius:4px;font-size:10px;padding:0 4px;cursor:pointer;">✕</button>
+                  </div>
+                `;
+              }).join('');
               return `
                 <div class="thread-chain-item">
-                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;flex-wrap:wrap;gap:6px;">
                     <strong style="color:#c7d2fe;">Tầng ${idx + 2}</strong>
                     <span style="display:inline-flex;align-items:center;gap:8px;">
+                      <label class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;cursor:pointer;margin:0;">
+                        🖼️ + Ảnh/Clip Tầng ${idx + 2}
+                        <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="uploadThreadPartMediaFiles(${idx}, this.files)">
+                      </label>
                       <span id="threadPartCount_${idx}" style="color:${over ? '#f87171' : 'var(--text-dim)'};">${len}/500 kt</span>
                       <button type="button" class="btn-notion danger" style="padding:1px 6px;font-size:10.5px;" onclick="removeThreadChainPart(${idx})" title="Xóa tầng này">✕</button>
                     </span>
                   </div>
-                  <textarea class="native-block-textarea" rows="3" placeholder="Nội dung nối tiếp Tầng ${idx + 2} (≤ 500 ký tự)..." oninput="onThreadPartInput(${idx}, this.value)">${esc(txt || '')}</textarea>
+                  <textarea class="native-block-textarea" rows="3" placeholder="Nội dung nối tiếp Tầng ${idx + 2} (≤ 500 ký tự — mẹo: Tầng 1 viết Hook chữ thuần, Tầng 2 thả ảnh minh họa + phân tích)..." oninput="onThreadPartInput(${idx}, this.value)">${esc(txt || '')}</textarea>
+                  ${pMedias.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">${thumbsHtml}</div>` : ''}
                 </div>
               `;
             }).join('') : `<div style="font-size:12px;color:var(--text-dim);">Bài Threads đơn 1 tầng. Bấm <b>+ Thêm tầng nối tiếp</b> nếu muốn tách chuỗi kiến thức 2-4 tầng.</div>`}
@@ -4547,7 +4564,9 @@ const $ = id => document.getElementById(id);
 
     window.addThreadChainPart = () => {
       if (!Array.isArray(CURRENT_DOC_PLATFORM_META.thread_parts)) CURRENT_DOC_PLATFORM_META.thread_parts = [];
+      if (!Array.isArray(CURRENT_DOC_PLATFORM_META.thread_part_media)) CURRENT_DOC_PLATFORM_META.thread_part_media = [];
       CURRENT_DOC_PLATFORM_META.thread_parts.push('');
+      CURRENT_DOC_PLATFORM_META.thread_part_media.push([]);
       renderDocPlatformNativeBlocks();
       _scheduleNativeMetaSave();
     };
@@ -4555,6 +4574,34 @@ const $ = id => document.getElementById(id);
     window.removeThreadChainPart = idx => {
       if (!Array.isArray(CURRENT_DOC_PLATFORM_META.thread_parts)) return;
       CURRENT_DOC_PLATFORM_META.thread_parts.splice(idx, 1);
+      if (Array.isArray(CURRENT_DOC_PLATFORM_META.thread_part_media)) {
+        CURRENT_DOC_PLATFORM_META.thread_part_media.splice(idx, 1);
+      }
+      renderDocPlatformNativeBlocks();
+      _scheduleNativeMetaSave();
+    };
+
+    window.uploadThreadPartMediaFiles = async (partIdx, fileList) => {
+      if (!fileList || !fileList.length) return;
+      const fd = new FormData();
+      for (const f of fileList) fd.append('files', f);
+      toast(`⏳ Đang tải media lên Tầng ${partIdx + 2}...`);
+      try {
+        const res = await req('/api/media/upload', { method: 'POST', body: fd });
+        if (!Array.isArray(CURRENT_DOC_PLATFORM_META.thread_part_media)) CURRENT_DOC_PLATFORM_META.thread_part_media = [];
+        while (CURRENT_DOC_PLATFORM_META.thread_part_media.length <= partIdx) CURRENT_DOC_PLATFORM_META.thread_part_media.push([]);
+        CURRENT_DOC_PLATFORM_META.thread_part_media[partIdx].push(...(res.items || []));
+        renderDocPlatformNativeBlocks();
+        _scheduleNativeMetaSave();
+        toast(`✅ Đã gắn ${(res.items || []).length} media vào Tầng ${partIdx + 2}!`);
+      } catch (e) { toast(e.message); }
+    };
+
+    window.removeThreadPartMedia = (partIdx, mediaIdx) => {
+      if (!Array.isArray(CURRENT_DOC_PLATFORM_META.thread_part_media)) return;
+      const slot = CURRENT_DOC_PLATFORM_META.thread_part_media[partIdx];
+      if (!Array.isArray(slot)) return;
+      slot.splice(mediaIdx, 1);
       renderDocPlatformNativeBlocks();
       _scheduleNativeMetaSave();
     };

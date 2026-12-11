@@ -482,6 +482,13 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE profile_bindings ADD COLUMN channels_json TEXT DEFAULT '[]'",
         "ALTER TABLE threads_hot_feed ADD COLUMN time_label TEXT DEFAULT ''",
         "ALTER TABLE threads_hot_feed ADD COLUMN age_minutes INTEGER DEFAULT -1",
+        "ALTER TABLE threads_hot_feed ADD COLUMN assigned_channel_id TEXT DEFAULT ''",
+        "ALTER TABLE threads_hot_feed ADD COLUMN assigned_handle TEXT DEFAULT ''",
+        "ALTER TABLE threads_hot_feed ADD COLUMN batch_id TEXT DEFAULT ''",
+        "ALTER TABLE threads_hot_feed ADD COLUMN drip_scheduled_at TEXT DEFAULT ''",
+        "ALTER TABLE threads_hot_feed ADD COLUMN replied_at TEXT DEFAULT ''",
+        "ALTER TABLE threads_hot_feed ADD COLUMN replied_by TEXT DEFAULT ''",
+        "ALTER TABLE threads_hot_feed ADD COLUMN reply_error TEXT DEFAULT ''",
         "ALTER TABLE social_comments_inbox ADD COLUMN is_priority INTEGER DEFAULT 0",
         "ALTER TABLE social_comments_inbox ADD COLUMN priority_keywords TEXT DEFAULT ''",
     ):
@@ -1268,9 +1275,11 @@ def _hydrate_post(row: sqlite3.Row) -> dict[str, Any]:
     except Exception:
         pmeta = {}
     t_parts = pmeta.get("thread_parts")
+    t_pmedia = pmeta.get("thread_part_media")
     s_notes = pmeta.get("slide_notes")
     d["platform_meta"] = {
         "thread_parts": [str(x) for x in t_parts if str(x).strip()] if isinstance(t_parts, list) else [],
+        "thread_part_media": [x if isinstance(x, list) else [] for x in t_pmedia] if isinstance(t_pmedia, list) else [],
         "topic_tag": str(pmeta.get("topic_tag") or "").strip().lstrip("#"),
         "first_comment": str(pmeta.get("first_comment") or ""),
         "video_script": str(pmeta.get("video_script") or ""),
@@ -1355,6 +1364,11 @@ def _normalize_platform_meta(raw: dict[str, Any] | None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if isinstance(raw.get("thread_parts"), list):
         out["thread_parts"] = [str(x) for x in raw["thread_parts"] if str(x).strip()]
+    if isinstance(raw.get("thread_part_media"), list):
+        out["thread_part_media"] = [
+            [m for m in slot if isinstance(m, dict)] if isinstance(slot, list) else []
+            for slot in raw["thread_part_media"]
+        ]
     if "topic_tag" in raw:
         out["topic_tag"] = str(raw.get("topic_tag") or "").strip().lstrip("#")
     if "first_comment" in raw:
@@ -5029,9 +5043,24 @@ def _ingest_comments_on_conn(
         text = str(raw.get("comment_text") or raw.get("text") or "").strip()
         if not text or len(text) < 2:
             continue
-        # Filter out pure like/follow activity notifications that have no actual comment content
+        # Filter out pure like/follow activity notifications & Suggested-for-you Follow bio cards
         if re.search(r"\b(liked your|followed you|started following|đã thích bài|đã bắt đầu theo dõi)\b", text, flags=re.IGNORECASE) and not raw.get("comment_text"):
             continue
+        if is_follow_bio_garbage(text):
+            continue
+        raw_turl = str(raw.get("thread_url") or raw.get("url") or "").strip()
+        if raw.get("source") == "passive_tab" and raw_turl:
+            m_owner = re.search(r"threads\.(?:com|net)/@([a-zA-Z0-9._]+)/post/", raw_turl, flags=re.IGNORECASE)
+            if m_owner:
+                url_owner = m_owner.group(1).lower()
+                own_handles = {
+                    _extract_handle_from_name_or_url("threads", str(c.get("name") or ""), str(c.get("url") or "")).lstrip("@").lower()
+                    for c in prof_channels
+                    if c.get("platform") == "threads" and c.get("active") is not False
+                }
+                own_handles.discard("")
+                if own_handles and url_owner not in own_handles:
+                    continue
         author = str(raw.get("author_handle") or raw.get("author") or "").strip()
         if not author and " " in text:
             m_au = re.match(r"^(@?[a-zA-Z0-9._]{3,30})\s+(?:replied|commented|mentioned|đã trả lời|đã bình luận|đã nhắc)[:\s]+(.+)$", text, flags=re.IGNORECASE)
@@ -6603,7 +6632,7 @@ def fill_post_in_real_chrome(
 # v9.0 Hot Thread Radar (`threads_hot_feed`) & Daily Performance Summary for Gemini Web
 # ---------------------------------------------------------------------------
 
-VALID_HOT_THREAD_STATUSES = ("new", "drafted", "replied", "ignored")
+VALID_HOT_THREAD_STATUSES = ("new", "drafted", "batch_ready", "drip_queued", "replied", "ignored")
 
 
 def _normalize_hot_thread_url(raw_url: str) -> str:
@@ -6701,11 +6730,17 @@ def ingest_hot_threads(
             existing = db.execute("SELECT * FROM threads_hot_feed WHERE post_url=?", (post_url,)).fetchone()
             req_status = str(raw.get("status") or "").strip().lower()
             req_draft = str(raw.get("drafted_reply") or "").strip()
-            time_label = str(raw.get("time_label") or raw.get("age") or "").strip()
+            raw_time_label = str(raw.get("time_label") or raw.get("age") or "").strip()
+            content, time_label, rescued_age = clean_scraped_thread_text_and_age(content, raw_time_label)
+            if content and is_follow_bio_garbage(content):
+                continue
+            if not existing and (not content or len(content) < 8):
+                continue
             if raw.get("age_minutes") is not None and str(raw.get("age_minutes")).strip().lstrip("-").isdigit():
-                age_min = int(raw["age_minutes"])
+                parsed_raw_age = int(raw["age_minutes"])
+                age_min = parsed_raw_age if 0 <= parsed_raw_age < 9000 else rescued_age
             else:
-                age_min = parse_thread_age_minutes(time_label)
+                age_min = rescued_age
 
             if existing:
                 hid = existing["id"]
@@ -8004,20 +8039,32 @@ def finalize_ext_command_side_effects(cmd_id: str, db_path: Path = DB_PATH) -> d
             rep_ok = (st == "done") and bool(result.get("submitted") is True or result.get("ok") is True)
             hid = str(payload.get("hot_thread_id") or "").strip()
             cid = str(payload.get("comment_id") or "").strip()
+            ch_id_p = str(payload.get("channel_id") or "").strip()
+            ch_handle_p = str(payload.get("channel_handle") or "").strip()
             if rep_ok:
                 touch_account_quota_usage_on_conn(
                     db,
                     str(cmd.get("profile_id") or ""),
                     "threads",
-                    str(payload.get("channel_id") or ""),
+                    ch_id_p,
                     str(cmd.get("device_id") or ""),
                     "reply",
                 )
                 if hid:
                     rep_txt = str(payload.get("reply_text") or "").strip()
                     db.execute(
-                        "UPDATE threads_hot_feed SET status='replied', drafted_reply=CASE WHEN ? != '' THEN ? ELSE drafted_reply END WHERE id=?",
-                        (rep_txt, rep_txt, hid),
+                        """
+                        UPDATE threads_hot_feed
+                        SET status='replied',
+                            drafted_reply=CASE WHEN ? != '' THEN ? ELSE drafted_reply END,
+                            assigned_channel_id=CASE WHEN ? != '' THEN ? ELSE assigned_channel_id END,
+                            assigned_handle=CASE WHEN ? != '' THEN ? ELSE assigned_handle END,
+                            replied_at=?,
+                            replied_by=CASE WHEN ? != '' THEN ? ELSE COALESCE(NULLIF(assigned_handle,''), channel_handle) END,
+                            reply_error=''
+                        WHERE id=?
+                        """,
+                        (rep_txt, rep_txt, ch_id_p, ch_id_p, ch_handle_p, ch_handle_p, now, ch_handle_p, ch_handle_p, hid),
                     )
                 if cid:
                     rep_txt = str(payload.get("reply_text") or "").strip()
@@ -8026,7 +8073,948 @@ def finalize_ext_command_side_effects(cmd_id: str, db_path: Path = DB_PATH) -> d
                         (rep_txt, rep_txt, now, now, cid),
                     )
                 return {"replied": True, "hot_thread_id": hid, "comment_id": cid}
+            elif hid:
+                err_msg = str(cmd.get("error") or result.get("error") or "Extension chưa xác nhận bấm Reply thành công.")[:240]
+                db.execute(
+                    "UPDATE threads_hot_feed SET status=CASE WHEN status='drip_queued' THEN 'batch_ready' ELSE status END, reply_error=? WHERE id=?",
+                    (err_msg, hid),
+                )
+                return {"replied": False, "hot_thread_id": hid, "error": err_msg}
     return {}
+
+
+# ---------------------------------------------------------------------------
+# Phase 2 Threads Operations:
+#   - Project -> Per-Account (@handle) Switcher + Aggregate View
+#   - Tab 1: Daily Wall Post Schedule (3 slots/day + Tier-2 media + Own-post Comments)
+#   - Tab 2: Curated 3-4 Thread Reply Batch (AI Auto-Draft + Batch Notification)
+#            + Spaced Drip Queue (3-5 min/reply) + Per-Account Reply History
+# ---------------------------------------------------------------------------
+
+SKINCARE_NICHE_KEYWORDS: tuple[str, ...] = (
+    "mụn", "mụn ẩn", "mụn viêm", "mụn lưng", "mụn đầu đen", "nấm men", "viêm nang lông",
+    "da dầu", "da khô", "da nhạy cảm", "da hỗn hợp", "nền da", "chăm da", "chăm sóc da",
+    "skincare", "dưỡng da", "dưỡng ẩm", "phục hồi", "kích ứng", "đỏ rát", "bong tróc",
+    "peel", "retinol", "tretinoin", "adapalene", "bha", "aha", "azelaic", "niacinamide",
+    "vitamin c", "b5", "ceramide", "ha", "serum", "kem dưỡng", "kem chống nắng", "kcn",
+    "sữa rửa mặt", "srm", "tẩy trang", "toner", "sữa tắm", "thâm", "thâm đỏ", "thâm đen",
+    "sạm", "nám", "tàn nhang", "lỗ chân lông", "sẹo", "lão hóa", "trắng da", "sáng da",
+    "dược mỹ phẩm", "da liễu", "soi da", "spa", "liệu trình", "nặn mụn", "lấy nhân mụn",
+)
+
+
+def is_follow_bio_garbage(text: str) -> bool:
+    t = (text or "").strip()
+    if not t:
+        return True
+    if re.search(r"\bFollow\b[\s\S]{0,160}\b[\d.,]+[KMBkmb]?\s*followers\b", t, flags=re.IGNORECASE):
+        return True
+    if re.search(r"^[A-Z0-9_.\s-]{2,45}\s+Follow\s+", t) and "?" not in t:
+        return True
+    if re.search(r"\b(Presets\s*\||Join the Design|We sell antiques)\b", t, flags=re.IGNORECASE):
+        return True
+    return False
+
+
+def clean_scraped_thread_text_and_age(content: str, time_label: str = "") -> tuple[str, str, int]:
+    txt = re.sub(r"\s+", " ", (content or "")).strip()
+    t_lbl = (time_label or "").strip()
+
+    # Rescue leading topic/time prefix like "Viral Thread 37m Mng ơi..." or "Skincare 11/26/26 Mn ơi..." or "Viral Reels ..."
+    m_lead_rel = re.match(
+        r"^(?:[A-ZÀ-Ỹ][\wÀ-ỹ&/-]*(?:\s+[A-ZÀ-Ỹa-zà-ỹ&/-]+){0,2}\s+)?(\d+\s*(?:s|m|h|d|w|giờ|phút|ngày))\s+(.+)$",
+        txt,
+    )
+    if m_lead_rel and len(m_lead_rel.group(2)) >= 12:
+        if not t_lbl:
+            t_lbl = m_lead_rel.group(1).strip()
+        txt = m_lead_rel.group(2).strip()
+    else:
+        m_lead_date = re.match(
+            r"^(?:[A-ZÀ-Ỹ][\wÀ-ỹ&/-]*(?:\s+[A-ZÀ-Ỹa-zà-ỹ&/-]+){0,2}\s+)?(\d{1,2}/\d{1,2}/\d{2,4})\s+(.+)$",
+            txt,
+        )
+        if m_lead_date and len(m_lead_date.group(2)) >= 12:
+            if not t_lbl:
+                t_lbl = m_lead_date.group(1).strip()
+            txt = m_lead_date.group(2).strip()
+        else:
+            txt = re.sub(r"^(?:Viral\s+Reels|Viral\s+Thread|Suggested\s+for\s+you)\s+", "", txt, flags=re.IGNORECASE).strip()
+
+    age_min = parse_thread_age_minutes(t_lbl)
+    return txt, t_lbl, age_min
+
+
+def get_gemini_ai_config(db_path: Path = DB_PATH) -> dict[str, Any]:
+    env_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    saved: dict[str, Any] = {}
+    with get_db(db_path) as db:
+        row = db.execute("SELECT value FROM settings WHERE key='gemini_ai_config'").fetchone()
+        if row and row["value"]:
+            try:
+                saved = json.loads(row["value"])
+            except Exception:
+                saved = {}
+    key = str(saved.get("api_key") or env_key or "").strip()
+    model = str(saved.get("model") or os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+    return {
+        "has_key": bool(key),
+        "key_preview": f"{key[:6]}...{key[-4:]}" if len(key) > 12 else ("***" if key else ""),
+        "model": model,
+        "_raw_key": key,
+    }
+
+
+def save_gemini_ai_config(api_key: str | None = None, model: str = "gemini-2.5-flash", db_path: Path = DB_PATH) -> dict[str, Any]:
+    cur = get_gemini_ai_config(db_path=db_path)
+    next_key = cur["_raw_key"] if api_key is None else str(api_key).strip()
+    next_model = (model or cur["model"] or "gemini-2.5-flash").strip()
+    payload = {"api_key": next_key, "model": next_model, "updated_at": _now()}
+    with get_db(db_path) as db:
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES('gemini_ai_config', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(payload, ensure_ascii=False),),
+        )
+    res = get_gemini_ai_config(db_path=db_path)
+    res.pop("_raw_key", None)
+    return res
+
+
+def _extract_project_niche_keywords(prof: dict[str, Any]) -> list[str]:
+    kws: list[str] = []
+    for raw_part in str(prof.get("routing_keywords") or "").split(","):
+        k = raw_part.strip().lower()
+        if len(k) >= 2 and k not in kws:
+            kws.append(k)
+    hay = f"{prof.get('name','')} {prof.get('brand_voice','')} {prof.get('eagle_tag','')}".lower()
+    if any(w in hay for w in ("skincare", "spa", "da", "derma", "nhà thuốc", "dược", "khải hoàn", "mụn")):
+        for sk in SKINCARE_NICHE_KEYWORDS:
+            if sk not in kws:
+                kws.append(sk)
+    return kws
+
+
+def score_thread_niche_relevance(content: str, keyword_matched: str, prof: dict[str, Any]) -> tuple[int, list[str]]:
+    low = f" {(content or '').lower()} "
+    kw_low = (keyword_matched or "").strip().lower()
+    niche_kws = _extract_project_niche_keywords(prof)
+    hits: list[str] = []
+    for k in niche_kws:
+        if len(k) <= 3:
+            if re.search(rf"\b{re.escape(k)}\b", low):
+                hits.append(k)
+        elif k in low:
+            hits.append(k)
+    if kw_low and kw_low in niche_kws and kw_low not in hits:
+        hits.insert(0, kw_low)
+
+    if not hits and niche_kws:
+        return 0, []
+
+    is_question = ("?" in content) or bool(
+        re.search(r"\b(hỏi|tư vấn|cứu|giúp|loại nào|sản phẩm nào|spham|cách nào|sao để|không ạ|ko ạ|kh ạ|rcm)\b", low)
+    )
+    score = len(hits) * 25 + (35 if is_question else 0)
+    return score, hits[:4]
+
+
+def _contextual_Vietnamese_reply_fallback(content: str, persona: str, channel_name: str) -> str:
+    low = (content or "").lower()
+    tone_prefix = ""
+    if persona and any(w in persona.lower() for w in ("dược sĩ", "bác sĩ", "y khoa", "nhà thuốc")):
+        tone_prefix = "Góc nhìn Dược sĩ thì "
+    elif "nhathuoc" in (channel_name or "").lower():
+        tone_prefix = "Theo kinh nghiệm soi da tại quầy Dược sĩ thì "
+
+    if any(k in low for k in ("nấm men", "malassezia")):
+        return (
+            f"{tone_prefix}mụn nấm men thường lên đều tăm tắp ở trán/quai hàm và rất ngứa khi đổ mồ hôi, khác mụn ẩn cổ điển ở chỗ dùng BHA/kháng sinh thường không xẹp. "
+            "Bạn ưu tiên tối giản dầu dưỡng nặng (ester/oil), giữ da thoáng sạch và chấm nhóm kháng nấm đúng phác đồ vài hôm là dịu rõ nha!"
+        )
+    if any(k in low for k in ("mụn lưng", "viêm nang lông", "sữa tắm")):
+        return (
+            f"{tone_prefix}mụn lưng dai dẳng thường do bít tắc cổ nang lông cộng với mồ hôi và cặn dầu xả tóc trôi xuống lưng. "
+            "Khi tắm bạn xả sạch tóc trước rồi mới dùng sữa tắm có Salicylic Acid 2% (lưu trên da tầm 60 giây rồi xả) + mặc áo cotton thoáng là lưng mịn đi nhanh lắm!"
+        )
+    if any(k in low for k in ("mờ thâm", "sáng da")) and any(k in low for k in ("mụn ẩn", "lên mụn")):
+        return (
+            f"{tone_prefix}nền da dễ lên mụn ẩn khi muốn mờ thâm sáng da thì đừng vội vào Vitamin C nồng độ cao hay kem đặc dễ bí. "
+            "Bạn đi cặp Niacinamide 5% kết hợp Azelaic Acid dẫn xuất nhẹ trên nền gel thoáng — vừa gom cồi êm vừa nhả thâm đỏ mà không sợ bít lỗ chân lông nha!"
+        )
+    if any(k in low for k in ("đỏ rát", "kích ứng", "bong", "retinol", "peel", "mẩn đỏ")):
+        return (
+            f"{tone_prefix}khi nền da đang mẩn đỏ/kích ứng thì việc đầu tiên là ngưng toàn bộ acid/treatment 3–5 ngày để khép lại hàng rào lipid đã. "
+            "Giai đoạn này chỉ rửa mặt dịu nhẹ + vỗ B5/Ceramide thuần và chống nắng vật lý là da êm lại nhanh nhất, đừng đắp thêm nhiều lớp dễ quá tải nha!"
+        )
+    if any(k in low for k in ("mụn ẩn", "cục đáng ghét", "mụn viêm", "lên mụn", "nặn mụn")):
+        return (
+            f"{tone_prefix}mụn ẩn/mụn sưng mà càng đè cạy hoặc đổi 3–4 loại hoạt chất cùng lúc thì nền da càng viêm sâu và để thâm lâu. "
+            "Mấu chốt là làm sạch kép thật kỹ buổi tối, cấp ẩm mỏng nhẹ không chứa dầu nặng và mở cổ nang lông từ từ 2–3 tối/tuần là nhân tự gom khô gọn nha!"
+        )
+    if any(k in low for k in ("chống nắng", "kcn", "dầu", "lỗ chân lông")):
+        return (
+            f"{tone_prefix}da dầu lỗ chân lông thoáng hay bí quyết định 70% ở kết cấu kem chống nắng và bước nhũ hóa cuối ngày. "
+            "Bạn ưu tiên dòng finish ráo mịn kiềm dầu vừa phải và tẩy trang kỹ vùng cánh mũi/quai hàm mỗi tối là nền da đỡ sần hẳn luôn!"
+        )
+    return (
+        f"{tone_prefix}chăm da bền nhất vẫn là hiểu đúng tình trạng hàng rào bảo vệ da hiện tại trước khi nhồi thêm hoạt chất mạnh. "
+        "Nền da bạn đang thiên dầu hay nhạy cảm dễ đỏ để mình gợi ý hướng tối giản hợp nhất cho đỡ tốn kém nè?"
+    )
+
+
+def draft_ai_reply_for_hot_thread(
+    hot_item: dict[str, Any],
+    prof: dict[str, Any],
+    channel: dict[str, Any] | None = None,
+    db_path: Path = DB_PATH,
+) -> tuple[str, str]:
+    """
+    Generate a natural, high-value, non-spammy Vietnamese comment for a Hot Thread:
+    - Uses Google Gemini API (`gemini-2.5-flash`) + Channel Persona + Threads SKILL.md if `GEMINI_API_KEY` is configured.
+    - Seamlessly falls back to the Contextual Vietnamese Domain Drafter so batches NEVER have empty drafts!
+    """
+    content = str(hot_item.get("content") or "").strip()
+    ch_name = str((channel or {}).get("name") or hot_item.get("assigned_handle") or hot_item.get("channel_handle") or "@threads").strip()
+    persona = str((channel or {}).get("persona") or "").strip()
+    brand_voice = str(prof.get("brand_voice") or "").strip()
+
+    ai_cfg = get_gemini_ai_config(db_path=db_path)
+    api_key = ai_cfg.get("_raw_key", "")
+    if api_key and content:
+        skills = list_platform_skills(platform_name="threads", db_path=db_path)
+        skill_guide = ""
+        if skills:
+            s0 = skills[0]
+            skill_guide = f"{s0.get('core_guide','')[:900]}\n{s0.get('daily_learnings','')[:500]}".strip()
+
+        prompt = (
+            "Bạn là chuyên gia nội dung thực chiến trên Threads Việt Nam.\n"
+            f"- Dự án: {prof.get('name', '')}\n"
+            f"- Tài khoản đi comment: {ch_name}\n"
+            f"- Vai diễn (Persona) riêng của tài khoản: {persona or brand_voice or 'Dược sĩ / Chuyên gia chăm sóc da gần gũi, chia sẻ thật tâm'}\n"
+            f"{f'- Quy tắc Skill Threads:{chr(10)}{skill_guide}{chr(10)}' if skill_guide else ''}"
+            "YÊU CẦU BẮT BUỘC:\n"
+            "1. Viết ĐÚNG 1 câu trả lời/bình luận tiếng Việt tự nhiên (2-3 câu ngắn, dưới 320 ký tự) phản hồi thẳng vào vấn đề trong bài Threads gốc dưới đây.\n"
+            "2. Chia sẻ giá trị chuyên môn thật sự giúp chủ bài viết, giọng đời thường như người thật lướt Threads, TUYỆT ĐỐI KHÔNG chèn link, KHÔNG hashtag, KHÔNG chèo kéo lộ liễu kiểu 'inbox shop ngay'.\n"
+            "3. Chỉ trả về đúng nội dung comment, không ngoặc kép, không lời dẫn.\n\n"
+            f"BÀI THREADS GỐC ({hot_item.get('author_handle','')}): {content}"
+        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(ai_cfg['model'])}:generateContent?key={urllib.parse.quote(api_key)}"
+        req_body = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.65, "maxOutputTokens": 260},
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(req_body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                raw_json = json.loads(resp.read().decode("utf-8", errors="replace"))
+                cands = raw_json.get("candidates") or []
+                if cands:
+                    parts = ((cands[0].get("content") or {}).get("parts")) or []
+                    txt = "".join(str(p.get("text") or "") for p in parts).strip().strip('"').strip("'")
+                    if len(txt) >= 20:
+                        return txt[:460], f"gemini:{ai_cfg['model']}"
+        except Exception:
+            pass
+
+    return _contextual_Vietnamese_reply_fallback(content, persona, ch_name), "contextual_smart"
+
+
+def _resolve_threads_channels_for_profile(prof: dict[str, Any]) -> list[dict[str, Any]]:
+    chs = [
+        c for c in (prof.get("channels") or [])
+        if c.get("platform") == "threads" and c.get("active") is not False
+    ]
+    if not chs:
+        acc_th = str((prof.get("accounts") or {}).get("threads") or "").strip()
+        if acc_th:
+            chs = [{
+                "id": "ch_threads_main",
+                "platform": "threads",
+                "name": acc_th if acc_th.startswith("@") else f"@{acc_th}",
+                "url": f"https://www.threads.com/{acc_th if acc_th.startswith('@') else '@' + acc_th}",
+                "persona": "",
+                "active": True,
+            }]
+    return chs
+
+
+def curate_threads_reply_batch(
+    profile_id: str,
+    channel_id: str = "",
+    batch_size: int = 4,
+    force_redraft: bool = False,
+    notify: bool = True,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Curate a clean batch of 3–4 high-signal Hot Threads for a specific `@account` (or primary Threads account of Project):
+    - Filters strictly by Project niche relevance (blocks off-topic For You posts).
+    - Enforces Cross-Account Deduplication across all accounts in the Project (no 2 accounts spamming same post_url).
+    - Auto-drafts replies matching the `@account` Persona BEFORE firing a single clean Batch Notification to Content!
+    """
+    prof = get_profile(profile_id, db_path=db_path)
+    pid = prof["id"]
+    th_chs = _resolve_threads_channels_for_profile(prof)
+    target_ch = next((c for c in th_chs if c.get("id") == channel_id), None) if channel_id else (th_chs[0] if th_chs else None)
+    eff_cid = str((target_ch or {}).get("id") or channel_id or "ch_threads_default").strip()
+    eff_handle = str((target_ch or {}).get("name") or "@threads").strip()
+    if eff_handle and not eff_handle.startswith("@") and " " not in eff_handle:
+        eff_handle = "@" + eff_handle
+
+    target_size = min(max(int(batch_size or 4), 1), 8)
+    newly_batched: list[dict[str, Any]] = []
+    engine_used = "contextual_smart"
+
+    with get_db(db_path) as db:
+        # 1. Existing active batch items already assigned to this channel
+        cur_rows = db.execute(
+            """
+            SELECT * FROM threads_hot_feed
+            WHERE (profile_id = ? OR COALESCE(profile_id, '') = '')
+              AND status = 'batch_ready'
+              AND (assigned_channel_id = ? OR (COALESCE(assigned_channel_id, '') = '' AND LOWER(channel_handle) = LOWER(?)))
+            ORDER BY scraped_at DESC
+            """,
+            (pid, eff_cid, eff_handle),
+        ).fetchall()
+
+        active_batch: list[dict[str, Any]] = []
+        for r in cur_rows:
+            d = dict(r)
+            rel_sc, _ = score_thread_niche_relevance(d.get("content", ""), d.get("keyword_matched", ""), prof)
+            if rel_sc <= 0 or is_follow_bio_garbage(d.get("content", "")):
+                db.execute("UPDATE threads_hot_feed SET status='ignored' WHERE id=?", (d["id"],))
+                continue
+            if (not d.get("drafted_reply")) or force_redraft:
+                draft_txt, eng = draft_ai_reply_for_hot_thread(d, prof, target_ch, db_path=db_path)
+                engine_used = eng
+                db.execute(
+                    "UPDATE threads_hot_feed SET drafted_reply=?, assigned_channel_id=?, assigned_handle=?, profile_id=? WHERE id=?",
+                    (draft_txt, eff_cid, eff_handle, pid, d["id"]),
+                )
+                d["drafted_reply"] = draft_txt
+            active_batch.append(d)
+
+        needed = max(0, target_size - len(active_batch))
+        if needed > 0:
+            # Cross-account exclusion: URLs already claimed/queued/replied by ANY channel in this project
+            claimed_urls = {
+                r["post_url"]
+                for r in db.execute(
+                    "SELECT post_url FROM threads_hot_feed WHERE status IN ('batch_ready', 'drip_queued', 'replied')"
+                ).fetchall()
+            }
+            cand_rows = db.execute(
+                """
+                SELECT * FROM threads_hot_feed
+                WHERE (profile_id = ? OR COALESCE(profile_id, '') = '')
+                  AND status IN ('new', 'drafted')
+                ORDER BY scraped_at DESC
+                LIMIT 120
+                """,
+                (pid,),
+            ).fetchall()
+
+            scored_cands: list[tuple[int, list[str], dict[str, Any]]] = []
+            for cr in cand_rows:
+                cd = dict(cr)
+                if cd["post_url"] in claimed_urls:
+                    continue
+                clean_txt, clean_tlbl, clean_age = clean_scraped_thread_text_and_age(cd.get("content", ""), cd.get("time_label", ""))
+                if clean_txt != cd.get("content") or (clean_age >= 0 and cd.get("age_minutes", -1) < 0):
+                    cd["content"] = clean_txt
+                    cd["time_label"] = clean_tlbl
+                    cd["age_minutes"] = clean_age
+                if is_follow_bio_garbage(clean_txt):
+                    db.execute("UPDATE threads_hot_feed SET status='ignored' WHERE id=?", (cd["id"],))
+                    continue
+                rel_sc, kw_hits = score_thread_niche_relevance(clean_txt, cd.get("keyword_matched", ""), prof)
+                if rel_sc <= 0:
+                    continue
+                age_m = int(cd.get("age_minutes") if cd.get("age_minutes") is not None else -1)
+                fresh_bonus = 120 if (0 <= age_m <= 180) else (45 if (180 < age_m <= 720) else 0)
+                eng_bonus = min(120, int(cd.get("likes") or 0) + int(cd.get("replies") or 0) * 3)
+                total_sc = rel_sc + fresh_bonus + eng_bonus
+                scored_cands.append((total_sc, kw_hits, cd))
+
+            scored_cands.sort(key=lambda x: x[0], reverse=True)
+            batch_tag = f"batch_{int(time.time())}"
+            for _, kw_hits, picked in scored_cands[:needed]:
+                draft_txt = str(picked.get("drafted_reply") or "").strip()
+                if not draft_txt or force_redraft:
+                    draft_txt, eng = draft_ai_reply_for_hot_thread(picked, prof, target_ch, db_path=db_path)
+                    engine_used = eng
+                kw_val = picked.get("keyword_matched") or (", ".join(kw_hits[:2]) if kw_hits else "")
+                db.execute(
+                    """
+                    UPDATE threads_hot_feed
+                    SET profile_id=?,
+                        assigned_channel_id=?,
+                        assigned_handle=?,
+                        batch_id=?,
+                        status='batch_ready',
+                        drafted_reply=?,
+                        keyword_matched=CASE WHEN COALESCE(keyword_matched,'')='' THEN ? ELSE keyword_matched END,
+                        content=?,
+                        time_label=?,
+                        age_minutes=?
+                    WHERE id=?
+                    """,
+                    (
+                        pid,
+                        eff_cid,
+                        eff_handle,
+                        batch_tag,
+                        draft_txt,
+                        kw_val,
+                        picked["content"],
+                        picked.get("time_label", ""),
+                        int(picked.get("age_minutes", -1)),
+                        picked["id"],
+                    ),
+                )
+                updated_item = dict(db.execute("SELECT * FROM threads_hot_feed WHERE id=?", (picked["id"],)).fetchone())
+                active_batch.append(updated_item)
+                newly_batched.append(updated_item)
+
+        notif_obj = None
+        if notify and newly_batched and len(active_batch) >= 1:
+            fresh_cnt = sum(1 for x in active_batch if 0 <= int(x.get("age_minutes") or -1) <= 180)
+            notif_obj = _insert_hub_notification_on_conn(
+                db,
+                category="threads_batch_ready",
+                severity="priority",
+                title=f"🎯 {eff_handle}: Tìm được {len(active_batch)} Thread cần comment chờ duyệt!",
+                body=f"AI đã soạn sẵn {len(active_batch)} câu comment đúng ngách ({fresh_cnt} bài mới <3h). Bấm vào kiểm tra & duyệt rải tự động.",
+                profile_id=pid,
+                meta={
+                    "subtab": "mod_threads",
+                    "threads_tab": "replies",
+                    "channel_id": eff_cid,
+                    "channel_handle": eff_handle,
+                    "batch_count": len(active_batch),
+                },
+                dedupe_key=f"th_batch:{pid}:{eff_cid}",
+                cooldown_sec=180,
+            )
+
+    return {
+        "ok": True,
+        "profile_id": pid,
+        "channel_id": eff_cid,
+        "channel_handle": eff_handle,
+        "drafter_engine": engine_used,
+        "batch_count": len(active_batch),
+        "newly_added_count": len(newly_batched),
+        "items": active_batch[:target_size],
+        "notification": notif_obj,
+    }
+
+
+def swap_out_batch_hot_thread(
+    hot_id: str,
+    profile_id: str = "",
+    channel_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Ignore an unwanted Thread in the curated batch and immediately pull + AI-draft 1 fresh replacement."""
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM threads_hot_feed WHERE id=?", (hot_id.strip(),)).fetchone()
+        if not row:
+            raise KeyError(f"Không tìm thấy Thread '{hot_id}'")
+        eff_pid = profile_id or row["profile_id"]
+        eff_cid = channel_id or row["assigned_channel_id"]
+        db.execute("UPDATE threads_hot_feed SET status='ignored' WHERE id=?", (row["id"],))
+    return curate_threads_reply_batch(profile_id=eff_pid, channel_id=eff_cid, batch_size=4, notify=False, db_path=db_path)
+
+
+def approve_threads_batch_to_drip_queue(
+    items: list[dict[str, Any]],
+    profile_id: str,
+    channel_id: str = "",
+    gap_minutes: int = 0,
+    actor: str = "Content",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Approve 1 or all 3–4 curated Hot Thread replies into the Spaced Drip Queue:
+    - Never blasts 4 replies in 10 seconds! Spaces each reply by `min_reply_gap_min` (default 4 min + natural jitter)
+      after the account's latest queued or completed reply.
+    """
+    if not items:
+        raise ValueError("Chưa có câu reply nào được chọn để duyệt.")
+    prof = get_profile(profile_id, db_path=db_path)
+    pid = prof["id"]
+    th_chs = _resolve_threads_channels_for_profile(prof)
+    target_ch = next((c for c in th_chs if c.get("id") == channel_id), None) if channel_id else (th_chs[0] if th_chs else None)
+    eff_cid = str((target_ch or {}).get("id") or channel_id or "").strip()
+    eff_handle = str((target_ch or {}).get("name") or "@threads").strip()
+
+    now_dt = dt.datetime.now()
+    queued_items: list[dict[str, Any]] = []
+
+    with get_db(db_path) as db:
+        ok_q, q_reason, q_info = check_account_quota_and_health_on_conn(
+            db,
+            profile_id=pid,
+            platform_name="threads",
+            channel_id=eff_cid,
+            device_id=str((target_ch or {}).get("device_id") or ""),
+            action_kind="reply",
+            enforce_enabled=False,
+            enforce_reply_gap=False,
+        )
+        if not ok_q:
+            raise ValueError(q_reason)
+
+        step_min = max(1, int(gap_minutes or q_info.get("min_reply_gap_min") or 4))
+        max_rep_day = int(q_info.get("max_replies_day") or 30)
+        already_today = int(q_info.get("replies_today") or 0)
+
+        # Anchor drip start time after any existing drip_queued slot or last_reply_at
+        latest_q_row = db.execute(
+            "SELECT MAX(drip_scheduled_at) AS max_sched FROM threads_hot_feed WHERE profile_id=? AND status='drip_queued' AND (assigned_channel_id=? OR ?='')",
+            (pid, eff_cid, eff_cid),
+        ).fetchone()
+        anchor_dt = now_dt
+        for ts_candidate in (
+            str((latest_q_row["max_sched"] if latest_q_row else "") or ""),
+            str(q_info.get("last_reply_at") or ""),
+        ):
+            if ts_candidate:
+                try:
+                    cand_dt = dt.datetime.fromisoformat(ts_candidate) + dt.timedelta(minutes=step_min)
+                    if cand_dt > anchor_dt:
+                        anchor_dt = cand_dt
+                except Exception:
+                    pass
+
+        for idx, entry in enumerate(items):
+            if already_today + len(queued_items) >= max_rep_day:
+                break
+            hid = str(entry.get("id") or "").strip()
+            if not hid:
+                continue
+            row = db.execute("SELECT * FROM threads_hot_feed WHERE id=?", (hid,)).fetchone()
+            if not row:
+                continue
+            rep_txt = str(entry.get("drafted_reply") or entry.get("reply_text") or row["drafted_reply"] or "").strip()
+            if not rep_txt:
+                continue
+            jitter_sec = 0 if (idx == 0 and anchor_dt <= now_dt) else random.randint(5, 35)
+            slot_dt = anchor_dt + dt.timedelta(minutes=idx * step_min, seconds=jitter_sec)
+            slot_iso = slot_dt.isoformat(timespec="seconds")
+            use_cid = eff_cid or str(row["assigned_channel_id"] or "")
+            use_handle = eff_handle if eff_cid else (str(row["assigned_handle"] or row["channel_handle"] or eff_handle))
+            db.execute(
+                """
+                UPDATE threads_hot_feed
+                SET profile_id=?,
+                    assigned_channel_id=?,
+                    assigned_handle=?,
+                    drafted_reply=?,
+                    status='drip_queued',
+                    drip_scheduled_at=?,
+                    reply_error=''
+                WHERE id=?
+                """,
+                (pid, use_cid, use_handle, rep_txt, slot_iso, hid),
+            )
+            queued_items.append(dict(db.execute("SELECT * FROM threads_hot_feed WHERE id=?", (hid,)).fetchone()))
+
+        if queued_items:
+            db.execute(
+                "INSERT INTO activity_logs(user_id, actor_name, action, target_type, target_id, detail, created_at) VALUES('',?,?,?,?,?,?)",
+                (actor, "approve_threads_drip_batch", "threads_batch", pid, f"Duyệt rải tự động {len(queued_items)} reply ({eff_handle}, cách {step_min}p/câu)", _now()),
+            )
+
+    return {
+        "ok": True,
+        "profile_id": pid,
+        "channel_id": eff_cid,
+        "channel_handle": eff_handle,
+        "gap_minutes": step_min,
+        "queued_count": len(queued_items),
+        "items": queued_items,
+    }
+
+
+def claim_due_drip_replies(max_batch: int = 2, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Find approved `status='drip_queued'` Hot Thread replies whose `drip_scheduled_at <= now` and match an online Threads Chrome device."""
+    now_iso = _now()
+    all_devs = list_device_bindings(db_path=db_path)
+    profs_map = {p["id"]: p for p in list_profiles(db_path=db_path)}
+    claimed: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+
+    with get_db(db_path) as db:
+        active_cmds = db.execute(
+            "SELECT payload_json FROM ext_commands WHERE action='reply_comment' AND status IN ('pending','running')"
+        ).fetchall()
+        inflight_hids: set[str] = set()
+        for cr in active_cmds:
+            try:
+                pld = json.loads(cr["payload_json"] or "{}")
+                if pld.get("hot_thread_id"):
+                    inflight_hids.add(str(pld["hot_thread_id"]))
+            except Exception:
+                pass
+
+        due_rows = db.execute(
+            """
+            SELECT * FROM threads_hot_feed
+            WHERE status = 'drip_queued'
+              AND COALESCE(drip_scheduled_at, '') != ''
+              AND drip_scheduled_at <= ?
+            ORDER BY drip_scheduled_at ASC
+            LIMIT 15
+            """,
+            (now_iso,),
+        ).fetchall()
+
+        used_channels_in_tick: set[str] = set()
+        for r in due_rows:
+            if len(claimed) >= max_batch:
+                break
+            item = dict(r)
+            hid = item["id"]
+            if hid in inflight_hids:
+                continue
+            pid = item.get("profile_id") or ""
+            cid = item.get("assigned_channel_id") or ""
+            ch_key = f"{pid}:{cid}"
+            # Never dispatch 2 replies for the SAME Threads account in the exact same tick!
+            if ch_key in used_channels_in_tick:
+                continue
+            prof = profs_map.get(pid)
+            if not prof:
+                skipped.append({"id": hid, "reason": "missing_profile"})
+                continue
+
+            pseudo_post = {"profile_id": pid, "platform": "threads", "channel_id": cid}
+            target_dev, chk_dev = resolve_owning_device_for_channel(pseudo_post, all_devs, prof)
+            if chk_dev:
+                skipped.append({"id": hid, "reason": "checkpoint", "device_id": chk_dev["device_id"]})
+                continue
+            if not target_dev:
+                skipped.append({"id": hid, "reason": "no_online_device"})
+                continue
+
+            ok_q, q_reason, _ = check_account_quota_and_health_on_conn(
+                db,
+                profile_id=pid,
+                platform_name="threads",
+                channel_id=cid,
+                device_id=target_dev["device_id"],
+                action_kind="reply",
+                enforce_enabled=False,
+                enforce_reply_gap=True,
+            )
+            if not ok_q:
+                skipped.append({"id": hid, "reason": "quota_or_gap", "detail": q_reason})
+                continue
+
+            used_channels_in_tick.add(ch_key)
+            claimed.append({
+                "item": item,
+                "device_id": target_dev["device_id"],
+                "channel_id": cid,
+                "channel_handle": item.get("assigned_handle") or item.get("channel_handle") or "",
+            })
+
+    return {"now": now_iso, "claimed": claimed, "skipped": skipped}
+
+
+def create_daily_threads_wall_slots(
+    profile_id: str,
+    channel_id: str = "",
+    date_str: str = "",
+    slots: list[str] | None = None,
+    owner_agent: str = "Content",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """1-click scaffold of Daily Threads Wall slots (Sáng 08:30, Trưa 12:30, Tối 20:30) for a specific `@account`."""
+    prof = get_profile(profile_id, db_path=db_path)
+    pid = prof["id"]
+    th_chs = _resolve_threads_channels_for_profile(prof)
+    target_ch = next((c for c in th_chs if c.get("id") == channel_id), None) if channel_id else (th_chs[0] if th_chs else None)
+    eff_cid = str((target_ch or {}).get("id") or channel_id or "").strip()
+    eff_handle = str((target_ch or {}).get("name") or "@threads").strip()
+    sdate = (date_str or "").strip() or dt.date.today().isoformat()
+    slot_times = slots if isinstance(slots, list) and slots else ["08:30", "12:30", "20:30"]
+    slot_Templates = [
+        ("Bài Sáng — Quan điểm ngược / Bóc tách sai lầm", "knowledge", "Chăm sóc da"),
+        ("Bài Trưa — Case thực tế / Hỏi đáp ngắn", "before_after", "Phục hồi da"),
+        ("Bài Tối — Tâm sự nghề / Câu hỏi mở kéo thảo luận", "lifestyle", "Skincare khoa học"),
+    ]
+    existing = [
+        p for p in list_posts(date_str=sdate, profile_id=pid, db_path=db_path)
+        if p["platform"] == "threads" and (not eff_cid or p.get("channel_id") in (eff_cid, ""))
+    ]
+    existing_times = {(p.get("scheduled_time") or "")[:5] for p in existing}
+    created: list[dict[str, Any]] = []
+    for idx, stime in enumerate(slot_times):
+        t5 = str(stime).strip()[:5]
+        if t5 in existing_times:
+            continue
+        tpl_title, tpl_pillar, tpl_topic = slot_Templates[idx % len(slot_Templates)]
+        p = upsert_post(
+            profile_id=pid,
+            platform_name="threads",
+            channel_id=eff_cid,
+            title=f"[{eff_handle} · {t5}] {tpl_title}",
+            caption="",
+            pillar=tpl_pillar,
+            post_format="text_only",
+            scheduled_date=sdate,
+            scheduled_time=t5,
+            status="draft",
+            owner_agent=owner_agent,
+            platform_meta={"topic_tag": tpl_topic, "thread_parts": [""]},
+            db_path=db_path,
+        )
+        created.append(p)
+    return {"ok": True, "profile_id": pid, "channel_id": eff_cid, "date": sdate, "created_count": len(created), "posts": created}
+
+
+def get_threads_workspace_data(
+    profile_id: str,
+    channel_id: str = "",
+    date_str: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Unified Data Loader for the 2-Tab Per-Account Threads Workspace:
+    - Hierarchy: Project (`profile_id`) -> `@accounts` (`all` or specific `channel_id`) ->
+      Tab 1 (`wall_plan` for `date_str` + own-post customer comments) &
+      Tab 2 (`curated_batch` 3–4 items + `drip_queue` + `reply_history`).
+    """
+    prof = get_profile(profile_id, db_path=db_path)
+    pid = prof["id"]
+    sdate = (date_str or "").strip() or dt.date.today().isoformat()
+    today_iso = dt.date.today().isoformat()
+    th_chs = _resolve_threads_channels_for_profile(prof)
+    all_devs = list_device_bindings(db_path=db_path)
+    quotas = [q for q in list_account_quotas(profile_id=pid, db_path=db_path) if q.get("platform") == "threads"]
+
+    all_th_posts = [p for p in list_posts(profile_id=pid, db_path=db_path) if p["platform"] == "threads"]
+    single_channel_mode = len(th_chs) == 1
+
+    def _post_belongs_to_ch(p: dict[str, Any], cid: str) -> bool:
+        if not cid or cid == "all":
+            return True
+        if p.get("channel_id") == cid:
+            return True
+        if single_channel_mode and not p.get("channel_id") and th_chs and th_chs[0]["id"] == cid:
+            return True
+        return False
+
+    with get_db(db_path) as db:
+        hot_all = [
+            dict(r)
+            for r in db.execute(
+                "SELECT * FROM threads_hot_feed WHERE (profile_id = ? OR COALESCE(profile_id, '') = '') ORDER BY COALESCE(NULLIF(replied_at,''), NULLIF(drip_scheduled_at,''), scraped_at) DESC LIMIT 250",
+                (pid,),
+            ).fetchall()
+        ]
+        own_cmts_all = [
+            dict(r)
+            for r in db.execute(
+                "SELECT * FROM social_comments_inbox WHERE profile_id = ? AND platform = 'threads' ORDER BY CASE WHEN status IN ('new','ai_drafted') THEN 0 ELSE 1 END, is_priority DESC, created_at DESC LIMIT 120",
+                (pid,),
+            ).fetchall()
+        ]
+
+    # Build per-account summary cards for the top Account Switcher Bar
+    accounts_summary: list[dict[str, Any]] = []
+    for ch in th_chs:
+        cid = ch["id"]
+        ch_handle = str(ch.get("name") or "@threads").strip()
+        q_match = next((q for q in quotas if q.get("channel_id") == cid), None) or (quotas[0] if quotas else {})
+        pseudo_post = {"profile_id": pid, "platform": "threads", "channel_id": cid}
+        on_dev, chk_dev = resolve_owning_device_for_channel(pseudo_post, all_devs, prof)
+        ch_day_posts = [p for p in all_th_posts if p.get("scheduled_date") == sdate and _post_belongs_to_ch(p, cid)]
+        ch_batch = [
+            h for h in hot_all
+            if h.get("status") == "batch_ready"
+            and (h.get("assigned_channel_id") == cid or (single_channel_mode and not h.get("assigned_channel_id")))
+        ]
+        ch_drip = [
+            h for h in hot_all
+            if h.get("status") == "drip_queued"
+            and (h.get("assigned_channel_id") == cid or (single_channel_mode and not h.get("assigned_channel_id")))
+        ]
+        ch_rep_today = [
+            h for h in hot_all
+            if h.get("status") == "replied"
+            and str(h.get("replied_at") or h.get("scraped_at") or "")[:10] == today_iso
+            and (h.get("assigned_channel_id") == cid or (single_channel_mode and not h.get("assigned_channel_id")))
+        ]
+        ch_own_pending = [
+            c for c in own_cmts_all
+            if c.get("status") in ("new", "ai_drafted")
+            and (c.get("channel_id") == cid or (single_channel_mode and not c.get("channel_id")))
+        ]
+        accounts_summary.append({
+            "channel_id": cid,
+            "handle": ch_handle,
+            "url": ch.get("url", ""),
+            "persona": ch.get("persona", ""),
+            "reply_mode": ch.get("reply_mode", "copilot"),
+            "is_online": bool(on_dev),
+            "device_id": on_dev["device_id"] if on_dev else (ch.get("device_id") or ""),
+            "device_label": (on_dev.get("machine_label") or on_dev["device_id"]) if on_dev else "",
+            "is_checkpoint": bool(chk_dev),
+            "checkpoint_label": (chk_dev.get("machine_label") or chk_dev["device_id"]) if chk_dev else "",
+            "wall_planned_day": len(ch_day_posts),
+            "wall_posted_day": sum(1 for p in ch_day_posts if p["status"] == "posted"),
+            "max_posts_day": int(q_match.get("max_posts_day") or 6),
+            "batch_ready_count": len(ch_batch),
+            "drip_queued_count": len(ch_drip),
+            "replied_today_count": max(len(ch_rep_today), int(q_match.get("replies_today") or 0)),
+            "max_replies_day": int(q_match.get("max_replies_day") or 30),
+            "min_reply_gap_min": int(q_match.get("min_reply_gap_min") or 4),
+            "own_comments_pending": len(ch_own_pending),
+            "account_key": q_match.get("account_key") or resolve_account_key(pid, "threads", cid, ch.get("device_id", "")),
+        })
+
+    sel_cid = (channel_id or "").strip()
+    is_all = (not sel_cid) or sel_cid == "all"
+
+    def _hot_belongs(h: dict[str, Any]) -> bool:
+        if is_all:
+            return True
+        if h.get("assigned_channel_id") == sel_cid:
+            return True
+        if single_channel_mode and not h.get("assigned_channel_id"):
+            return True
+        return False
+
+    def _cmt_belongs(c: dict[str, Any]) -> bool:
+        if is_all:
+            return True
+        if c.get("channel_id") == sel_cid:
+            return True
+        if single_channel_mode and not c.get("channel_id"):
+            return True
+        return False
+
+    day_wall_posts = sorted(
+        [p for p in all_th_posts if p.get("scheduled_date") == sdate and _post_belongs_to_ch(p, sel_cid)],
+        key=lambda x: (x.get("scheduled_time") or "09:00", x.get("updated_at") or ""),
+    )
+    upcoming_other_days = sorted(
+        [p for p in all_th_posts if p.get("scheduled_date") != sdate and p.get("status") != "posted" and _post_belongs_to_ch(p, sel_cid)],
+        key=lambda x: (x.get("scheduled_date") or "", x.get("scheduled_time") or ""),
+    )[:15]
+
+    curated_batch = [h for h in hot_all if h.get("status") == "batch_ready" and _hot_belongs(h)]
+    # Auto-curate initial batch of 4 if none ready yet and raw candidates exist!
+    if not curated_batch and any(h.get("status") in ("new", "drafted") for h in hot_all):
+        target_for_curate = ("" if is_all else sel_cid) or (th_chs[0]["id"] if th_chs else "")
+        curated_res = curate_threads_reply_batch(pid, channel_id=target_for_curate, batch_size=4, notify=False, db_path=db_path)
+        curated_batch = curated_res.get("items") or []
+
+    drip_queue = sorted(
+        [h for h in hot_all if h.get("status") == "drip_queued" and _hot_belongs(h)],
+        key=lambda x: x.get("drip_scheduled_at") or "",
+    )
+    reply_history = sorted(
+        [h for h in hot_all if h.get("status") == "replied" and _hot_belongs(h)],
+        key=lambda x: x.get("replied_at") or x.get("scraped_at") or "",
+        reverse=True,
+    )
+    own_comments = [c for c in own_cmts_all if c.get("status") != "ignored" and _cmt_belongs(c)]
+    ai_cfg = get_gemini_ai_config(db_path=db_path)
+    ai_cfg.pop("_raw_key", None)
+
+    return {
+        "ok": True,
+        "profile_id": pid,
+        "profile_name": prof["name"],
+        "selected_channel_id": "all" if is_all else sel_cid,
+        "date": sdate,
+        "ai_config": ai_cfg,
+        "accounts": accounts_summary,
+        "wall_tab": {
+            "date": sdate,
+            "day_posts": day_wall_posts,
+            "other_pending_posts": upcoming_other_days,
+            "own_post_comments": own_comments[:30],
+            "own_comments_pending_count": sum(1 for c in own_comments if c.get("status") in ("new", "ai_drafted")),
+        },
+        "replies_tab": {
+            "curated_batch": curated_batch[:6],
+            "drip_queue": drip_queue,
+            "reply_history": reply_history[:80],
+            "candidate_pool_remaining": sum(1 for h in hot_all if h.get("status") in ("new", "drafted")),
+        },
+    }
+
+
+def sanitize_threads_polluted_data(profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    """
+    Clean out previously scraped Follow-bio garbage & stranger-post comments from `social_comments_inbox`,
+    and clean leading topic/time prefixes + filter off-topic posts in `threads_hot_feed`.
+    """
+    profs = {p["id"]: p for p in list_profiles(db_path=db_path)}
+    if profile_id:
+        target_prof = get_profile(profile_id, db_path=db_path)
+        profs = {target_prof["id"]: target_prof}
+
+    removed_cmts = 0
+    ignored_hots = 0
+    cleaned_hots = 0
+
+    with get_db(db_path) as db:
+        for pid, prof in profs.items():
+            th_chs = _resolve_threads_channels_for_profile(prof)
+            own_handles = {
+                _extract_handle_from_name_or_url("threads", str(c.get("name") or ""), str(c.get("url") or "")).lstrip("@").lower()
+                for c in th_chs
+            }
+            own_handles.discard("")
+
+            c_rows = db.execute("SELECT id, comment_text, thread_url FROM social_comments_inbox WHERE profile_id=? AND platform='threads'", (pid,)).fetchall()
+            for cr in c_rows:
+                txt = cr["comment_text"] or ""
+                turl = cr["thread_url"] or ""
+                bad = is_follow_bio_garbage(txt)
+                if not bad and turl and own_handles:
+                    m_ow = re.search(r"threads\.(?:com|net)/@([a-zA-Z0-9._]+)/post/", turl, flags=re.IGNORECASE)
+                    if m_ow and m_ow.group(1).lower() not in own_handles:
+                        bad = True
+                if bad:
+                    db.execute("DELETE FROM social_comments_inbox WHERE id=?", (cr["id"],))
+                    removed_cmts += 1
+
+            h_rows = db.execute("SELECT * FROM threads_hot_feed WHERE profile_id=? OR COALESCE(profile_id,'')=''", (pid,)).fetchall()
+            for hr in h_rows:
+                hd = dict(hr)
+                clean_txt, clean_tl, clean_age = clean_scraped_thread_text_and_age(hd.get("content", ""), hd.get("time_label", ""))
+                if clean_txt != hd.get("content") or (clean_age >= 0 and int(hd.get("age_minutes") or -1) < 0):
+                    db.execute(
+                        "UPDATE threads_hot_feed SET content=?, time_label=?, age_minutes=? WHERE id=?",
+                        (clean_txt, clean_tl, clean_age, hd["id"]),
+                    )
+                    cleaned_hots += 1
+                rel_sc, _ = score_thread_niche_relevance(clean_txt, hd.get("keyword_matched", ""), prof)
+                if (rel_sc <= 0 or is_follow_bio_garbage(clean_txt)) and hd.get("status") in ("new", "drafted", "batch_ready"):
+                    db.execute("UPDATE threads_hot_feed SET status='ignored' WHERE id=?", (hd["id"],))
+                    ignored_hots += 1
+
+    return {
+        "ok": True,
+        "removed_polluted_comments": removed_cmts,
+        "cleaned_hot_threads": cleaned_hots,
+        "ignored_offtopic_hot_threads": ignored_hots,
+    }
 
 def self_test() -> None:
     import tempfile
