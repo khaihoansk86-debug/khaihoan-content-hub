@@ -68,7 +68,27 @@
   }
 
   function waitMs(ms) {
-    return new Promise(r => setTimeout(r, ms));
+    const dur = Math.max(0, Number(ms) || 0);
+    // Use Extension Service Worker timer in parallel so macOS/Chrome background-window occlusion NEVER clamps setTimeout to 60s!
+    if (dur >= 100 && dur <= 12000 && typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+      return new Promise(resolve => {
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(localTimer);
+          resolve();
+        };
+        const localTimer = setTimeout(finish, dur);
+        try {
+          chrome.runtime.sendMessage({ action: "BG_SLEEP", ms: dur }, () => {
+            void chrome.runtime.lastError;
+            finish();
+          });
+        } catch (_) {}
+      });
+    }
+    return new Promise(r => setTimeout(r, dur));
   }
 
   function clickButtonByText(needles, root = document) {
@@ -180,7 +200,9 @@
     const start = Date.now();
     const targets = postBtnTexts.map(t => String(t).toLowerCase().trim());
     await waitMs(hasVideo ? 1500 : 800);
-    while (Date.now() - start < maxMs) {
+    let checkedOnce = false;
+    while (!checkedOnce || Date.now() - start < maxMs) {
+      checkedOnce = true;
       const scope = (root && document.contains(root)) ? root : (document.querySelector('div[role="dialog"]') || document);
       const bigPreviewImg = [...scope.querySelectorAll("img")].some(img => {
         const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
@@ -188,7 +210,7 @@
         return (r.width >= 70 && r.height >= 70) || natOk;
       });
       const hasPreview = bigPreviewImg || Boolean(
-        scope.querySelector('video, img[src^="blob:"], img[src^="data:"], div[aria-label*="Remove" i], button[aria-label*="Remove" i], svg[aria-label*="Remove" i], div[aria-label*="Xóa" i]')
+        scope.querySelector('video, img[src^="blob:"], img[src^="data:"], div[aria-label="Attachment actions"], div[aria-label*="Remove" i], button[aria-label*="Remove" i], svg[aria-label*="Remove" i], div[aria-label*="Xóa" i]')
       );
       const hasProgress = Boolean(scope.querySelector('[role="progressbar"]'));
       const btns = [...scope.querySelectorAll('div[role="button"], button')];
@@ -203,6 +225,7 @@
       if (hasPreview && !hasProgress && submitEnabled) {
         return { ready: true, elapsed_ms: Date.now() - start };
       }
+      if (Date.now() - start >= maxMs) break;
       await waitMs(500);
     }
     return { ready: false, elapsed_ms: Date.now() - start, reason: hasVideo ? "video_upload_timeout" : "image_upload_timeout" };

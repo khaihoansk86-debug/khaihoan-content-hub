@@ -1650,6 +1650,8 @@ async function ensureRealtimeCommandStream() {
         if (_sseStreamAbort === ctrl) {
           _sseStreamAbort = null;
           _sseStreamKey = "";
+          // Auto-reconnect SSE after Xeon restart or network blip so commands stay <0.2s instant!
+          setTimeout(() => ensureRealtimeCommandStream(), 5000);
         }
       }
     })();
@@ -1881,6 +1883,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .then(r => (r.ok ? r.json() : {}))
       .then(data => sendResponse(data))
       .catch(() => sendResponse({}));
+    return true;
+  }
+  if (msg?.action === "BG_SLEEP") {
+    const ms = Math.min(Math.max(Number(msg.ms) || 100, 10), 15000);
+    setTimeout(() => sendResponse({ ok: true }), ms);
     return true;
   }
   if (msg?.action === "FETCH_MEDIA_BLOB") {

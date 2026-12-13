@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=9.3">
+  <link rel="stylesheet" href="/static/styles.css?v=9.4">
 </head>
 <body>
 
@@ -1501,7 +1501,7 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=9.3"></script>
+  <script src="/static/js/core_content.js?v=9.4"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=8.0"></script>
   <script src="/static/js/operation.js?v=8.0"></script>
@@ -2447,7 +2447,7 @@
       try {
         const res = await req(`/api/posts/${encodeURIComponent(postId)}/publish-now`, {
           method: 'POST',
-          body: JSON.stringify({ wait_seconds: 30 }),
+          body: JSON.stringify({ wait_seconds: 45 }),
         });
         toast(`✅ Đã đăng bài thành công (${res.engine === 'graph_api' ? 'Graph API' : 'Chrome Extension'})!`);
         await loadData();

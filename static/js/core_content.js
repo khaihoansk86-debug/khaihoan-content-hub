@@ -7206,19 +7206,32 @@ const $ = id => document.getElementById(id);
 
     window.publishCurrentDocByPlatform = async () => {
       if (!ACTIVE_DOC_ID) return;
-      await autoSaveDoc();
-      const plat = $('docPlatform')?.value || 'fb';
-      if (plat === 'fb') {
-        await publishFacebookPostSmart(ACTIVE_DOC_ID, false);
-        return;
+      const topBtn = $('btnPlatformPublishTop');
+      const oldTxt = topBtn ? topBtn.textContent : '';
+      if (topBtn) {
+        topBtn.disabled = true;
+        topBtn.textContent = '⏳ Đang đăng...';
       }
-      if (plat === 'threads' && typeof window.publishThreadsPostNow === 'function') {
-        await window.publishThreadsPostNow(ACTIVE_DOC_ID);
-        const refreshed = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
-        if (refreshed) populateSidePeek(refreshed);
-        return;
+      try {
+        await autoSaveDoc();
+        const plat = $('docPlatform')?.value || 'fb';
+        if (plat === 'fb') {
+          await publishFacebookPostSmart(ACTIVE_DOC_ID, false);
+          return;
+        }
+        if (plat === 'threads' && typeof window.publishThreadsPostNow === 'function') {
+          await window.publishThreadsPostNow(ACTIVE_DOC_ID);
+          const refreshed = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
+          if (refreshed) populateSidePeek(refreshed);
+          return;
+        }
+        await dispatchAntiPushChrome();
+      } finally {
+        if (topBtn) {
+          topBtn.disabled = false;
+          if (topBtn.textContent === '⏳ Đang đăng...') topBtn.textContent = oldTxt || 'Đăng bài';
+        }
       }
-      await dispatchAntiPushChrome();
     };
 
     window.deleteShopProfile = async (pid, ev = null) => {
