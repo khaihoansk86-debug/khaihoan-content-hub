@@ -5218,6 +5218,232 @@ def smart_publish_facebook_post(
     }
 
 
+def audit_fb_post_quality(
+    caption: str,
+    first_comment: str = "",
+    media: list[Any] | None = None,
+    has_token: bool = True,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Audit Facebook caption + First Comment + media readiness against anti-reach-throttling & E-E-A-T rules."""
+    import re
+
+    base = audit_post_content(caption, "fb", db_path=db_path)
+    text = (caption or "").strip()
+    fc_clean = (first_comment or "").strip()
+    warnings = list(base.get("warnings") or [])
+
+    urls_in_body = re.findall(r"https?://\S+|www\.\S+", text, flags=re.IGNORECASE)
+    suggested_caption = text
+    suggested_first_comment = fc_clean
+    if urls_in_body:
+        warnings.append(
+            f"Phát hiện {len(urls_in_body)} Link trong nội dung chính — Meta thường bóp reach bài gắn link, nên dời xuống First Comment."
+        )
+        cleaned = text
+        for u in urls_in_body:
+            cleaned = cleaned.replace(u, "")
+        suggested_caption = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+        if not suggested_first_comment:
+            suggested_first_comment = f"👉 Xem chi tiết / Đặt lịch tại đây: {urls_in_body[0]}"
+
+    media_list = media if isinstance(media, list) else []
+    video_items = [
+        m for m in media_list
+        if str((m or {}).get("ext") or "").lower().lstrip(".") in ("mp4", "mov", "m4v", "webm")
+        or str((m or {}).get("type") or "").lower() == "video"
+        or str((m or {}).get("kind") or "").lower() == "video"
+        or str((m or {}).get("media_type") or "").lower().startswith("video")
+    ]
+    media_kind = "text_only"
+    if video_items:
+        media_kind = "video"
+    elif len(media_list) > 1:
+        media_kind = "album"
+    elif len(media_list) == 1:
+        media_kind = "single_image"
+
+    eagle_only = any(
+        isinstance(m, dict)
+        and (m.get("eagle_id") or str(m.get("url") or "").startswith("eagle://"))
+        and "/api/media/" not in str(m.get("url") or "")
+        for m in media_list
+    )
+    if has_token and eagle_only:
+        warnings.append("Media đang là link Eagle nội bộ máy trạm — để Server Xeon tự đăng API ngầm 24/7, hãy tải file lên từ máy hoặc dùng Chrome Extension.")
+
+    hook_125 = text[:125]
+    hook_truncated = len(text) > 125 or (len(text.splitlines()[0].strip()) > 125 if text.splitlines() else False)
+    score = max(10, 100 - len(warnings) * 18)
+    return {
+        **base,
+        "warnings": warnings,
+        "passed": len(warnings) == 0,
+        "has_link_in_body": bool(urls_in_body),
+        "urls_in_body": urls_in_body,
+        "has_first_comment": bool(fc_clean),
+        "first_comment_chars": len(fc_clean),
+        "hook_125_preview": hook_125,
+        "hook_truncated": hook_truncated,
+        "media_kind": media_kind,
+        "media_count": len(media_list),
+        "graph_api_ready": bool(has_token and not eagle_only),
+        "suggested_caption": suggested_caption,
+        "suggested_first_comment": suggested_first_comment,
+        "score": score,
+    }
+
+
+def create_daily_fb_slots(
+    profile_id: str,
+    channel_id: str = "",
+    date_str: str = "",
+    slots: list[str] | None = None,
+    owner_agent: str = "Content",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """1-click scaffold of Daily Facebook slots for 1 Fanpage or every active Fanpage of a project."""
+    prof = get_profile(profile_id, db_path=db_path)
+    pid = prof["id"]
+    fb_chs = [c for c in (prof.get("channels") or []) if c.get("platform") == "fb" and c.get("active", True)]
+    if not fb_chs:
+        fb_chs = [{"id": "", "name": prof["name"], "platform": "fb", "persona": ""}]
+    if channel_id and channel_id != "all":
+        target_ch = next((c for c in fb_chs if c.get("id") == channel_id), None)
+        target_chs = [target_ch] if target_ch else [{"id": channel_id, "name": "Fanpage", "platform": "fb", "persona": ""}]
+    else:
+        target_chs = fb_chs
+
+    sdate = (date_str or "").strip() or dt.date.today().isoformat()
+    default_slots = ["08:30", "12:30", "20:00"] if len(target_chs) == 1 else ["08:30", "20:00"]
+    slot_times = [str(s).strip()[:5] for s in slots if str(s).strip()] if isinstance(slots, list) and slots else default_slots
+    slot_templates = [
+        ("Case Study / Chuyện khách hàng", "before_after", "image_single"),
+        ("Kiến thức / Listicle giữ Reach", "knowledge", "image_single"),
+        ("Ưu đãi / Kéo Inbox tối", "promo", "image_single"),
+    ]
+
+    existing = [p for p in list_posts(date_str=sdate, profile_id=pid, db_path=db_path) if p["platform"] == "fb"]
+    created: list[dict[str, Any]] = []
+    for ch in target_chs:
+        cid = str(ch.get("id") or "")
+        cname = str(ch.get("name") or prof["name"])
+        short_name = cname.split(" - ")[-1].split("–")[-1].strip()[:26] or cname[:26]
+        persona = str(ch.get("persona") or "").strip()
+        ex_times = {
+            (p.get("scheduled_time") or "")[:5]
+            for p in existing
+            if p.get("channel_id") == cid or (len(target_chs) == 1 and not cid and not p.get("channel_id"))
+        }
+        for idx, t5 in enumerate(slot_times):
+            if t5 in ex_times:
+                continue
+            tpl_title, tpl_pillar, tpl_fmt = slot_templates[idx % len(slot_templates)]
+            p = upsert_post(
+                profile_id=pid,
+                platform_name="fb",
+                channel_id=cid,
+                title=f"[{short_name} · {t5}] {tpl_title}",
+                caption="",
+                pillar=tpl_pillar,
+                post_format=tpl_fmt,
+                scheduled_date=sdate,
+                scheduled_time=t5,
+                status="draft",
+                owner_agent=owner_agent,
+                angle_note=f"Vai diễn Fanpage: {persona}" if persona else "",
+                platform_meta={"first_comment": ""},
+                db_path=db_path,
+            )
+            created.append(p)
+    return {
+        "ok": True,
+        "profile_id": pid,
+        "channel_id": channel_id or "all",
+        "date": sdate,
+        "target_pages": len(target_chs),
+        "created_count": len(created),
+        "posts": created,
+    }
+
+
+def clone_fb_post_to_pages(
+    post_id: str,
+    target_channel_ids: list[str] | None = None,
+    adapt_persona: bool = True,
+    scheduled_date: str = "",
+    scheduled_time: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Clone an existing Facebook post across sibling Fanpages in the same project, preserving uploaded media & First Comment."""
+    src = get_post(post_id, db_path=db_path)
+    if src.get("platform") != "fb":
+        raise ValueError(f"Bài #{src.get('ref_code') or src['id']} thuộc nền tảng {src.get('platform')}, không phải Facebook.")
+    prof = get_profile(src["profile_id"], db_path=db_path)
+    fb_chs = [c for c in (prof.get("channels") or []) if c.get("platform") == "fb" and c.get("active", True)]
+    src_cid = str(src.get("channel_id") or "")
+    if target_channel_ids:
+        wanted = {str(x).strip() for x in target_channel_ids if str(x).strip() and str(x).strip() != src_cid}
+        targets = [c for c in fb_chs if c.get("id") in wanted]
+    else:
+        targets = [c for c in fb_chs if c.get("id") != src_cid]
+    if not targets:
+        return {"ok": True, "source_post_id": src["id"], "cluster_id": src.get("cluster_id") or "", "created_count": 0, "posts": []}
+
+    cid = src.get("cluster_id") or ""
+    if not cid:
+        with get_db(db_path) as db:
+            cid = _next_cluster_id(db, prof["id"])
+        update_post(src["id"], {"cluster_id": cid, "cluster_topic": src.get("title") or "Chiến dịch FB Đa Fanpage"}, db_path=db_path)
+
+    existing_sibs = [
+        p for p in list_posts(profile_id=prof["id"], db_path=db_path)
+        if p["platform"] == "fb" and p.get("cluster_id") == cid and p["id"] != src["id"]
+    ]
+    existing_cids = {str(p.get("channel_id") or "") for p in existing_sibs}
+
+    src_pm = dict(src.get("platform_meta") or {})
+    sdate = (scheduled_date or "").strip() or src.get("scheduled_date") or dt.date.today().isoformat()
+    stime = (scheduled_time or "").strip() or src.get("scheduled_time") or "09:00"
+    created: list[dict[str, Any]] = []
+    for ch in targets:
+        ch_id = str(ch.get("id") or "")
+        if ch_id in existing_cids:
+            continue
+        short_name = str(ch.get("name") or "Fanpage").split(" - ")[-1].split("–")[-1].strip()[:26] or "Fanpage"
+        persona = str(ch.get("persona") or "").strip()
+        angle = f"Nhân bản từ #{src.get('ref_code') or src['id']}"
+        if adapt_persona and persona:
+            angle += f" · Vai diễn: {persona}"
+        raw_title = str(src.get("title") or "Bài Facebook").strip()
+        if raw_title.startswith("["):
+            raw_title = raw_title.split("]", 1)[-1].strip() or raw_title
+        cloned = upsert_post(
+            profile_id=prof["id"],
+            platform_name="fb",
+            channel_id=ch_id,
+            title=f"[{short_name}] {raw_title}",
+            caption=src.get("caption", ""),
+            pillar=src.get("pillar", "knowledge"),
+            post_format=src.get("post_format", "image_single"),
+            eagle_id=src.get("eagle_id", ""),
+            image_path=src.get("image_path", ""),
+            media=src.get("media") or [],
+            scheduled_date=sdate,
+            scheduled_time=stime,
+            status="review" if src.get("status") in ("review", "approved", "posted", "filled") and (src.get("caption") or "").strip() else "draft",
+            owner_agent=src.get("owner_agent", "human"),
+            assignee_id=src.get("assignee_id", ""),
+            angle_note=angle,
+            cluster_id=cid,
+            cluster_topic=src.get("cluster_topic") or src.get("title") or "",
+            platform_meta={"first_comment": str(src_pm.get("first_comment") or "")},
+            db_path=db_path,
+        )
+        created.append(cloned)
+    return {"ok": True, "source_post_id": src["id"], "cluster_id": cid, "created_count": len(created), "posts": created}
+
+
 def sync_facebook_insights_via_graph_api(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
     """Pull exact Followers & Likes via Meta Graph API for all tokenized FB Fanpages in a project."""
     pid, _, raw_chs = _get_raw_profile_channels(profile_id, db_path=db_path)

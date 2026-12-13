@@ -2488,6 +2488,8 @@ const $ = id => document.getElementById(id);
     //   3) MODULE TIKTOK & SHORT VIDEO (Eagle Local Video + Script/Caption + 1-Click FB Reels)
     // -----------------------------------------------------------------
     let FB_MOD_CHANNEL_FILTER = '';
+    let FB_MOD_STATUS_FILTER = '';
+    let FB_MOD_SLOT_DATE = '';
     let THREADS_COMMENTS_CACHE = [];
     let THREADS_COMMENT_FILTER = 'pending'; // 'pending' | 'replied' | 'all'
     let THREADS_LOADING_PID = '';
@@ -2585,12 +2587,27 @@ const $ = id => document.getElementById(id);
       if (FB_MOD_CHANNEL_FILTER && !fbChannels.some(c => c.id === FB_MOD_CHANNEL_FILTER)) {
         FB_MOD_CHANNEL_FILTER = '';
       }
-      const allFbPosts = (STATE.all_posts || STATE.posts || [])
+      if (!FB_MOD_SLOT_DATE) {
+        FB_MOD_SLOT_DATE = new Date().toISOString().slice(0, 10);
+      }
+      const chFilteredPosts = (STATE.all_posts || STATE.posts || [])
         .filter(p => p.profile_id === shop.id && p.platform === 'fb')
         .filter(p => !FB_MOD_CHANNEL_FILTER || p.channel_id === FB_MOD_CHANNEL_FILTER || (fbChannels.length <= 1 && !p.channel_id));
+      const allFbPosts = chFilteredPosts.filter(p => {
+        if (!FB_MOD_STATUS_FILTER) return true;
+        if (FB_MOD_STATUS_FILTER === 'link_warn') return /https?:\/\/\S+/i.test(p.caption || '');
+        return p.status === FB_MOD_STATUS_FILTER;
+      });
 
       const tokenizedCnt = fbChannels.filter(c => c.has_token && c.page_id).length;
       const chMap = Object.fromEntries(fbChannels.map(c => [c.id, c]));
+      const stCounts = {
+        all: chFilteredPosts.length,
+        draft: chFilteredPosts.filter(p => p.status === 'draft' || p.status === 'review').length,
+        approved: chFilteredPosts.filter(p => p.status === 'approved' || p.status === 'filled').length,
+        posted: chFilteredPosts.filter(p => p.status === 'posted').length,
+        link_warn: chFilteredPosts.filter(p => /https?:\/\/\S+/i.test(p.caption || '')).length,
+      };
 
       const pageCardsHtml = fbChannels.map(ch => {
         const isAct = FB_MOD_CHANNEL_FILTER === ch.id;
@@ -2607,7 +2624,7 @@ const $ = id => document.getElementById(id);
             </div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
               <span class="pill" style="font-size:10.5px;background:${hasApi ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.14)'};color:${hasApi ? '#6ee7b7' : '#fcd34d'};" title="${hasApi ? `Page ID: ${esc(ch.page_id)} — Server Xeon tự đăng ngầm 24/7 qua Graph API` : 'Chưa gắn Token — bấm Nạp User Access Token để Server Xeon tự đăng'}">
-                ${hasApi ? `⚡ Server Đăng API${ch.token_kind === 'page_never_expire' ? ' ♾️' : ''}` : '🟡 Chưa gắn Token'}
+                ${hasApi ? `⚡ Server Đăng API${ch.token_kind === 'page_never_expire' ? ' ♾️' : ''}` : '🟡 Chrome Fallback'}
               </span>
               <div style="display:flex;gap:4px;" onclick="event.stopPropagation()">
                 ${isMgr ? `<button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="openChannelTokenModal('${esc(shop.id)}', '${esc(ch.id)}')" title="Gắn User Access Token hoặc Page Token cho Fanpage này">🔑 Token</button>` : ''}
@@ -2623,17 +2640,30 @@ const $ = id => document.getElementById(id);
         const hasApi = Boolean(ch && ch.has_token && ch.page_id);
         const refTxt = _formatPostRef(p, shop);
         const fc = String((p.platform_meta || {}).first_comment || '').trim();
-        const hasLinkInBody = /https?:\/\/\S+/i.test(p.caption || '');
+        const rawCap = String(p.caption || '');
+        const hasLinkInBody = /https?:\/\/\S+/i.test(rawCap);
+        const firstLine = (rawCap.trim().split(/\r?\n/)[0] || '').trim();
+        const hookOver = firstLine.length > 125;
         const stMeta = STATUS_MAP[p.status] || { label: p.status };
+        const mediaArr = Array.isArray(p.media) ? p.media : [];
+        const hasEagleOnly = mediaArr.some(m => (m.eagle_id || String(m.url || '').startsWith('eagle://')) && !String(m.url || '').includes('/api/media/'));
         return `
           <tr>
             <td style="white-space:nowrap;"><span class="ref-code-pill" onclick="copyRefCode('${esc(refTxt)}','${esc(refTxt)}',event)">${esc(refTxt)}</span></td>
             <td>
               <div style="cursor:pointer;" onclick="openSidePeek('${esc(p.id)}')">
-                <strong style="font-size:13px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
-                ${p.post_format === 'video_reels' ? `<span class="pill" style="font-size:10px;margin-left:5px;color:#fcd34d;">🎬 Reels</span>` : ''}
-                ${hasLinkInBody ? `<div style="font-size:11px;color:#fca5a5;margin-top:2px;">⚠️ Có chứa Link trong bài chính (dễ bóp reach — nên dời xuống First Comment)</div>` : ''}
-                <div style="font-size:11.5px;color:var(--text-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:340px;">${esc((p.caption || '').replace(/\s+/g, ' ').slice(0, 95) || '(Chưa có nội dung)')}</div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong style="font-size:13px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
+                  ${p.post_format === 'video_reels' ? `<span class="pill" style="font-size:10px;color:#fcd34d;">🎬 Reels</span>` : ''}
+                  ${mediaArr.length > 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ Album ${mediaArr.length}</span>` : (mediaArr.length === 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ 1 ảnh</span>` : '')}
+                  ${hookOver ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.16);color:#fcd34d;">✂️ Hook ${firstLine.length}/125kt</span>` : ''}
+                  ${hasEagleOnly && hasApi ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.16);color:#d8b4fe;" title="Clip/Ảnh đang ở link Eagle cục bộ — đăng qua Chrome Extension">💻 Eagle Local</span>` : ''}
+                </div>
+                ${hasLinkInBody ? `<div style="display:flex;align-items:center;gap:6px;margin-top:3px;flex-wrap:wrap;">
+                  <span style="font-size:11px;color:#fca5a5;">⚠️ Có Link trong bài chính (dễ bóp reach)</span>
+                  <button type="button" class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="stripFbPostLinksToFirstComment('${esc(p.id)}', event)">✂️ Dời Link xuống First Comment</button>
+                </div>` : ''}
+                <div style="font-size:11.5px;color:var(--text-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:360px;">${esc(rawCap.replace(/\s+/g, ' ').slice(0, 95) || '(Chưa có nội dung)')}</div>
               </div>
             </td>
             <td><span style="font-size:12px;color:var(--text-muted);" title="${esc(ch ? ch.name : '')}">${esc(ch ? _compactChannelName(ch.name, 24) : 'Fanpage mặc định')}</span></td>
@@ -2645,19 +2675,21 @@ const $ = id => document.getElementById(id);
             <td style="white-space:nowrap;font-size:12px;color:var(--text-muted);">${esc(p.scheduled_date || '')} ${esc(p.scheduled_time || '')}</td>
             <td><span class="pill status-${esc(p.status)}"><span class="status-dot"></span> ${esc(stMeta.label)}</span></td>
             <td style="text-align:right;white-space:nowrap;">
-              <div style="display:inline-flex;gap:5px;">
+              <div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+                <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="openFbFeedPreviewModal('${esc(p.id)}', event)" title="Xem trước giao diện Feed &amp; điểm cắt Xem thêm 125 ký tự">👁️</button>
+                ${fbChannels.length > 1 ? `<button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;color:#c4b5fd;" onclick="openFbCloneModal('${esc(p.id)}', event)" title="Nhân bản bài này sang các Fanpage khác trong cùng dự án">📋 Nhân bản</button>` : ''}
                 ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt</button>` : ''}
                 ${p.status !== 'posted' ? `
                   <button type="button" class="btn-notion primary" style="padding:3px 9px;font-size:11px;" onclick="publishFacebookPostSmart('${esc(p.id)}', false, event)" title="${hasApi ? 'Đăng ngầm qua Meta Graph API + Tự bắn First Comment' : 'Đổ bài sang Chrome Profile + Copy sẵn First Comment'}">
                     ${hasApi ? '🚀 Đăng API' : '💻 Đổ Chrome'}
                   </button>
-                  <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="publishFacebookPostSmart('${esc(p.id)}', true, event)" title="Hẹn giờ đăng tự động theo ngày/giờ kế hoạch">📅 Hẹn giờ</button>
+                  <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="publishFacebookPostSmart('${esc(p.id)}', true, event)" title="Hẹn giờ cứng trên Meta Graph API (hoặc Chrome)">📅 Hẹn giờ</button>
                 ` : (p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" class="btn-notion" style="padding:3px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem bài ↗</a>` : '')}
               </div>
             </td>
           </tr>
         `;
-      }).join('') || `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào trong bộ lọc này. Bấm <b>+ Bài</b> trên thẻ Fanpage để tạo ngay.</td></tr>`;
+      }).join('') || `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào trong bộ lọc này. Bấm <b>⚡ Tạo khung ngày</b> hoặc <b>+ Bài</b> trên thẻ Fanpage.</td></tr>`;
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:14px;">
@@ -2665,19 +2697,33 @@ const $ = id => document.getElementById(id);
             <div>
               <strong style="font-size:14.5px;color:var(--text);">📘 Module Facebook Đa Fanpage (${fbChannels.length} Page · ${tokenizedCnt}/${fbChannels.length} Page đã gắn Token trên Server Xeon)</strong>
               <div style="font-size:12px;color:var(--text-muted);margin-top:3px;line-height:1.45;">
-                Content tải Ảnh/Video từ ổ đĩa máy Mac lên Hub ➔ file lưu trực tiếp trên ổ đĩa <b>Server Xeon</b> ➔ tới giờ hẹn Server tự bắn <b>Meta Graph API + First Comment</b> 24/7 (tắt máy Mac vẫn đăng).
+                Tải Ảnh/Video từ ổ đĩa Mac hoặc soạn qua Gemini Web ➔ Server Xeon kiểm Hook 125 ký tự + giữ Link ở <b>First Comment</b> ➔ tự bắn <b>Meta Graph API 24/7</b> (tắt máy Mac vẫn đăng).
               </div>
             </div>
-            <div style="display:flex;gap:7px;flex-wrap:wrap;">
+            <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
               ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="btn-notion" onclick="toggleFbModulePageFilter('')">Hiện tất cả ${fbChannels.length} Fanpage</button>` : ''}
-              ${isMgr ? `<button type="button" class="btn-notion" style="border-color:rgba(16,185,129,0.5);color:#6ee7b7;background:rgba(16,185,129,0.1);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')">🔑 Nạp User Access Token (Tự Tách Fanpage)</button>` : ''}
-              ${tokenizedCnt > 0 ? `<button type="button" class="btn-notion" onclick="syncFbGraphCommentsNow('${esc(shop.id)}')">💬 Quét Comment FB ngay</button>` : ''}
-              ${tokenizedCnt > 0 ? `<button type="button" class="btn-notion" onclick="syncFbGraphInsights('${esc(shop.id)}')">📊 Kéo Followers từ Graph API</button>` : ''}
-              <button type="button" class="btn-notion primary" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}')">+ Tạo bài Facebook mới</button>
+              ${isMgr ? `<button type="button" class="btn-notion" style="border-color:rgba(16,185,129,0.5);color:#6ee7b7;background:rgba(16,185,129,0.1);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')">🔑 Nạp User Token</button>` : ''}
+              ${tokenizedCnt > 0 ? `<button type="button" class="btn-notion" onclick="syncFbGraphCommentsNow('${esc(shop.id)}')">💬 Quét Comment FB</button>` : ''}
+              ${tokenizedCnt > 0 ? `<button type="button" class="btn-notion" onclick="syncFbGraphInsights('${esc(shop.id)}')">📊 Kéo Followers</button>` : ''}
+              <input id="fbSlotDateInput" type="date" class="brand-input" style="padding:4px 8px;font-size:11.5px;width:132px;" value="${esc(FB_MOD_SLOT_DATE)}" onchange="FB_MOD_SLOT_DATE = this.value">
+              <button type="button" class="btn-notion" style="border-color:rgba(139,92,246,0.45);color:#ddd6fe;background:rgba(139,92,246,0.12);" onclick="createFbDailySlots('${esc(shop.id)}', '${esc(FB_MOD_CHANNEL_FILTER)}')">⚡ Tạo khung ngày</button>
+              <button type="button" class="btn-notion primary" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}')">+ Tạo bài FB mới</button>
             </div>
           </div>
 
           ${fbChannels.length ? `<div class="fb-page-engine-grid">${pageCardsHtml}</div>` : ''}
+
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn-notion ${!FB_MOD_STATUS_FILTER ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('')">Tất cả (${stCounts.all})</button>
+              <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'draft' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('draft')">Nháp (${chFilteredPosts.filter(p => p.status === 'draft').length})</button>
+              <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'review' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('review')">Chờ duyệt (${chFilteredPosts.filter(p => p.status === 'review').length})</button>
+              <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'approved' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('approved')">Đã duyệt (${chFilteredPosts.filter(p => p.status === 'approved').length})</button>
+              <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'posted' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('posted')">Đã đăng (${stCounts.posted})</button>
+              ${stCounts.link_warn > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#fca5a5;border-color:rgba(239,68,68,0.4);" onclick="setFbStatusFilter('link_warn')">⚠️ Bị kẹt Link (${stCounts.link_warn})</button>` : ''}
+            </div>
+            <span style="font-size:11.5px;color:var(--text-dim);">Mẹo: Bấm thẳng vào tiêu đề bài viết để mở Trình Soạn Thảo + Xem Trước Mobile Feed 125 ký tự.</span>
+          </div>
 
           <div class="notion-table-wrap" style="overflow-x:auto;">
             <table class="notion-table">
@@ -2689,7 +2735,7 @@ const $ = id => document.getElementById(id);
                   <th>First Comment (Link)</th>
                   <th>Lịch đăng</th>
                   <th>Trạng thái</th>
-                  <th style="text-align:right;">Đăng / Hẹn giờ</th>
+                  <th style="text-align:right;">Thao tác / Đăng</th>
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
@@ -2716,6 +2762,134 @@ const $ = id => document.getElementById(id);
       }
       refreshIcons();
     }
+
+    window.setFbStatusFilter = st => {
+      FB_MOD_STATUS_FILTER = (FB_MOD_STATUS_FILTER === st) ? '' : (st || '');
+      renderFacebookModuleView();
+    };
+
+    window.createFbDailySlots = async (pid, chId = '') => {
+      const dateStr = ($('fbSlotDateInput')?.value || FB_MOD_SLOT_DATE || new Date().toISOString().slice(0, 10)).trim();
+      FB_MOD_SLOT_DATE = dateStr;
+      try {
+        const res = await req('/api/fb/wall-slots', {
+          method: 'POST',
+          body: JSON.stringify({ profile_id: pid, channel_id: chId || 'all', date: dateStr }),
+        });
+        toast(`⚡ Đã tạo ${res.created_count} khung bài Facebook ngày ${res.date} (${res.target_pages} Fanpage)!`);
+        await loadData();
+      } catch (e) { toast(`❌ ${e.message}`); }
+    };
+
+    window.stripFbPostLinksToFirstComment = async (postId, ev = null) => {
+      if (ev) ev.stopPropagation();
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (!p) return;
+      const cap = String(p.caption || '');
+      const urls = cap.match(/https?:\/\/\S+/ig) || [];
+      if (!urls.length) return toast('Bài này không chứa link trong phần thân.');
+      let cleanCap = cap;
+      urls.forEach(u => { cleanCap = cleanCap.replace(u, ''); });
+      cleanCap = cleanCap.replace(/\n{3,}/g, '\n\n').trim();
+      const oldFc = String((p.platform_meta || {}).first_comment || '').trim();
+      const newFc = oldFc
+        ? (oldFc.includes(urls[0]) ? oldFc : `${oldFc}\n${urls[0]}`)
+        : `👉 Xem chi tiết / Đặt lịch tại đây: ${urls[0]}`;
+      try {
+        await req(`/api/posts/${encodeURIComponent(p.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            caption: cleanCap,
+            platform_meta: { ...(p.platform_meta || {}), first_comment: newFc },
+          }),
+        });
+        toast('✂️ Đã rút Link khỏi thân bài & dời xuống First Comment chống bóp Reach!');
+        await loadData();
+        if (ACTIVE_DOC_ID === p.id) {
+          const updated = (STATE.all_posts || STATE.posts || []).find(x => x.id === p.id);
+          if (updated) populateSidePeek(updated);
+        }
+      } catch (e) { toast(`❌ ${e.message}`); }
+    };
+
+    window.openFbCloneModal = (postId, ev = null) => {
+      if (ev) ev.stopPropagation();
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (!p) return;
+      const prof = (STATE.profiles || []).find(x => x.id === p.profile_id);
+      const fbChs = (prof?.channels || []).filter(c => c.platform === 'fb' && c.active !== false && c.id !== p.channel_id);
+      if (!fbChs.length) return toast('Dự án chỉ có 1 Fanpage — chưa có Fanpage phụ để nhân bản.');
+      const listHtml = fbChs.map(c => `
+        <label style="display:flex;align-items:center;gap:8px;padding:7px 9px;background:#111420;border:1px solid var(--border-subtle);border-radius:7px;cursor:pointer;">
+          <input type="checkbox" class="qm-fb-clone-chk" value="${esc(c.id)}" checked>
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:12.5px;color:var(--text);font-weight:600;">📘 ${esc(c.name)}</div>
+            <div style="font-size:11px;color:var(--text-dim);">🎭 ${esc(c.persona || 'Mặc định')} · ${c.has_token ? '⚡ Graph API 24/7' : '💻 Chrome Extension'}</div>
+          </div>
+        </label>
+      `).join('');
+      openQuickModal('📋 Nhân bản bài sang các Fanpage khác', `
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <div style="font-size:12px;color:var(--text-muted);line-height:1.45;">
+            Giữ nguyên Ảnh/Video đã upload &amp; First Comment, tự gắn <b>Vai diễn (Persona)</b> của từng Fanpage để Content tinh chỉnh lại hook trước khi đăng:
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;">${listHtml}</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px;">Ngày đăng dự kiến:</label>
+              <input id="qmFbCloneDate" type="date" class="brand-input" style="width:100%;" value="${esc(p.scheduled_date || new Date().toISOString().slice(0, 10))}">
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:3px;">Giờ đăng:</label>
+              <input id="qmFbCloneTime" type="time" class="brand-input" style="width:100%;" value="${esc((p.scheduled_time || '09:00').slice(0, 5))}">
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button type="button" class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+            <button type="button" class="btn-notion primary" onclick="executeFbClonePages('${esc(p.id)}')">✨ Nhân bản ngay</button>
+          </div>
+        </div>
+      `);
+    };
+
+    window.executeFbClonePages = async postId => {
+      const checked = Array.from(document.querySelectorAll('.qm-fb-clone-chk:checked')).map(el => el.value);
+      if (!checked.length) return toast('Chọn ít nhất 1 Fanpage đích để nhân bản.');
+      const sdate = $('qmFbCloneDate')?.value || '';
+      const stime = $('qmFbCloneTime')?.value || '';
+      try {
+        const res = await req('/api/fb/clone-pages', {
+          method: 'POST',
+          body: JSON.stringify({ post_id: postId, target_channel_ids: checked, scheduled_date: sdate, scheduled_time: stime }),
+        });
+        closeQuickModal();
+        toast(`📋 Đã nhân bản thành công ${res.created_count} bài sang các Fanpage đã chọn!`);
+        await loadData();
+      } catch (e) { toast(`❌ ${e.message}`); }
+    };
+
+    window.openFbFeedPreviewModal = (postId, ev = null) => {
+      if (ev) ev.stopPropagation();
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (!p) return;
+      const prof = (STATE.profiles || []).find(x => x.id === p.profile_id);
+      const ch = (prof?.channels || []).find(c => c.id === p.channel_id);
+      const html = _buildFbFeedPreviewHtml({
+        pageName: ch?.name || prof?.name || 'Fanpage Facebook',
+        caption: p.caption || '',
+        firstComment: (p.platform_meta || {}).first_comment || '',
+        media: Array.isArray(p.media) ? p.media : [],
+      });
+      openQuickModal('👁️ Xem trước hiển thị Facebook Mobile Feed', `
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          ${html}
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="button" class="btn-notion" onclick="closeQuickModal()">Đóng</button>
+            <button type="button" class="btn-notion primary" onclick="closeQuickModal();openSidePeek('${esc(p.id)}')">✏️ Mở sửa bài</button>
+          </div>
+        </div>
+      `);
+    };
 
     window.toggleFbModulePageFilter = chId => {
       FB_MOD_CHANNEL_FILTER = (FB_MOD_CHANNEL_FILTER === chId) ? '' : (chId || '');
@@ -4441,6 +4615,9 @@ const $ = id => document.getElementById(id);
       }
       if ($('docFormat')) $('docFormat').value = fmt;
       if ($('docAutoFormatTag')) $('docAutoFormatTag').textContent = label;
+      if (($('docPlatform')?.value || '') === 'fb' && typeof _updateFbSidePeekPreview === 'function') {
+        _updateFbSidePeekPreview();
+      }
 
       const srcTag = $('docAutoSourceTag');
       const owner = $('docOwnerAgent')?.value || 'human';
@@ -4717,19 +4894,37 @@ const $ = id => document.getElementById(id);
       } else if (plat === 'fb') {
         if (lbl) lbl.textContent = '📘 NỘI DUNG BÀI ĐĂNG FACEBOOK PAGE';
         if (ta) {
-          ta.style.minHeight = '340px';
-          ta.placeholder = 'Nội dung bài viết Facebook (không bỏ link trực tiếp trong bài để giữ reach tự nhiên)...';
+          ta.style.minHeight = '300px';
+          ta.placeholder = 'Nội dung bài viết Facebook (2 dòng đầu dưới 125 ký tự để giữ người đọc trước nút Xem thêm; không gắn link trực tiếp)...';
         }
+        const synced = _extractChannelAndPlatformFromSelect();
+        const prof = (STATE.profiles || []).find(x => x.id === ($('docProfile')?.value || ''));
+        const fbChs = (prof?.channels || []).filter(c => c.platform === 'fb' && c.active !== false);
+        const ch = fbChs.find(c => c.id === synced.channel_id) || fbChs[0] || null;
+        const hasApi = Boolean(ch && ch.has_token && ch.page_id);
         post.style.display = 'flex';
         post.innerHTML = `
           <div class="native-block-card">
             <div class="native-block-head">
               <span>💬 BÌNH LUẬN ĐẦU TIÊN (FIRST COMMENT CHỨA LINK — CHỐNG BÓP REACH)</span>
-              <span style="font-size:10.5px;color:#93c5fd;">Tự động copy sẵn khi đổ sang Chrome</span>
+              <span style="font-size:10.5px;color:${hasApi ? '#6ee7b7' : '#93c5fd'};">${hasApi ? '⚡ Server Xeon tự bắn cùng Graph API' : 'Tự copy sẵn khi đổ Chrome'}</span>
             </div>
-            <textarea class="native-block-textarea" rows="2" placeholder="VD: Đặt lịch soi da chuẩn y khoa tại đây nha chị: https://zalo.me/..." oninput="onNativeMetaFieldInput('first_comment', this.value)">${esc(CURRENT_DOC_PLATFORM_META.first_comment || '')}</textarea>
+            <textarea id="fbFirstCommentTa" class="native-block-textarea" rows="2" placeholder="VD: Đặt lịch soi da chuẩn y khoa tại đây nha chị: https://zalo.me/..." oninput="onNativeMetaFieldInput('first_comment', this.value)">${esc(CURRENT_DOC_PLATFORM_META.first_comment || '')}</textarea>
+            <div id="fbReachGuardStrip" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;"></div>
+          </div>
+          <div class="native-block-card" style="padding:10px 12px;">
+            <div class="native-block-head">
+              <span>📱 XEM TRƯỚC TRÊN FACEBOOK FEED (GIỚI HẠN 125 KÝ TỰ TRƯỚC "XEM THÊM")</span>
+              <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                ${fbChs.length > 1 && ACTIVE_DOC_ID ? `<button type="button" class="btn-notion" style="padding:2px 8px;font-size:10.5px;color:#c4b5fd;" onclick="openFbCloneModal('${esc(ACTIVE_DOC_ID)}', event)">📋 Nhân bản Page khác</button>` : ''}
+                ${ACTIVE_DOC_ID ? `<button type="button" class="btn-notion" style="padding:2px 8px;font-size:10.5px;" onclick="publishFacebookPostSmart('${esc(ACTIVE_DOC_ID)}', true, event)">📅 Hẹn giờ cứng</button>` : ''}
+                ${ACTIVE_DOC_ID ? `<button type="button" class="btn-notion primary" style="padding:2px 8px;font-size:10.5px;" onclick="publishCurrentDocFbApi()">${hasApi ? '🚀 Đăng API' : '💻 Đổ Chrome'}</button>` : ''}
+              </div>
+            </div>
+            <div id="fbSidePeekFeedPreview" style="margin-top:6px;"></div>
           </div>
         `;
+        _updateFbSidePeekPreview();
       } else if (plat === 'ig') {
         if (lbl) lbl.textContent = '📸 CAPTION ĐĂNG INSTAGRAM & HASHTAG';
         if (ta) {
@@ -4869,8 +5064,86 @@ const $ = id => document.getElementById(id);
 
     window.onNativeMetaFieldInput = (field, val) => {
       CURRENT_DOC_PLATFORM_META[field] = val;
+      if (field === 'first_comment' && typeof _updateFbSidePeekPreview === 'function') {
+        _updateFbSidePeekPreview();
+      }
       _scheduleNativeMetaSave();
     };
+
+    function _buildFbFeedPreviewHtml({ pageName, caption, firstComment, media }) {
+      const cap = String(caption || '');
+      const fc = String(firstComment || '').trim();
+      const first125 = cap.slice(0, 125);
+      const rest = cap.slice(125);
+      const mediaList = Array.isArray(media) ? media : [];
+      let mediaHtml = '';
+      if (mediaList.length > 0) {
+        const thumbs = mediaList.slice(0, 4).map((m, i) => {
+          const src = m.url || (m.eagle_id ? `/api/eagle/thumbnail/${encodeURIComponent(m.eagle_id)}` : '');
+          const isVid = /\.(mp4|mov|m4v|webm)$/i.test(m.name || '') || String(m.kind || '') === 'video';
+          if (isVid && src) {
+            return `<div style="position:relative;background:#0a0c14;border-radius:6px;overflow:hidden;min-height:110px;display:flex;align-items:center;justify-content:center;color:#fcd34d;font-size:12px;">🎬 ${esc(m.name || 'Video Reels')}${mediaList.length > 4 && i === 3 ? `<span style="margin-left:6px;">+${mediaList.length - 4}</span>` : ''}</div>`;
+          }
+          if (src) {
+            return `<div style="position:relative;border-radius:6px;overflow:hidden;background:#0a0c14;max-height:165px;"><img src="${esc(src)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;max-height:165px;">${mediaList.length > 4 && i === 3 ? `<div style="position:absolute;inset:0;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:16px;">+${mediaList.length - 4}</div>` : ''}</div>`;
+          }
+          return `<div style="padding:18px;background:#101422;border-radius:6px;font-size:11.5px;color:var(--text-dim);">📎 ${esc(m.name || m.eagle_id || 'Media đính kèm')}</div>`;
+        }).join('');
+        const cols = mediaList.length === 1 ? '1fr' : '1fr 1fr';
+        mediaHtml = `<div style="display:grid;grid-template-columns:${cols};gap:4px;margin-top:8px;">${thumbs}</div>`;
+      }
+      return `
+        <div style="background:#0d1018;border:1px solid var(--border);border-radius:10px;padding:11px 13px;display:flex;flex-direction:column;gap:7px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div style="width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,#2563eb,#6366f1);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;color:#fff;">f</div>
+            <div>
+              <div style="font-size:12.5px;font-weight:700;color:var(--text);">${esc(pageName)}</div>
+              <div style="font-size:10.5px;color:var(--text-dim);">Vừa xong · 🌐 Công khai</div>
+            </div>
+          </div>
+          <div style="font-size:12.5px;line-height:1.5;color:#e2e8f0;white-space:pre-wrap;word-break:break-word;">
+            ${cap ? `<span>${esc(first125)}</span>${rest ? `<span style="color:#fbbf24;font-weight:600;"> … Xem thêm </span><span style="color:var(--text-muted);">${esc(rest.slice(0, 260))}${rest.length > 260 ? '…' : ''}</span>` : ''}` : `<span style="color:var(--text-dim);">(Chưa có nội dung caption)</span>`}
+          </div>
+          ${mediaHtml}
+          ${fc ? `
+            <div style="margin-top:4px;padding:7px 10px;border-radius:8px;background:rgba(37,99,235,0.1);border-left:3px solid #3b82f6;font-size:11.5px;color:#dbeafe;white-space:pre-wrap;">
+              <strong style="color:#93c5fd;">💬 First Comment:</strong> ${esc(fc)}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
+    function _updateFbSidePeekPreview() {
+      const box = $('fbSidePeekFeedPreview');
+      const guard = $('fbReachGuardStrip');
+      if (!box) return;
+      const cap = $('docCaption')?.value || '';
+      const fc = (CURRENT_DOC_PLATFORM_META.first_comment || '').trim();
+      const firstLine = (cap.trim().split(/\r?\n/)[0] || '').trim();
+      const bodyLinks = cap.match(/https?:\/\/\S+/ig) || [];
+      if (guard) {
+        const hookCls = firstLine.length > 125 ? 'warn' : 'ok';
+        const linkBtn = bodyLinks.length && ACTIVE_DOC_ID
+          ? `<button type="button" class="btn-notion" style="padding:2px 8px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.45);" onclick="stripFbPostLinksToFirstComment('${esc(ACTIVE_DOC_ID)}', event)">✂️ Tự dời ${bodyLinks.length} Link xuống First Comment</button>`
+          : '';
+        guard.innerHTML = `
+          <span class="lint-pill ${hookCls}">Hook dòng 1: ${firstLine.length}/125kt</span>
+          <span class="lint-pill ${bodyLinks.length ? 'err' : 'ok'}">${bodyLinks.length ? `⚠️ ${bodyLinks.length} Link trong thân bài` : '✓ Thân bài sạch Link'}</span>
+          <span class="lint-pill ${fc ? 'ok' : 'warn'}">${fc ? '✓ Có First Comment' : 'Chưa có First Comment'}</span>
+          ${linkBtn}
+        `;
+      }
+      const synced = _extractChannelAndPlatformFromSelect();
+      const prof = (STATE.profiles || []).find(x => x.id === ($('docProfile')?.value || ''));
+      const ch = (prof?.channels || []).find(c => c.id === synced.channel_id);
+      box.innerHTML = _buildFbFeedPreviewHtml({
+        pageName: ch?.name || prof?.name || 'Fanpage Facebook',
+        caption: cap,
+        firstComment: fc,
+        media: CURRENT_DOC_MEDIA || [],
+      });
+    }
 
     window.onIgSlideNoteInput = (idx, val) => {
       if (!Array.isArray(CURRENT_DOC_PLATFORM_META.slide_notes)) CURRENT_DOC_PLATFORM_META.slide_notes = [];
@@ -5208,6 +5481,9 @@ const $ = id => document.getElementById(id);
       if (strip && typeof wbAuditPost === 'function') {
         const audit = wbAuditPost({ platform: plat, caption: cap });
         strip.innerHTML = audit.checks.map(c => `<span class="lint-pill ${c.cls}">${esc(c.text)}</span>`).join('');
+      }
+      if (plat === 'fb' && typeof _updateFbSidePeekPreview === 'function') {
+        _updateFbSidePeekPreview();
       }
     }
 

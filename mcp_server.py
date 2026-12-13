@@ -906,6 +906,40 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_one_shot_fb_post",
+        description=(
+            "SIÊU TOOL 1-BƯỚC CHO FACEBOOK ĐA FANPAGE (Tránh hỏi xác nhận nhiều lần): "
+            "Tạo/sửa bài Facebook (gồm Caption tối ưu Hook <=125 ký tự + First Comment chứa Link + Ảnh/Video), "
+            "tùy chọn `target_channel_ids` để nhân bản hàng loạt sang các Fanpage khác cùng dự án, "
+            "và tùy chọn `publish_now=true` hoặc `schedule_on_meta=true` để Server Xeon tự bắn thẳng lên Meta Graph API (+First Comment) ngay trong 1 lần gọi!"
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "Mã bài đã có (vd: '#KH-001' hoặc 'KH-001') nếu muốn sửa/đăng bài có sẵn; để trống nếu tạo mới"},
+                "profile_id": {"type": "string", "description": "Mã dự án (mặc định 'khai_hoan')"},
+                "channel_id": {"type": "string", "description": "ID Fanpage chính (để trống = tự chọn Fanpage đã gắn Token trên Xeon)"},
+                "target_channel_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Tùy chọn: danh sách channel_id các Fanpage phụ cùng dự án muốn nhân bản & đăng/hẹn giờ đồng thời",
+                },
+                "title": {"type": "string", "description": "Tiêu đề ngắn quản lý nội bộ"},
+                "caption": {"type": "string", "description": "Nội dung bài Facebook (Hook 125 ký tự đầu sắc bén; link sẽ tự dời xuống First Comment nếu auto_strip_links=true)"},
+                "first_comment": {"type": "string", "description": "Bình luận đầu tiên chứa Link đặt lịch / Zalo / SĐT để tránh Meta bóp reach"},
+                "pillar": {"type": "string", "enum": ["knowledge", "before_after", "promo", "lifestyle"], "description": "Tuyến bài"},
+                "post_format": {"type": "string", "enum": ["image_single", "carousel", "video_reels", "text_only"], "description": "Định dạng bài (mặc định image_single)"},
+                "scheduled_date": {"type": "string", "description": "YYYY-MM-DD (mặc định hôm nay)"},
+                "scheduled_time": {"type": "string", "description": "HH:MM (mặc định '09:00')"},
+                "status": {"type": "string", "enum": ["draft", "review", "approved"], "description": "Mặc định 'approved' nếu publish_now=true, ngược lại 'review'"},
+                "auto_strip_links": {"type": "boolean", "description": "Mặc định true: tự động rút link trong caption chính dời sang First Comment để chống bóp reach"},
+                "publish_now": {"type": "boolean", "description": "Đặt true để Server Xeon bắn thẳng lên Facebook qua Graph API (+First Comment) hoặc Extension ngay lập tức"},
+                "schedule_on_meta": {"type": "boolean", "description": "Đặt true để hẹn giờ cứng trực tiếp trên Meta Graph API theo scheduled_date/scheduled_time (yêu cầu >= 10 phút tới)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 # Attach standard MCP ToolAnnotations to every tool so Gemini Web / Claude / ChatGPT:
@@ -1435,6 +1469,107 @@ async def _dispatch_async(name: str, args: dict) -> object:
 
         await broadcast_event("hot_threads_updated", {"profile_id": prof["id"], "count": len(saved_items)})
         return {"ok": True, "saved_count": len(saved_items), "items": saved_items, "drip": drip_info}
+
+    if name == "hub_one_shot_fb_post":
+        import re as _re
+        pid_in = str(args.get("post_id") or "").strip()
+        prof_id = str(args.get("profile_id") or "khai_hoan").strip() or "khai_hoan"
+        publish_now = bool(args.get("publish_now", False))
+        sched_meta = bool(args.get("schedule_on_meta", False))
+        strip_links = bool(args.get("auto_strip_links", True))
+
+        existing = hub.get_post(pid_in) if pid_in else None
+        prof = hub.get_profile(existing["profile_id"] if existing else prof_id)
+        _, _, raw_chs = hub._get_raw_profile_channels(prof["id"])
+        fb_raw = [c for c in raw_chs if c.get("platform") == "fb" and c.get("active", True)]
+
+        ch_id = str(args.get("channel_id") or (existing.get("channel_id") if existing else "") or "").strip()
+        if not ch_id and fb_raw:
+            tok_ch = next((c for c in fb_raw if str(c.get("access_token") or "").strip() and hub._extract_fb_page_id_from_channel(c)), None)
+            ch_id = str((tok_ch or fb_raw[0])["id"])
+
+        raw_cap = str(args.get("caption") if args.get("caption") is not None else ((existing or {}).get("caption") or "")).strip()
+        prev_pm = dict((existing or {}).get("platform_meta") or {})
+        raw_fc = str(args.get("first_comment") if args.get("first_comment") is not None else (prev_pm.get("first_comment") or "")).strip()
+
+        if strip_links and raw_cap:
+            urls_found = _re.findall(r"https?://\S+", raw_cap)
+            if urls_found:
+                cleaned_cap = raw_cap
+                for u in urls_found:
+                    cleaned_cap = cleaned_cap.replace(u, "")
+                raw_cap = _re.sub(r"\n{3,}", "\n\n", cleaned_cap).strip()
+                if not raw_fc:
+                    raw_fc = f"👉 Xem chi tiết / Đặt lịch tại đây: {urls_found[0]}"
+                elif urls_found[0] not in raw_fc:
+                    raw_fc = f"{raw_fc}\n{urls_found[0]}".strip()
+
+        prev_pm["first_comment"] = raw_fc
+        if existing and not args.get("caption") and not args.get("title") and not args.get("first_comment") and not args.get("scheduled_date") and not args.get("scheduled_time"):
+            post = existing
+            if args.get("status"):
+                post = hub.update_post(post["id"], {"status": args["status"]})
+        else:
+            eff_title = str(args.get("title") if args.get("title") is not None else ((existing or {}).get("title") or raw_cap[:65] or "Bài Facebook")).strip()
+            eff_status = str(args.get("status") or ("approved" if (publish_now or sched_meta) else ((existing or {}).get("status") or "review")))
+            post = hub.upsert_post(
+                profile_id=prof["id"],
+                platform_name="fb",
+                channel_id=ch_id,
+                title=eff_title,
+                caption=raw_cap,
+                pillar=str(args.get("pillar") or (existing or {}).get("pillar") or "knowledge"),
+                post_format=str(args.get("post_format") or (existing or {}).get("post_format") or "image_single"),
+                eagle_id=(existing or {}).get("eagle_id", ""),
+                image_path=(existing or {}).get("image_path", ""),
+                media=(existing or {}).get("media") or [],
+                scheduled_date=str(args.get("scheduled_date") or (existing or {}).get("scheduled_date") or ""),
+                scheduled_time=str(args.get("scheduled_time") or (existing or {}).get("scheduled_time") or "09:00"),
+                status=eff_status,
+                owner_agent="gpt",
+                platform_meta=prev_pm,
+                post_id=existing["id"] if existing else "",
+            )
+
+        ch_obj = next((c for c in fb_raw if c.get("id") == post.get("channel_id")), None)
+        has_tok = bool(ch_obj and str(ch_obj.get("access_token") or "").strip() and hub._extract_fb_page_id_from_channel(ch_obj))
+        audit = hub.audit_fb_post_quality(post.get("caption", ""), first_comment=raw_fc, media=post.get("media") or [], has_token=has_tok)
+
+        cloned_posts: list[dict[str, Any]] = []
+        extra_cids = args.get("target_channel_ids") if isinstance(args.get("target_channel_ids"), list) else []
+        if extra_cids:
+            clone_res = hub.clone_fb_post_to_pages(
+                post_id=post["id"],
+                target_channel_ids=[str(x) for x in extra_cids],
+                scheduled_date=post.get("scheduled_date", ""),
+                scheduled_time=post.get("scheduled_time", ""),
+            )
+            cloned_posts = clone_res.get("posts") or []
+
+        publish_results: list[dict[str, Any]] = []
+        if publish_now or sched_meta:
+            for target_post in [post, *cloned_posts]:
+                try:
+                    pub_out = await asyncio.to_thread(
+                        hub.smart_publish_facebook_post,
+                        post_id=target_post["id"],
+                        schedule_on_meta=sched_meta,
+                        actor_name="gemini_web_mcp",
+                    )
+                    publish_results.append({"ok": True, "post_id": target_post["id"], "channel_id": target_post.get("channel_id"), **pub_out})
+                except Exception as exc:
+                    publish_results.append({"ok": False, "post_id": target_post["id"], "channel_id": target_post.get("channel_id"), "error": str(exc)})
+
+        await broadcast_event("posts_updated", post)
+        return {
+            "ok": True,
+            "ref_code": post.get("ref_code"),
+            "post": hub.get_post(post["id"]),
+            "audit": audit,
+            "cloned_count": len(cloned_posts),
+            "cloned_posts": cloned_posts,
+            "publish_results": publish_results,
+        }
 
     if name == "hub_chrome_command":
         cmd = hub.enqueue_ext_command(
@@ -5074,6 +5209,69 @@ async def api_threads_sanitize(request):
     return JSONResponse(res)
 
 
+async def api_fb_wall_slots(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        if not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền lên lịch cho Dự án này."}, status_code=403)
+        cid = str(body.get("channel_id") or "").strip()
+        date_str = str(body.get("date") or "").strip()
+        slots = body.get("slots") if isinstance(body.get("slots"), list) else None
+        res = await asyncio.to_thread(hub.create_daily_fb_slots, pid, cid, date_str, slots=slots, owner_agent=user["username"])
+        await broadcast_event("posts_updated", {"profile_id": pid, "fb_created_slots": res["created_count"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_clone_pages(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        post_id = str(body.get("post_id") or "").strip()
+        src = hub.get_post(post_id)
+        if not auth.can_access_profile(user, src["profile_id"]):
+            return JSONResponse({"error": "Không có quyền nhân bản bài của Dự án này."}, status_code=403)
+        target_ids = body.get("target_channel_ids") if isinstance(body.get("target_channel_ids"), list) else None
+        res = await asyncio.to_thread(
+            hub.clone_fb_post_to_pages,
+            post_id=src["id"],
+            target_channel_ids=target_ids,
+            adapt_persona=bool(body.get("adapt_persona", True)),
+            scheduled_date=str(body.get("scheduled_date") or ""),
+            scheduled_time=str(body.get("scheduled_time") or ""),
+        )
+        hub.log_activity(user["display_name"], "fb_clone", "post", src["id"], f"Nhân bản sang {res['created_count']} Fanpage", user_id=user["id"])
+        await broadcast_event("posts_updated", {"profile_id": src["profile_id"], "fb_cloned": res["created_count"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_audit_post(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        res = await asyncio.to_thread(
+            hub.audit_fb_post_quality,
+            caption=str(body.get("caption") or ""),
+            first_comment=str(body.get("first_comment") or ""),
+            media=body.get("media") if isinstance(body.get("media"), list) else None,
+            has_token=bool(body.get("has_token", True)),
+        )
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 async def api_threads_ai_config(request):
     user, err = _require_user(request)
     if err:
@@ -5134,6 +5332,9 @@ routes = [
     Route("/api/fb/comments", api_fb_comments_list, methods=["GET"]),
     Route("/api/fb/comments/sync", api_fb_comments_sync, methods=["POST"]),
     Route("/api/fb/comments/{cid}/reply", api_fb_comment_reply, methods=["POST"]),
+    Route("/api/fb/wall-slots", api_fb_wall_slots, methods=["POST"]),
+    Route("/api/fb/clone-pages", api_fb_clone_pages, methods=["POST"]),
+    Route("/api/fb/audit", api_fb_audit_post, methods=["POST"]),
     Route("/api/ext/summary", api_ext_summary, methods=["GET"]),
     Route("/api/threads/comments", api_threads_comments_list, methods=["GET"]),
     Route("/api/threads/comments/ingest", api_threads_comments_ingest, methods=["POST"]),
