@@ -288,6 +288,11 @@ const $ = id => document.getElementById(id);
         loadData();
         if (SHOP_SUBTAB === 'mod_threads') loadThreadsCommentsForShop(CURRENT_PAGE);
       });
+      es.addEventListener('fb_comments_updated', () => {
+        if (!CURRENT_USER) return;
+        loadData();
+        if (SHOP_SUBTAB === 'mod_fb') loadFbCommentsForShop(CURRENT_PAGE, true);
+      });
     }
 
     // -----------------------------------------------------------------
@@ -2487,6 +2492,90 @@ const $ = id => document.getElementById(id);
     let THREADS_COMMENT_FILTER = 'pending'; // 'pending' | 'replied' | 'all'
     let THREADS_LOADING_PID = '';
 
+    let FB_COMMENTS_CACHE = [];
+    let FB_COMMENTS_PID = '';
+
+    async function loadFbCommentsForShop(pid, forcePaint = false) {
+      if (!pid) return;
+      try {
+        const res = await req(`/api/fb/comments?profile_id=${encodeURIComponent(pid)}&limit=40`);
+        FB_COMMENTS_CACHE = res.comments || [];
+        FB_COMMENTS_PID = pid;
+        if (SHOP_SUBTAB === 'mod_fb' && CURRENT_PAGE === pid && (forcePaint || $('fbInboxListMount'))) {
+          _paintFbCommentsSection(pid);
+        }
+      } catch (_) {}
+    }
+
+    function _paintFbCommentsSection(pid) {
+      const box = $('fbInboxListMount');
+      if (!box || CURRENT_PAGE !== pid) return;
+      const list = FB_COMMENTS_CACHE || [];
+      if (!list.length) {
+        box.innerHTML = `<div style="font-size:12px;color:var(--text-dim);padding:14px;text-align:center;">Chưa ghi nhận comment khách mới trên 4 Fanpage đã gắn Token. Bấm <b>📡 Quét Comment FB ngay</b> để Server Xeon kéo từ Graph API.</div>`;
+        return;
+      }
+      box.innerHTML = list.slice(0, 15).map(c => {
+        const isRep = c.status === 'replied';
+        const isPrio = Boolean(c.is_priority) || c.risk_level === 'medical_sales';
+        const draft = (isRep ? (c.final_reply || c.ai_draft_reply) : c.ai_draft_reply) || '';
+        return `
+          <div style="display:grid;grid-template-columns:1fr 1.1fr;gap:10px;padding:10px 12px;border-radius:8px;border:1px solid ${isPrio ? 'rgba(239,68,68,0.45)' : 'var(--border)'};background:${isPrio ? 'rgba(239,68,68,0.06)' : '#10131e'};">
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong style="font-size:12px;color:var(--text);">📘 ${esc(c.author_handle || 'Khách Fanpage')}</strong>
+                <span class="pill" style="font-size:10px;color:#93c5fd;">${esc(_compactChannelName(c.channel_name || '', 26))}</span>
+                ${isPrio ? `<span class="pill" style="font-size:10px;background:rgba(239,68,68,0.2);color:#fca5a5;">🔥 ${esc((c.priority_keywords || 'TƯ VẤN').toUpperCase())}</span>` : ''}
+                ${isRep ? `<span class="pill" style="font-size:10px;background:rgba(16,185,129,0.18);color:#6ee7b7;">✓ Đã trả lời</span>` : ''}
+              </div>
+              <div style="font-size:12.5px;color:#e2e8f0;line-height:1.45;">${esc(c.comment_text || '')}</div>
+              ${c.thread_url ? `<a href="${esc(c.thread_url)}" target="_blank" style="font-size:11px;color:#60a5fa;text-decoration:none;width:fit-content;">Mở bài gốc trên FB ↗</a>` : ''}
+            </div>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <textarea id="fbCmtReply_${esc(c.id)}" class="brand-input" style="min-height:58px;font-size:12px;resize:vertical;">${esc(draft)}</textarea>
+              <div style="display:flex;justify-content:flex-end;gap:6px;">
+                <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11px;color:var(--text-dim);" onclick="ignoreFbComment('${esc(c.id)}')">Ẩn</button>
+                <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;background:#2563eb;" onclick="sendFbTokenCommentReply('${esc(c.id)}')">${isRep ? '↻ Trả lời thêm' : '⚡ Trả lời qua Token API'}</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    window.syncFbGraphCommentsNow = async pid => {
+      toast('📡 Server Xeon đang kéo comment mới từ các Fanpage qua Token Graph API...');
+      try {
+        const res = await req('/api/fb/comments/sync', { method: 'POST', body: JSON.stringify({ profile_id: pid || CURRENT_PAGE }) });
+        toast(`✅ Đã quét ${res.pages_synced} Fanpage (${res.comments_fetched} comment, ${res.new_comments} câu mới)!`);
+        await loadFbCommentsForShop(pid || CURRENT_PAGE, true);
+      } catch (e) { toast(`❌ ${e.message}`); }
+    };
+
+    window.sendFbTokenCommentReply = async cid => {
+      const box = $(`fbCmtReply_${cid}`);
+      const txt = (box ? box.value : '').trim();
+      if (!txt) return toast('Nhập nội dung trả lời khách trước!');
+      try {
+        const res = await req(`/api/fb/comments/${encodeURIComponent(cid)}/reply`, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'send', reply_text: txt }),
+        });
+        toast(res.delivery === 'fb_graph_api' ? '🚀 Đã trả lời khách trực tiếp qua Facebook Graph API (0 cần Chrome)!' : '✅ Đã lưu phản hồi!');
+        await loadFbCommentsForShop(CURRENT_PAGE, true);
+      } catch (e) { toast(`❌ ${e.message}`); }
+    };
+
+    window.ignoreFbComment = async cid => {
+      try {
+        await req(`/api/fb/comments/${encodeURIComponent(cid)}/reply`, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'ignore' }),
+        });
+        await loadFbCommentsForShop(CURRENT_PAGE, true);
+      } catch (e) { toast(e.message); }
+    };
+
     function renderFacebookModuleView() {
       const shop = (STATE.profiles || []).find(x => x.id === CURRENT_PAGE);
       if (!shop) return;
@@ -2582,6 +2671,7 @@ const $ = id => document.getElementById(id);
             <div style="display:flex;gap:7px;flex-wrap:wrap;">
               ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="btn-notion" onclick="toggleFbModulePageFilter('')">Hiện tất cả ${fbChannels.length} Fanpage</button>` : ''}
               ${isMgr ? `<button type="button" class="btn-notion" style="border-color:rgba(16,185,129,0.5);color:#6ee7b7;background:rgba(16,185,129,0.1);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')">🔑 Nạp User Access Token (Tự Tách Fanpage)</button>` : ''}
+              ${tokenizedCnt > 0 ? `<button type="button" class="btn-notion" onclick="syncFbGraphCommentsNow('${esc(shop.id)}')">💬 Quét Comment FB ngay</button>` : ''}
               ${tokenizedCnt > 0 ? `<button type="button" class="btn-notion" onclick="syncFbGraphInsights('${esc(shop.id)}')">📊 Kéo Followers từ Graph API</button>` : ''}
               <button type="button" class="btn-notion primary" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}')">+ Tạo bài Facebook mới</button>
             </div>
@@ -2605,8 +2695,25 @@ const $ = id => document.getElementById(id);
               <tbody>${rowsHtml}</tbody>
             </table>
           </div>
+
+          ${tokenizedCnt > 0 ? `
+            <div style="background:#131622;border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:13.8px;color:var(--text);">💬 Khách Comment Trên Fanpage (Server Xeon Tự Canh &amp; Trả Lời Qua Token API)</strong>
+                  <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Server Xeon tự kéo comment từ ${tokenizedCnt} Fanpage mỗi 15 phút và cho phép trả lời thẳng bằng Graph API — không cần mở Chrome.</div>
+                </div>
+                <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="syncFbGraphCommentsNow('${esc(shop.id)}')">📡 Làm mới Comment FB</button>
+              </div>
+              <div id="fbInboxListMount" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+          ` : ''}
         </div>
       `;
+      if (tokenizedCnt > 0) {
+        if (FB_COMMENTS_PID === shop.id) _paintFbCommentsSection(shop.id);
+        loadFbCommentsForShop(shop.id, true);
+      }
       refreshIcons();
     }
 

@@ -67,6 +67,16 @@
 
       <div id="telemetryBox" class="telemetry-box">Chuyển Profile & mở trang hoạt động độc lập kể cả khi tắt Server.</div>
 
+      <!-- LIVE SERVER ACTIVITY MIRROR (2-way Sync: What Xeon did overnight + Pending work) -->
+      <div id="serverLiveFeedBox" style="display:none;flex-direction:column;gap:5px;background:#111524;border:1px solid var(--border);border-radius:7px;padding:7px 8px;">
+        <div class="row" style="justify-content:space-between;align-items:center;">
+          <span style="font-size:10.5px;font-weight:700;color:#93c5fd;">📡 Đồng bộ Server Xeon</span>
+          <span id="roleModeBadge" class="badge ok" style="font-size:9.5px;">🟢 Máy chính</span>
+        </div>
+        <div id="serverStatsLine" style="font-size:10px;color:#cbd5e1;line-height:1.4;">Đang tải trạng thái Server...</div>
+        <div id="serverFeedList" style="display:flex;flex-direction:column;gap:4px;max-height:125px;overflow-y:auto;"></div>
+      </div>
+
       <!-- 3 Quick Action Buttons (Human Fast-Act on Active Tab) -->
       <div class="row" style="gap:4px;">
         <button id="btnQuickPost" class="mini-btn" style="flex:1;padding:6px 4px;font-weight:700;" title="Bơm bài đã duyệt kế tiếp (kèm ảnh/clip + Topic Tag + Tầng 2) vào tab đang mở">⚡ Đổ bài</button>

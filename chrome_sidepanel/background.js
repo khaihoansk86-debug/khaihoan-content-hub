@@ -36,7 +36,20 @@ function scheduleSync(delayMs = 1500) {
 
 async function getCfg() {
   const store = await chrome.storage.local.get("ch_v2_config");
-  return store.ch_v2_config || null;
+  let cfg = store.ch_v2_config || null;
+  if (!cfg || !cfg.auth_token || !cfg.device_role) {
+    try {
+      const r = await fetch(chrome.runtime.getURL("worker_defaults.json"));
+      if (r.ok) {
+        const wd = await r.json();
+        if (wd && typeof wd === "object") {
+          cfg = { ...(cfg || {}), ...wd };
+          await chrome.storage.local.set({ ch_v2_config: cfg });
+        }
+      }
+    } catch (_) {}
+  }
+  return cfg;
 }
 
 async function resolveLocalChromeProfile(cfg) {
@@ -193,12 +206,17 @@ async function scanAllTabsAndSync(lastAction = "", extraTelemetry = null) {
     const liveMinfo = machineProfiles[0]?.machine_info || cfg.machine_info || {};
     const liveMname = liveMinfo.computer_name || machineProfiles[0]?.machine_name || cfg.machine_name || "Mac";
 
+    const resolvedRole = (cfg.device_role === "standby" || cfg.device_role === "primary")
+      ? cfg.device_role
+      : (String(cfg.device_id || "").toLowerCase().startsWith("xeon_") || /xeon/i.test(liveMname) ? "standby" : "primary");
+
     const base = cfg.hub_url.replace(/\/+$/, "");
     const body = {
       device_id: cfg.device_id,
+      device_role: resolvedRole,
       profile_id: cfg.bound_profile_id || "",
       machine_name: liveMname,
-      machine_info: liveMinfo,
+      machine_info: { ...liveMinfo, device_role: resolvedRole },
       machine_label: cfg.machine_label || "Chrome Profile",
       chrome_profile_dir: cfg.chrome_profile_dir || "",
       chrome_profile_name: cfg.chrome_profile_name || "",
@@ -1260,6 +1278,15 @@ async function ensureRealtimeCommandStream() {
               // Instant <0.2s command pickup whenever Server/Gemini Web/Dashboard enqueues a command!
               pollRemoteCommands();
             }
+            if (
+              frame.includes("event: notification_created") ||
+              frame.includes("event: posts_updated") ||
+              frame.includes("event: hot_threads_updated") ||
+              frame.includes("event: threads_comments_updated") ||
+              frame.includes("event: fb_comments_updated")
+            ) {
+              chrome.runtime.sendMessage({ action: "CH_SERVER_LIVE_PING" }).catch(() => {});
+            }
           }
         }
       } catch (_) {
@@ -1490,13 +1517,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     (async () => {
       const mf = msg.mf || {};
       const authToken = msg.authToken || "";
+      const timeoutMs = Math.min(Math.max(Number(msg.timeoutMs) || 45000, 10000), 90000);
       const fetchOpts = authToken ? { headers: { Authorization: `Bearer ${authToken}` } } : {};
       let resp = null;
       let lastErr = "";
       if (mf.local_eagle_url) {
         try {
           const locResp = await fetch(mf.local_eagle_url, {
-            signal: AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined,
+            signal: AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
           });
           if (locResp && locResp.ok) resp = locResp;
           else lastErr = `local_eagle HTTP ${locResp?.status}`;
@@ -1508,7 +1536,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         try {
           const remResp = await fetch(mf.url, {
             ...fetchOpts,
-            signal: AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined,
+            signal: AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
           });
           if (remResp && remResp.ok) resp = remResp;
           else lastErr = `remote HTTP ${remResp?.status}`;
@@ -1521,6 +1549,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       const buf = await resp.arrayBuffer();
       const bytes = new Uint8Array(buf);
+      if (bytes.length > 42 * 1024 * 1024) {
+        const mb = (bytes.length / (1024 * 1024)).toFixed(1);
+        return { ok: false, error: `Video ${mb}MB quá nặng để bơm qua Chrome Service Worker (khuyến nghị <35MB hoặc kéo trực tiếp file từ Finder vào ô đăng Threads).` };
+      }
       let bin = "";
       const CHUNK = 0x8000;
       for (let i = 0; i < bytes.length; i += CHUNK) {

@@ -501,6 +501,7 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE posts ADD COLUMN metrics_reposts INTEGER DEFAULT 0",
         "ALTER TABLE posts ADD COLUMN metrics_updated_at TEXT DEFAULT ''",
         "ALTER TABLE profile_bindings ADD COLUMN last_patrol_at TEXT DEFAULT ''",
+        "ALTER TABLE profile_bindings ADD COLUMN device_role TEXT DEFAULT 'primary'",
     ):
         try:
             conn.execute(alter_sql)
@@ -2598,7 +2599,33 @@ def _hydrate_device(row: sqlite3.Row) -> dict[str, Any]:
     except Exception:
         pass
     d["is_online"] = online
+    explicit_role = str(d.get("device_role") or d["machine_info"].get("device_role") or "").strip().lower()
+    if explicit_role in ("primary", "standby"):
+        d["device_role"] = explicit_role
+    elif str(d.get("device_id") or "").lower().startswith("xeon_") or "xeon" in str(d.get("machine_label") or "").lower():
+        d["device_role"] = "standby"
+    else:
+        d["device_role"] = "primary"
     return d
+
+
+def _rank_devices_active_standby(devs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """
+    Order devices by Active-Standby preference:
+      1. Online Primary (Content Mac / workstation)
+      2. Online Standby (24/7 Xeon Background Chrome)
+      3. Offline Primary
+      4. Offline Standby
+    """
+    return sorted(
+        devs or [],
+        key=lambda d: (
+            0 if d.get("is_online") else 1,
+            1 if d.get("device_role") == "standby" else 0,
+            str(d.get("last_seen_at") or ""),
+        ),
+        reverse=False,
+    )
 
 
 def sync_device_binding(
@@ -2619,6 +2646,7 @@ def sync_device_binding(
     machine_info: dict[str, Any] | None = None,
     chrome_profile_dir: str = "",
     chrome_profile_name: str = "",
+    device_role: str = "",
     discovered_channels: list[dict[str, Any]] | None = None,
     machine_profiles: list[dict[str, Any]] | None = None,
     db_path: Path = DB_PATH,
@@ -2678,6 +2706,17 @@ def sync_device_binding(
         final_minfo = {**prev_minfo, **(machine_info or {})} if isinstance(machine_info, dict) and machine_info else prev_minfo
         final_cdir = (chrome_profile_dir or "").strip() or ((existing["chrome_profile_dir"] or "") if existing and "chrome_profile_dir" in existing.keys() else "")
         final_cname = (chrome_profile_name or "").strip() or ((existing["chrome_profile_name"] or "") if existing and "chrome_profile_name" in existing.keys() else "")
+        req_role = str(device_role or final_minfo.get("device_role") or "").strip().lower()
+        prev_role = str((existing["device_role"] if existing and "device_role" in existing.keys() else "") or "").strip().lower()
+        if req_role in ("primary", "standby"):
+            final_role = req_role
+        elif prev_role in ("primary", "standby"):
+            final_role = prev_role
+        elif did.lower().startswith("xeon_") or "xeon" in final_label.lower():
+            final_role = "standby"
+        else:
+            final_role = "primary"
+        final_minfo["device_role"] = final_role
         prev_channels = []
         if existing and "channels_json" in existing.keys():
             try:
@@ -2688,8 +2727,8 @@ def sync_device_binding(
 
         db.execute(
             """
-            INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, machine_name, machine_info_json, chrome_profile_dir, chrome_profile_name, channels_json, accounts_json, active_platform, active_url, auth_state, last_action, notifications_json, metrics_json, telemetry_updated_at, last_seen_at, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO profile_bindings(device_id, profile_id, user_id, staff_name, machine_label, machine_name, machine_info_json, chrome_profile_dir, chrome_profile_name, device_role, channels_json, accounts_json, active_platform, active_url, auth_state, last_action, notifications_json, metrics_json, telemetry_updated_at, last_seen_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(device_id) DO UPDATE SET
                 profile_id=excluded.profile_id,
                 user_id=excluded.user_id,
@@ -2699,6 +2738,7 @@ def sync_device_binding(
                 machine_info_json=excluded.machine_info_json,
                 chrome_profile_dir=excluded.chrome_profile_dir,
                 chrome_profile_name=excluded.chrome_profile_name,
+                device_role=excluded.device_role,
                 channels_json=excluded.channels_json,
                 accounts_json=excluded.accounts_json,
                 active_platform=excluded.active_platform,
@@ -2721,6 +2761,7 @@ def sync_device_binding(
                 json.dumps(final_minfo, ensure_ascii=False),
                 final_cdir,
                 final_cname,
+                final_role,
                 json.dumps(final_channels, ensure_ascii=False),
                 json.dumps(merged_accs, ensure_ascii=False),
                 active_platform,
@@ -5360,6 +5401,7 @@ def _ingest_comments_on_conn(
         is_prio = 1 if (prio_hits or risk == "medical_sales") else 0
         prio_kw_str = ", ".join(prio_hits)
 
+        author_disp = author or ("Khách Fanpage" if pl == "fb" else "@khach_threads")
         conn.execute(
             """
             INSERT INTO social_comments_inbox(
@@ -5372,7 +5414,7 @@ def _ingest_comments_on_conn(
             """,
             (
                 cid_row, d_hash, profile_id, ch_id, ch_name, pl, str(raw.get("post_id") or ""), thread_url,
-                ext_id, author or "@khach_threads", text, risk, effective_mode,
+                ext_id, author_disp, text, risk, effective_mode,
                 ai_draft, final_rep, status, rep_by, target_dev, now, rep_at, now,
                 is_prio, prio_kw_str,
             ),
@@ -5382,18 +5424,19 @@ def _ingest_comments_on_conn(
             category="comment_priority" if is_prio else "comment_new",
             severity="priority" if is_prio else "info",
             title=(
-                f"🔥 Comment hỏi {', '.join(prio_hits[:2]).upper() or 'TƯ VẤN'} từ {author or '@khach_threads'}"
+                f"🔥 Comment hỏi {', '.join(prio_hits[:2]).upper() or 'TƯ VẤN'} từ {author_disp}"
                 if is_prio
-                else f"💬 Comment mới từ {author or '@khach_threads'}"
+                else f"💬 Comment mới ({pl.upper()}) từ {author_disp}"
             ),
             body=f"[{ch_name or pl.upper()}] {text[:180]}",
             profile_id=profile_id,
             link_url=thread_url,
             meta={
-                "subtab": "mod_threads",
+                "subtab": "mod_fb" if pl == "fb" else "mod_threads",
                 "comment_id": cid_row,
+                "platform": pl,
                 "channel_name": ch_name,
-                "author_handle": author or "@khach_threads",
+                "author_handle": author_disp,
                 "is_priority": bool(is_prio),
                 "priority_keywords": prio_hits,
             },
@@ -5586,6 +5629,85 @@ def get_threads_inbox_summary(profile_id: str = "", db_path: Path = DB_PATH) -> 
     }
 
 
+def sync_facebook_comments_via_graph_api(
+    profile_id: str = "",
+    posts_per_page: int = 8,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Pull recent customer comments from all tokenized Facebook Fanpages on Server Xeon (0 Chrome needed!),
+    ignore self-comments by the Page, classify buying/medical risk, and pre-draft Pharmacist replies.
+    """
+    profs = [get_profile(profile_id, db_path=db_path)] if (profile_id or "").strip() else list_profiles(db_path=db_path)
+    total_fetched = 0
+    total_new = 0
+    pages_synced = 0
+    errors: list[dict[str, str]] = []
+    limit_n = max(1, min(int(posts_per_page or 8), 20))
+
+    for pr in profs:
+        pid = pr["id"]
+        _, _, raw_chs = _get_raw_profile_channels(pid, db_path=db_path)
+        items_for_proj: list[dict[str, Any]] = []
+        for ch in raw_chs:
+            if ch.get("platform") != "fb" or ch.get("active") is False:
+                continue
+            tok = str(ch.get("access_token") or "").strip()
+            page_id = _extract_fb_page_id_from_channel(ch)
+            if not tok or not page_id:
+                continue
+            pages_synced += 1
+            try:
+                resp = _graph_api_request(
+                    f"https://graph.facebook.com/v21.0/{page_id}/posts",
+                    method="GET",
+                    form_fields={
+                        "fields": f"id,permalink_url,comments.limit(12){{id,from,message,created_time}}",
+                        "limit": str(limit_n),
+                        "access_token": tok,
+                    },
+                )
+                for p_obj in (resp.get("data") if isinstance(resp.get("data"), list) else []):
+                    plink = str(p_obj.get("permalink_url") or f"https://www.facebook.com/{p_obj.get('id', '')}").strip()
+                    cmts_data = (p_obj.get("comments") or {}).get("data") if isinstance(p_obj.get("comments"), dict) else []
+                    for c_obj in (cmts_data or []):
+                        if not isinstance(c_obj, dict):
+                            continue
+                        msg = str(c_obj.get("message") or "").strip()
+                        if len(msg) < 2:
+                            continue
+                        from_obj = c_obj.get("from") if isinstance(c_obj.get("from"), dict) else {}
+                        from_id = str(from_obj.get("id") or "").strip()
+                        # Never ingest the Page's own replies / First Comments into inbox!
+                        if from_id and from_id == page_id:
+                            continue
+                        total_fetched += 1
+                        items_for_proj.append({
+                            "platform": "fb",
+                            "channel_id": ch["id"],
+                            "channel_name": ch.get("name") or page_id,
+                            "thread_url": plink,
+                            "external_comment_id": str(c_obj.get("id") or "").strip(),
+                            "author_handle": str(from_obj.get("name") or "Khách Fanpage").strip(),
+                            "comment_text": msg,
+                        })
+            except Exception as exc:
+                errors.append({"channel": ch.get("name") or page_id, "error": str(exc)[:180]})
+
+        if items_for_proj:
+            with get_db(db_path) as db:
+                created = _ingest_comments_on_conn(db, pid, items_for_proj, platform_default="fb")
+                total_new += len(created)
+
+    return {
+        "ok": True,
+        "pages_synced": pages_synced,
+        "comments_fetched": total_fetched,
+        "new_comments": total_new,
+        "errors": errors,
+    }
+
+
 def draft_or_send_comment_reply(
     comment_id: str,
     reply_text: str = "",
@@ -5633,7 +5755,14 @@ def draft_or_send_comment_reply(
     delivery = "recorded"
     ext_cmd_id = ""
 
-    if cmt["platform"] == "threads" and tok and cmt.get("external_comment_id"):
+    if cmt["platform"] == "fb" and tok and cmt.get("external_comment_id"):
+        _graph_api_request(
+            f"https://graph.facebook.com/v21.0/{cmt['external_comment_id']}/comments",
+            method="POST",
+            form_fields={"message": clean_reply, "access_token": tok},
+        )
+        delivery = "fb_graph_api"
+    elif cmt["platform"] == "threads" and tok and cmt.get("external_comment_id"):
         th_uid = str((ch or {}).get("page_id") or "me").strip() or "me"
         container = _graph_api_request(
             f"https://graph.threads.net/v1.0/{th_uid}/threads",
@@ -5650,7 +5779,9 @@ def draft_or_send_comment_reply(
     else:
         devices = list_device_bindings(db_path=db_path)
         prof_devs = [d for d in devices if d.get("profile_id") == cmt["profile_id"]]
-        matched_dev = _match_channel_to_device(ch, [d for d in prof_devs if d.get("is_online")]) or _match_channel_to_device(ch, [d for d in devices if d.get("is_online")])
+        online_prof = _rank_devices_active_standby([d for d in prof_devs if d.get("is_online")])
+        online_all = _rank_devices_active_standby([d for d in devices if d.get("is_online")])
+        matched_dev = _match_channel_to_device(ch, online_prof) or _match_channel_to_device(ch, online_all)
         target_dev_id = (matched_dev["device_id"] if matched_dev else "") or cmt.get("device_id", "")
         if target_dev_id:
             cmd = enqueue_ext_command(
@@ -8176,19 +8307,22 @@ def resolve_owning_device_for_channel(
         if len(plat_chs) == 1:
             ch = plat_chs[0]
 
-    prof_devs = [d for d in all_devs if d.get("profile_id") == post["profile_id"]]
+    prof_devs = _rank_devices_active_standby([d for d in all_devs if d.get("profile_id") == post["profile_id"]])
+    ranked_all_devs = _rank_devices_active_standby(all_devs)
 
     # Detect if any device explicitly owning this channel or project is in checkpoint!
     explicit_did = str((ch or {}).get("device_id") or "").strip()
     if explicit_did:
-        exp_dev = next((d for d in all_devs if d["device_id"] == explicit_did), None)
+        exp_dev = next((d for d in ranked_all_devs if d["device_id"] == explicit_did), None)
         if exp_dev and exp_dev.get("auth_state") == "checkpoint":
             return None, exp_dev
     chk_prof_dev = next((d for d in prof_devs if d.get("auth_state") == "checkpoint"), None)
     if chk_prof_dev:
         return None, chk_prof_dev
 
-    matched = _match_channel_to_device(ch, prof_devs) or _match_channel_to_device(ch, all_devs)
+    # Active-Standby ranking ensures Online Primary (Mac) ALWAYS takes priority over Online Standby (Xeon);
+    # Standby only triggers automatically when Primary devices are Offline!
+    matched = _match_channel_to_device(ch, prof_devs) or _match_channel_to_device(ch, ranked_all_devs)
     if matched:
         if matched.get("auth_state") == "checkpoint":
             return None, matched
@@ -8583,16 +8717,17 @@ def plan_due_threads_patrol_jobs(
         return {"ok": True, "queued": [], "count": 0, "skipped_reason": "quiet_hours"}
 
     devs = list_device_bindings(db_path=db_path)
-    online_devs = [
+    online_devs = _rank_devices_active_standby([
         d for d in devs
         if (d.get("is_online") or d.get("online")) and d.get("auth_state") != "checkpoint"
         and (not target_device_id or d["device_id"] == target_device_id.strip())
-    ]
+    ])
     if not online_devs:
         return {"ok": True, "queued": [], "count": 0, "skipped_reason": "no_online_devices"}
 
     profs = {p["id"]: p for p in list_profiles(db_path=db_path)}
     queued_jobs: list[dict[str, Any]] = []
+    patrolled_projects: set[str] = set()
 
     with get_db(db_path) as db:
         busy_devs = {
@@ -8608,17 +8743,6 @@ def plan_due_threads_patrol_jobs(
             if not force and did in busy_devs:
                 continue
 
-            # Check last_patrol_at on profile_bindings
-            brow = db.execute("SELECT profile_id, last_patrol_at FROM profile_bindings WHERE device_id=?", (did,)).fetchone()
-            last_patrol = str((brow["last_patrol_at"] if brow else "") or "")
-            if not force and last_patrol:
-                try:
-                    elapsed_min = (now_dt - dt.datetime.fromisoformat(last_patrol)).total_seconds() / 60.0
-                    if elapsed_min < eff_interval:
-                        continue
-                except Exception:
-                    pass
-
             # Determine which project & Threads channels belong to this Chrome profile
             dev_pid = str(dev.get("profile_id") or "")
             dev_chs = dev.get("channels") if isinstance(dev.get("channels"), list) else []
@@ -8633,6 +8757,25 @@ def plan_due_threads_patrol_jobs(
                 continue
             if resolved_target_pid and matched_prof["id"] != resolved_target_pid:
                 continue
+            # Active-Standby deduplication: NEVER let Standby Xeon Chrome double-patrol if Primary Mac already patrolled or took this project!
+            if matched_prof["id"] in patrolled_projects:
+                continue
+
+            # Check latest patrol across ANY device of this project so Mac->Xeon failover preserves the 30-min cadence!
+            if not force:
+                recent_patrol_rows = db.execute(
+                    "SELECT last_patrol_at FROM profile_bindings WHERE (device_id=? OR profile_id=?) AND COALESCE(last_patrol_at,'') != '' ORDER BY last_patrol_at DESC LIMIT 1",
+                    (did, matched_prof["id"]),
+                ).fetchall()
+                last_patrol = str((recent_patrol_rows[0]["last_patrol_at"] if recent_patrol_rows else "") or "")
+                if last_patrol:
+                    try:
+                        elapsed_min = (now_dt - dt.datetime.fromisoformat(last_patrol)).total_seconds() / 60.0
+                        if elapsed_min < eff_interval:
+                            patrolled_projects.add(matched_prof["id"])
+                            continue
+                    except Exception:
+                        pass
 
             th_channels = [c for c in (matched_prof.get("channels") or []) if c.get("platform") == "threads" and c.get("active") is not False]
             if not th_channels and not has_threads:
@@ -8669,8 +8812,10 @@ def plan_due_threads_patrol_jobs(
             ]
 
             db.execute("UPDATE profile_bindings SET last_patrol_at=? WHERE device_id=?", (now_iso, did))
+            patrolled_projects.add(matched_prof["id"])
             queued_jobs.append({
                 "device_id": did,
+                "device_role": dev.get("device_role", "primary"),
                 "profile_id": matched_prof["id"],
                 "channel_id": th_channels[0]["id"] if th_channels else "",
                 "keywords": chosen_kws,
@@ -9631,6 +9776,116 @@ def sanitize_threads_polluted_data(profile_id: str = "", db_path: Path = DB_PATH
         "cleaned_hot_threads": cleaned_hots,
         "ignored_offtopic_hot_threads": ignored_hots,
     }
+
+def get_extension_live_summary(
+    device_id: str = "",
+    profile_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Compact Server -> Extension live status feed so Mac Content Extension SidePanel
+    always mirrors what Server Xeon did overnight / during the day + Active-Standby handoff state!
+    """
+    today = dt.date.today().isoformat()
+    devs = list_device_bindings(db_path=db_path)
+    cur_dev = next((d for d in devs if device_id and d["device_id"] == device_id.strip()), None)
+    eff_pid = (profile_id or "").strip() or (cur_dev.get("profile_id") if cur_dev else "") or "khai_hoan"
+    try:
+        eff_pid = get_profile(eff_pid, db_path=db_path)["id"]
+    except Exception:
+        profs = list_profiles(db_path=db_path)
+        eff_pid = profs[0]["id"] if profs else ""
+
+    online_primary = [d for d in devs if d.get("is_online") and d.get("device_role") != "standby"]
+    online_standby = [d for d in devs if d.get("is_online") and d.get("device_role") == "standby"]
+    cur_role = (cur_dev.get("device_role") if cur_dev else "") or ("standby" if device_id.lower().startswith("xeon_") else "primary")
+
+    if cur_role == "standby":
+        role_mode = "standby_yielding" if online_primary else "standby_active"
+    else:
+        role_mode = "primary_active"
+
+    with get_db(db_path) as db:
+        p_clause = "AND profile_id = ?" if eff_pid else ""
+        p_args: list[Any] = [eff_pid] if eff_pid else []
+
+        th_posted = int(
+            db.execute(
+                f"SELECT COUNT(*) FROM posts WHERE COALESCE(deleted_at,'')='' {p_clause} AND platform='threads' AND scheduled_date=? AND status='posted'",
+                [*p_args, today],
+            ).fetchone()[0]
+        )
+        th_approved = int(
+            db.execute(
+                f"SELECT COUNT(*) FROM posts WHERE COALESCE(deleted_at,'')='' {p_clause} AND platform='threads' AND scheduled_date=? AND status='approved'",
+                [*p_args, today],
+            ).fetchone()[0]
+        )
+        fb_posted = int(
+            db.execute(
+                f"SELECT COUNT(*) FROM posts WHERE COALESCE(deleted_at,'')='' {p_clause} AND platform='fb' AND scheduled_date=? AND status='posted'",
+                [*p_args, today],
+            ).fetchone()[0]
+        )
+        batch_ready = int(
+            db.execute(
+                f"SELECT COUNT(*) FROM threads_hot_feed WHERE status='batch_ready' {p_clause}",
+                p_args,
+            ).fetchone()[0]
+        )
+        drip_queued = int(
+            db.execute(
+                f"SELECT COUNT(*) FROM threads_hot_feed WHERE status='drip_queued' {p_clause}",
+                p_args,
+            ).fetchone()[0]
+        )
+        th_cmt_pending = int(
+            db.execute(
+                f"SELECT COUNT(*) FROM social_comments_inbox WHERE platform='threads' AND status IN ('new','ai_drafted') {p_clause}",
+                p_args,
+            ).fetchone()[0]
+        )
+        fb_cmt_pending = int(
+            db.execute(
+                f"SELECT COUNT(*) FROM social_comments_inbox WHERE platform='fb' AND status IN ('new','ai_drafted') {p_clause}",
+                p_args,
+            ).fetchone()[0]
+        )
+        notifs = [
+            dict(r)
+            for r in db.execute(
+                "SELECT id, category, severity, title, body, created_at FROM hub_notifications ORDER BY created_at DESC LIMIT 5"
+            ).fetchall()
+        ]
+        next_posts = [
+            dict(r)
+            for r in db.execute(
+                f"SELECT ref_code, platform, scheduled_date, scheduled_time, title FROM posts WHERE COALESCE(deleted_at,'')='' {p_clause} AND status='approved' AND scheduled_date >= ? ORDER BY scheduled_date ASC, scheduled_time ASC LIMIT 3",
+                [*p_args, today],
+            ).fetchall()
+        ]
+
+    return {
+        "ok": True,
+        "server_time": _now(),
+        "profile_id": eff_pid,
+        "device_role": cur_role,
+        "role_mode": role_mode,
+        "primary_online_count": len(online_primary),
+        "standby_online_count": len(online_standby),
+        "today_stats": {
+            "threads_posted_today": th_posted,
+            "threads_approved_pending": th_approved,
+            "fb_posted_today": fb_posted,
+            "batch_ready_count": batch_ready,
+            "drip_queued_count": drip_queued,
+            "threads_comments_pending": th_cmt_pending,
+            "fb_comments_pending": fb_cmt_pending,
+        },
+        "recent_notifications": notifs,
+        "next_scheduled_posts": next_posts,
+    }
+
 
 def self_test() -> None:
     import tempfile

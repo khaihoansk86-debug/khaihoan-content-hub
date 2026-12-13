@@ -98,10 +98,15 @@
   }
 
   async function fetchMediaViaBackground(mf, authToken) {
+    const isVid = mf?.type === "video" || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(String(mf?.filename || mf?.url || ""));
+    const waitMsLimit = isVid ? 90000 : 28000;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("Quá thời gian tải media qua Service Worker (20s)")), 20000);
+      const timer = setTimeout(
+        () => reject(new Error(`Quá thời gian tải ${isVid ? "video" : "ảnh"} qua Service Worker (${Math.round(waitMsLimit / 1000)}s)`)),
+        waitMsLimit
+      );
       try {
-        chrome.runtime.sendMessage({ action: "FETCH_MEDIA_BLOB", mf, authToken }, resp => {
+        chrome.runtime.sendMessage({ action: "FETCH_MEDIA_BLOB", mf, authToken, timeoutMs: waitMsLimit }, resp => {
           clearTimeout(timer);
           if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
           if (!resp || !resp.ok || !resp.base64) return reject(new Error(resp?.error || "Không tải được media"));

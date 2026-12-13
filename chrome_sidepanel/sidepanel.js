@@ -86,6 +86,23 @@ async function refreshLocalProfiles() {
 async function loadConfig() {
   const res = await chrome.storage.local.get(["ch_v2_config", "ch_v3_telemetry", "ch_v3_local_channels"]);
   if (res.ch_v2_config) CONFIG = { ...CONFIG, ...res.ch_v2_config };
+  try {
+    const wdResp = await fetch(chrome.runtime.getURL("worker_defaults.json"));
+    if (wdResp.ok) {
+      const wd = await wdResp.json();
+      if (wd && typeof wd === "object") {
+        if (wd.hub_url) CONFIG.hub_url = wd.hub_url;
+        if (wd.device_id) CONFIG.device_id = wd.device_id;
+        if (wd.device_role) CONFIG.device_role = wd.device_role;
+        if (wd.bound_profile_id && !CONFIG.bound_profile_id) CONFIG.bound_profile_id = wd.bound_profile_id;
+        if (wd.machine_name) CONFIG.machine_name = wd.machine_name;
+        if (wd.machine_label) CONFIG.machine_label = wd.machine_label;
+        if (wd.auth_token && !CONFIG.auth_token) CONFIG.auth_token = wd.auth_token;
+        if (wd.staff_name && !CONFIG.staff_name) CONFIG.staff_name = wd.staff_name;
+        await saveConfig();
+      }
+    }
+  } catch (_) {}
   if (!CONFIG.device_id) {
     CONFIG.device_id = "dev_" + Math.random().toString(36).slice(2, 10) + "_" + Date.now().toString(36);
     await saveConfig();
@@ -283,7 +300,63 @@ function updateServerAuthUI(serverOnline = false) {
       $("serverAuthText").textContent = `🟡 Mất kết nối Server · ${userLabel}`;
       $("serverAuthText").style.color = "var(--amber)";
     }
+    const feedBox = $("serverLiveFeedBox");
+    if (feedBox) feedBox.style.display = serverOnline ? "flex" : "none";
   }
+}
+
+async function refreshServerLiveSummary() {
+  const feedBox = $("serverLiveFeedBox");
+  if (!feedBox || !CONFIG.auth_token || !CONFIG.hub_url) {
+    if (feedBox) feedBox.style.display = "none";
+    return;
+  }
+  const base = CONFIG.hub_url.replace(/\/+$/, "");
+  try {
+    const qs = new URLSearchParams({
+      device_id: CONFIG.device_id || "",
+      profile_id: CONFIG.bound_profile_id || "",
+    });
+    const r = await fetch(`${base}/api/ext/summary?${qs.toString()}`, {
+      headers: { Authorization: `Bearer ${CONFIG.auth_token}` },
+      cache: "no-store",
+    });
+    if (!r.ok) return;
+    const d = await r.json();
+    feedBox.style.display = "flex";
+    const roleBadge = $("roleModeBadge");
+    if (roleBadge) {
+      if (d.role_mode === "standby_yielding") {
+        roleBadge.textContent = "🛡️ Xeon (Nhường Mac)";
+        roleBadge.className = "badge";
+      } else if (d.role_mode === "standby_active") {
+        roleBadge.textContent = "🛡️ Xeon (Đang trực thay Mac)";
+        roleBadge.className = "badge ok";
+      } else {
+        roleBadge.textContent = d.standby_online_count > 0 ? "🟢 Máy chính (+Xeon dự phòng)" : "🟢 Máy chính";
+        roleBadge.className = "badge ok";
+      }
+    }
+    const st = d.today_stats || {};
+    const statsEl = $("serverStatsLine");
+    if (statsEl) {
+      const postedTot = Number(st.threads_posted_today || 0) + Number(st.fb_posted_today || 0);
+      const cmtTot = Number(st.threads_comments_pending || 0) + Number(st.fb_comments_pending || 0);
+      statsEl.textContent = `📤 Hôm nay: ${postedTot} đã đăng (${st.threads_approved_pending || 0} chờ giờ) · 🎯 ${st.batch_ready_count || 0} mẻ chờ · ⏳ ${st.drip_queued_count || 0} đang rải · 💬 ${cmtTot} comment`;
+    }
+    const listEl = $("serverFeedList");
+    if (listEl) {
+      const notifs = Array.isArray(d.recent_notifications) ? d.recent_notifications : [];
+      listEl.innerHTML = notifs.length
+        ? notifs.slice(0, 4).map(n => {
+            const tm = n.created_at ? String(n.created_at).slice(11, 16) : "";
+            return `<div style="font-size:10px;line-height:1.35;color:#e2e8f0;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06);border-radius:5px;padding:4px 6px;">
+              <div style="font-weight:600;">${esc(n.title || "")} <span style="color:var(--muted);font-weight:400;">${esc(tm)}</span></div>
+            </div>`;
+          }).join("")
+        : `<div style="font-size:10px;color:var(--muted);">Chưa có sự kiện mới từ Server.</div>`;
+    }
+  } catch (_) {}
 }
 
 function showAuthError(errMsg = "") {
@@ -379,6 +452,7 @@ async function checkServerAndSync() {
   updateServerAuthUI(online);
   if (online && CONFIG.auth_token) {
     sendHeartbeat();
+    refreshServerLiveSummary();
     fetch(`${LOCAL_API_BASE}/_local/hub/sync-now`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -523,6 +597,7 @@ $("btnSyncNow").onclick = async () => {
   await pingActiveTab();
   await checkServerAndSync();
   toast("Đã đồng bộ máy này lên Server!");
+  refreshServerLiveSummary();
 };
 
 // 3 QUICK ACTION BUTTONS (Human Fast-Act)
@@ -573,10 +648,19 @@ $("btnQuickReply").onclick = () => {
   });
 };
 
+chrome.runtime.onMessage.addListener(msg => {
+  if (msg?.action === "CH_SERVER_LIVE_PING") {
+    refreshServerLiveSummary();
+  }
+});
+
 (async function init() {
   await loadConfig();
   await pingActiveTab();
   await checkServerAndSync();
   setInterval(pingActiveTab, 5000);
-  setInterval(() => sendHeartbeat(), 35000);
+  setInterval(() => {
+    sendHeartbeat();
+    refreshServerLiveSummary();
+  }, 35000);
 })();

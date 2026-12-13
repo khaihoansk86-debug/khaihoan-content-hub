@@ -20,3 +20,5 @@ Thumbs.db
 *.zip
 .venv/
 venv/
+chrome_worker_profile/
+chrome_sidepanel_xeon/

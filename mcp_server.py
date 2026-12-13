@@ -2842,6 +2842,7 @@ async def api_devices_sync(request):
             machine_info=body.get("machine_info") if isinstance(body.get("machine_info"), dict) else None,
             chrome_profile_dir=body.get("chrome_profile_dir", ""),
             chrome_profile_name=body.get("chrome_profile_name", ""),
+            device_role=str(body.get("device_role") or (body.get("machine_info") or {}).get("device_role") or ""),
             discovered_channels=body.get("discovered_channels") if isinstance(body.get("discovered_channels"), list) else None,
             machine_profiles=body.get("machine_profiles") if isinstance(body.get("machine_profiles"), list) else None,
         )
@@ -4552,6 +4553,16 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
         except Exception as p_exc:
             patrol_scan = {"ok": False, "error": str(p_exc), "queued": []}
 
+        # 4. Sync tokenized Facebook Page comments every 15 ticks (~15 min) directly from Xeon (0 Chrome needed!)
+        fb_cmt_sync: dict[str, Any] = {"skipped": True}
+        if int(_SCHEDULER_RUNTIME.get("ticks_count", 0)) % 15 == 1:
+            try:
+                fb_cmt_sync = await asyncio.to_thread(hub.sync_facebook_comments_via_graph_api, "")
+                if fb_cmt_sync.get("new_comments", 0) > 0:
+                    await broadcast_event("fb_comments_updated", fb_cmt_sync)
+            except Exception as fc_exc:
+                fb_cmt_sync = {"ok": False, "error": str(fc_exc)}
+
         summary = {
             "tick_at": _SCHEDULER_RUNTIME["last_tick_at"],
             "now_slot": scan.get("now_slot", ""),
@@ -4562,6 +4573,7 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
             "drip_results": drip_results,
             "patrol_queued_count": len(patrol_scan.get("queued") or []),
             "patrol_queued": patrol_scan.get("queued") or [],
+            "fb_comments_sync": fb_cmt_sync,
         }
         _SCHEDULER_RUNTIME["last_summary"] = summary
         return summary
@@ -4583,6 +4595,76 @@ async def _auto_scheduler_loop() -> None:
         pass
     finally:
         _SCHEDULER_RUNTIME["running"] = False
+
+
+async def api_ext_summary(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    did = request.query_params.get("device_id", "").strip()
+    pid = request.query_params.get("profile_id", "").strip()
+    if pid and not auth.can_access_profile(user, pid):
+        pid = ""
+    return JSONResponse(hub.get_extension_live_summary(device_id=did, profile_id=pid))
+
+
+async def api_fb_comments_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "").strip()
+    status = request.query_params.get("status", "").strip()
+    limit = int(request.query_params.get("limit", "60") or 60)
+    if pid and not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền xem hộp thư Facebook của Dự án này."}, status_code=403)
+    items = hub.list_social_comments(profile_id=pid, platform_name="fb", status=status, limit=limit)
+    if not auth.can_manage_users(user):
+        items = [it for it in items if auth.can_access_profile(user, it["profile_id"])]
+    pending_cnt = sum(1 for it in items if it["status"] in ("new", "ai_drafted"))
+    return JSONResponse({"pending_count": pending_cnt, "comments": items})
+
+
+async def api_fb_comments_sync(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        if pid and not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền đồng bộ comment của Dự án này."}, status_code=403)
+        res = await asyncio.to_thread(hub.sync_facebook_comments_via_graph_api, pid)
+        if res.get("new_comments", 0) > 0:
+            await broadcast_event("fb_comments_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_comment_reply(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        cid = request.path_params["cid"]
+        body = await request.json()
+        with hub.get_db() as db:
+            row = db.execute("SELECT profile_id FROM social_comments_inbox WHERE id=?", (cid,)).fetchone()
+        if not row:
+            return JSONResponse({"error": "Không tìm thấy comment."}, status_code=404)
+        if not auth.can_access_profile(user, row["profile_id"]):
+            return JSONResponse({"error": "Không có quyền trả lời comment Dự án này."}, status_code=403)
+        res = await asyncio.to_thread(
+            hub.draft_or_send_comment_reply,
+            comment_id=cid,
+            reply_text=str(body.get("reply_text") or ""),
+            action=str(body.get("action") or "send"),
+            actor=user["username"],
+        )
+        await broadcast_event("fb_comments_updated", res.get("comment") or {"id": cid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 async def api_threads_patrol_now(request):
@@ -5049,6 +5131,10 @@ routes = [
     Route("/api/channels/credentials", api_channel_credentials_set, methods=["POST", "PATCH"]),
     Route("/api/fb/publish", api_fb_smart_publish, methods=["POST"]),
     Route("/api/fb/sync-insights", api_fb_sync_insights, methods=["POST"]),
+    Route("/api/fb/comments", api_fb_comments_list, methods=["GET"]),
+    Route("/api/fb/comments/sync", api_fb_comments_sync, methods=["POST"]),
+    Route("/api/fb/comments/{cid}/reply", api_fb_comment_reply, methods=["POST"]),
+    Route("/api/ext/summary", api_ext_summary, methods=["GET"]),
     Route("/api/threads/comments", api_threads_comments_list, methods=["GET"]),
     Route("/api/threads/comments/ingest", api_threads_comments_ingest, methods=["POST"]),
     Route("/api/threads/comments/{cid}/reply", api_threads_comment_reply, methods=["POST"]),
