@@ -152,10 +152,17 @@ async function waitForTabComplete(tabId, timeoutMs = 12000) {
 
 async function switchOrOpenUrl(url, matchPrefix) {
   const tabs = await chrome.tabs.query({});
-  const needle = matchPrefix || url.split("?")[0];
-  const existing = tabs.find(t => t.url && t.url.startsWith(needle));
+  const existing = tabs.find(t => {
+    if (!t.url) return false;
+    if (matchPrefix instanceof RegExp) return matchPrefix.test(t.url);
+    const needle = matchPrefix || url.split("?")[0];
+    return t.url.startsWith(needle);
+  });
   if (existing) {
     await chrome.tabs.update(existing.id, { active: true });
+    if (existing.windowId) {
+      await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+    }
     return { tab_id: existing.id, url: existing.url, reused: true };
   }
   const created = await chrome.tabs.create({ url, active: true });
@@ -740,13 +747,19 @@ async function executeRemoteCommand(cmd, cfg) {
       const needBizComposer = postPlatform === "fb" && (channelAssetId || action === "schedule_post") && !/business\.facebook\.com\/latest\/composer/i.test(curUrl);
       if (!re || !re.test(curUrl) || needBizComposer) {
         let compUrl = COMPOSER_URLS[postPlatform];
+        let reuseMatcher = re;
         if (postPlatform === "fb" && channelAssetId) {
           compUrl = `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(channelAssetId)}`;
+          reuseMatcher = /business\.facebook\.com\/latest\/composer/i;
         }
-        const sw = await switchOrOpenUrl(compUrl);
+        const sw = await switchOrOpenUrl(compUrl, reuseMatcher);
         targetTabId = sw.tab_id;
-        await waitForTabComplete(targetTabId, 14000);
-        await waitMs(2400);
+        if (sw.reused) {
+          await waitMs(550);
+        } else {
+          await waitForTabComplete(targetTabId, 16000);
+          await waitMs(2200);
+        }
       } else if (curTab && !curTab.active) {
         // Bring target composer tab to foreground so Chrome never clamps setTimeout to 60s during media upload!
         try {

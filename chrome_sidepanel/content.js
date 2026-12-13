@@ -1,5 +1,7 @@
 // Content Hub v3 — Content Script Router (dispatches to window.CHDrivers[platform])
 (function () {
+  if (window.__CH_CONTENT_ROUTER_LOADED__) return;
+  window.__CH_CONTENT_ROUTER_LOADED__ = true;
   const C = window.CHCommon;
   const D = window.CHDrivers || {};
 
