@@ -2663,6 +2663,10 @@ const $ = id => document.getElementById(id);
       const allFbPosts = chFilteredPosts.filter(p => {
         if (!FB_MOD_STATUS_FILTER) return true;
         if (FB_MOD_STATUS_FILTER === 'link_warn') return /https?:\/\/\S+/i.test(p.caption || '');
+        if (FB_MOD_STATUS_FILTER === 'need_media_anti') {
+          const hasM = Array.isArray(p.media) && p.media.length > 0;
+          return !hasM && p.post_format !== 'text_only' && p.status !== 'posted' && (p.next_actor === 'anti' || p.status === 'draft');
+        }
         return p.status === FB_MOD_STATUS_FILTER;
       });
 
@@ -2674,6 +2678,7 @@ const $ = id => document.getElementById(id);
         approved: chFilteredPosts.filter(p => p.status === 'approved' || p.status === 'filled').length,
         posted: chFilteredPosts.filter(p => p.status === 'posted').length,
         link_warn: chFilteredPosts.filter(p => /https?:\/\/\S+/i.test(p.caption || '')).length,
+        need_media_anti: chFilteredPosts.filter(p => !(Array.isArray(p.media) && p.media.length > 0) && p.post_format !== 'text_only' && p.status !== 'posted' && (p.next_actor === 'anti' || p.status === 'draft')).length,
       };
 
       const pageCardsHtml = fbChannels.map(ch => {
@@ -2715,6 +2720,8 @@ const $ = id => document.getElementById(id);
         const mediaArr = Array.isArray(p.media) ? p.media : [];
         const hasEagleOnly = mediaArr.some(m => (m.eagle_id || String(m.url || '').startsWith('eagle://')) && !String(m.url || '').includes('/api/media/'));
         const fbMediaGalleryHtml = _renderInlineMediaGalleryHtml(p, { size: 108, maxHeight: 136 });
+        const photoBrief = String((p.platform_meta || {}).photo_brief || p.handoff_note || '').trim();
+        const waitAntiImg = mediaArr.length === 0 && p.post_format !== 'text_only' && p.status !== 'posted' && p.next_actor === 'anti';
         return `
           <tr>
             <td style="white-space:nowrap;vertical-align:top;"><span class="ref-code-pill" onclick="copyRefCode('${esc(refTxt)}','${esc(refTxt)}',event)">${esc(refTxt)}</span></td>
@@ -2724,9 +2731,11 @@ const $ = id => document.getElementById(id);
                   <strong style="font-size:13.5px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
                   ${p.post_format === 'video_reels' ? `<span class="pill" style="font-size:10px;color:#fcd34d;">🎬 Reels</span>` : ''}
                   ${mediaArr.length > 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ Album ${mediaArr.length} ảnh</span>` : (mediaArr.length === 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ 1 ảnh</span>` : '')}
+                  ${waitAntiImg ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;" title="Gemini đã viết chữ — đang chờ Anti máy Mac chọn ảnh Eagle gắn lên">🤖 Chờ Anti chọn ảnh</span>` : ''}
                   ${hookOver ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.16);color:#fcd34d;">✂️ Hook ${firstLine.length}/125kt</span>` : ''}
                   ${hasEagleOnly && hasApi ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.16);color:#d8b4fe;" title="Clip/Ảnh đang ở link Eagle cục bộ — đăng qua Chrome Extension">💻 Eagle Local</span>` : ''}
                 </div>
+                ${photoBrief && mediaArr.length === 0 ? `<div style="font-size:11px;color:#ddd6fe;">📸 ${esc(photoBrief.replace(/^📸\s*Đề xuất ảnh\/clip:\s*/i, ''))}</div>` : ''}
                 ${hasLinkInBody ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <span style="font-size:11px;color:#fca5a5;">⚠️ Có Link trong bài chính (dễ bóp reach)</span>
                   <button type="button" class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="stripFbPostLinksToFirstComment('${esc(p.id)}', event)">✂️ Dời Link xuống First Comment</button>
@@ -2746,6 +2755,7 @@ const $ = id => document.getElementById(id);
             <td><span class="pill status-${esc(p.status)}"><span class="status-dot"></span> ${esc(stMeta.label)}</span></td>
             <td style="text-align:right;white-space:nowrap;">
               <div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+                <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="copyFixCommandForAnti('${esc(p.id)}', event)" title="Copy mã bài ${esc(refTxt)} để ném sang Anti sửa chữ hoặc đổi ảnh Eagle">🤖</button>
                 <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="openFbFeedPreviewModal('${esc(p.id)}', event)" title="Xem trước giao diện Feed &amp; điểm cắt Xem thêm 125 ký tự">👁️</button>
                 ${fbChannels.length > 1 ? `<button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;color:#c4b5fd;" onclick="openFbCloneModal('${esc(p.id)}', event)" title="Nhân bản bài này sang các Fanpage khác trong cùng dự án">📋</button>` : ''}
                 ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt</button>` : ''}
@@ -2789,6 +2799,7 @@ const $ = id => document.getElementById(id);
               <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'review' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('review')">Chờ duyệt (${chFilteredPosts.filter(p => p.status === 'review').length})</button>
               <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'approved' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('approved')">Đã duyệt (${chFilteredPosts.filter(p => p.status === 'approved').length})</button>
               <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'posted' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('posted')">Đã đăng (${stCounts.posted})</button>
+              ${stCounts.need_media_anti > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#e9d5ff;border-color:rgba(168,85,247,0.45);" onclick="setFbStatusFilter('need_media_anti')">🤖 Chờ Anti chọn ảnh (${stCounts.need_media_anti})</button>` : ''}
               ${stCounts.link_warn > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#fca5a5;border-color:rgba(239,68,68,0.4);" onclick="setFbStatusFilter('link_warn')">⚠️ Bị kẹt Link (${stCounts.link_warn})</button>` : ''}
             </div>
             <div class="db-tabs-capsule" style="margin:0;">
@@ -4842,17 +4853,39 @@ const $ = id => document.getElementById(id);
       }
 
       if (extraBox) {
+        const curPostObj = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID) || {};
         const angle = ($('docAngleNote')?.value || '').trim();
         const notes = ($('docNotes')?.value || '').trim();
+        const handoff = String(($('docHandoffNote')?.value || curPostObj.handoff_note || '')).trim();
         const purl = ($('docPostUrl')?.value || '').trim();
+        const refTxt = _formatPostRef(curPostObj, prof);
         const lines = [];
+        if (handoff) lines.push(`<div><strong style="color:#e9d5ff;">🤖 Bàn giao / Đề xuất ảnh Anti:</strong> ${esc(handoff)}</div>`);
         if (angle) lines.push(`<div><strong style="color:#c4b5fd;">🎯 Định hướng:</strong> ${esc(angle)}</div>`);
         if (notes) lines.push(`<div><strong style="color:#fcd34d;">📌 Ghi chú duyệt:</strong> ${esc(notes)}</div>`);
         if (purl) lines.push(`<div><strong style="color:#6ee7b7;">🔗 Đã đăng tại:</strong> <a href="${esc(purl)}" target="_blank" style="color:#93c5fd;">${esc(purl)}</a></div>`);
+        if (ACTIVE_DOC_ID && curPostObj.status !== 'posted') {
+          lines.push(`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;"><span style="font-size:11px;color:var(--text-dim);">Cần đổi ảnh Eagle hoặc chỉnh chữ? Ném mã bài sang Anti xử lý:</span><button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;color:#e9d5ff;" onclick="copyFixCommandForAnti('${esc(ACTIVE_DOC_ID)}', event)">🤖 Copy lệnh sửa ${esc(refTxt)}</button></div>`);
+        }
         extraBox.style.display = lines.length ? 'flex' : 'none';
         extraBox.innerHTML = lines.join('');
       }
     }
+
+    window.copyFixCommandForAnti = async (postId, ev = null) => {
+      if (ev) ev.stopPropagation();
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (!p) return;
+      const prof = (STATE.profiles || []).find(x => x.id === p.profile_id);
+      const refTxt = _formatPostRef(p, prof);
+      const msg = `Sửa / chọn lại ảnh từ Eagle cho bài ${refTxt} (${p.title || 'Facebook'}): `;
+      try {
+        await navigator.clipboard.writeText(msg);
+        toast(`🤖 Đã copy lệnh kèm mã ${refTxt} — dán sang Anti trên máy Mac để xử lý ảnh/nội dung!`);
+      } catch (_) {
+        toast(`Mã gửi Anti: ${refTxt}`);
+      }
+    };
 
     function updateDocStudioBadges() {
       const pid = $('docProfile')?.value || '';

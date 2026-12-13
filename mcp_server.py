@@ -436,7 +436,11 @@ TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="hub_batch_create_posts",
-        description="Lên bài hàng loạt cho nhiều Page/Profile cùng lúc trong 1 lần gọi (mỗi phần tử gồm profile_id, platform, title, caption, scheduled_date, scheduled_time, status, owner_agent, next_actor, handoff_note).",
+        description=(
+            "Lên bài hàng loạt (tối đa ~15 bài/mẻ cho 10–100 Page) trong 1 lần gọi. "
+            "Hỗ trợ Facebook: tự tách link xuống `first_comment`, giãn giờ đăng lệch nhau, lưu `photo_brief` (gợi ý ảnh/clip thật cần tìm) "
+            "và tự đẩy `next_actor='anti'` để Anti máy Mac soi Eagle gắn ảnh thật."
+        ),
         input_schema={
             "type": "object",
             "properties": {
@@ -934,8 +938,29 @@ TOOLS: list[types.Tool] = [
                 "scheduled_time": {"type": "string", "description": "HH:MM (mặc định '09:00')"},
                 "status": {"type": "string", "enum": ["draft", "review", "approved"], "description": "Mặc định 'approved' nếu publish_now=true, ngược lại 'review'"},
                 "auto_strip_links": {"type": "boolean", "description": "Mặc định true: tự động rút link trong caption chính dời sang First Comment để chống bóp reach"},
+                "photo_brief": {"type": "string", "description": "Đề xuất ảnh/clip thật cần tìm trong kho Eagle (vd: 'Ca phục hồi mụn sau 7 ngày') để Anti máy Mac tự gắn ảnh"},
+                "next_actor": {"type": "string", "enum": ["anti", "human", "gpt", "done"], "description": "Đặt 'anti' nếu bài chưa có ảnh và cần Anti Mac gắn từ Eagle"},
+                "handoff_note": {"type": "string", "description": "Ghi chú bàn giao cho Anti Mac hoặc Content"},
                 "publish_now": {"type": "boolean", "description": "Đặt true để Server Xeon bắn thẳng lên Facebook qua Graph API (+First Comment) hoặc Extension ngay lập tức"},
                 "schedule_on_meta": {"type": "boolean", "description": "Đặt true để hẹn giờ cứng trực tiếp trên Meta Graph API theo scheduled_date/scheduled_time (yêu cầu >= 10 phút tới)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_get_fb_production_queue",
+        description=(
+            "READ-ONLY cho Quy Trình 100 Fanpage (Gemini Web -> Anti Mac -> Content Hub): "
+            "1 lệnh lấy đủ (1) danh sách Fanpage đang thiếu bài hôm nay kèm Persona + giờ hẹn giãn cách, "
+            "(2) các Hook gần nhất để tránh viết trùng giữa các Page, (3) Skill Facebook, "
+            "và (4) danh sách bài đang thiếu ảnh chờ Anti Mac gắn từ kho Eagle (`media_todo_for_anti`)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "Lọc theo 1 dự án (để trống = quét toàn bộ Fanpage mọi dự án)"},
+                "date_str": {"type": "string", "description": "YYYY-MM-DD (mặc định hôm nay)"},
+                "limit": {"type": "integer", "description": "Số Fanpage tối đa mỗi mẻ (mặc định 25, tối đa 50)"},
             },
             "additionalProperties": False,
         },
@@ -965,6 +990,7 @@ _READ_ONLY_MCP_TOOLS = {
     "hub_list_threads_comments",
     "hub_daily_performance_summary",
     "hub_list_hot_threads",
+    "hub_get_fb_production_queue",
 }
 _DESTRUCTIVE_MCP_TOOLS = {"hub_rollback_skill"}
 
@@ -1512,6 +1538,16 @@ async def _dispatch_async(name: str, args: dict) -> object:
         else:
             eff_title = str(args.get("title") if args.get("title") is not None else ((existing or {}).get("title") or raw_cap[:65] or "Bài Facebook")).strip()
             eff_status = str(args.get("status") or ("approved" if (publish_now or sched_meta) else ((existing or {}).get("status") or "review")))
+            photo_brief = str(args.get("photo_brief") or prev_pm.get("photo_brief") or "").strip()
+            if photo_brief:
+                prev_pm["photo_brief"] = photo_brief
+            handoff_note = str(args.get("handoff_note") or (existing or {}).get("handoff_note") or "").strip()
+            if not handoff_note and photo_brief:
+                handoff_note = f"📸 Đề xuất ảnh/clip: {photo_brief}"
+            next_actor = str(args.get("next_actor") or (existing or {}).get("next_actor") or "").strip()
+            has_media = bool((existing or {}).get("media") or (existing or {}).get("image_path") or (existing or {}).get("eagle_id"))
+            if not next_actor and not has_media and str(args.get("post_format") or (existing or {}).get("post_format") or "image_single") != "text_only" and not (publish_now or sched_meta):
+                next_actor = "anti"
             post = hub.upsert_post(
                 profile_id=prof["id"],
                 platform_name="fb",
@@ -1527,6 +1563,8 @@ async def _dispatch_async(name: str, args: dict) -> object:
                 scheduled_time=str(args.get("scheduled_time") or (existing or {}).get("scheduled_time") or "09:00"),
                 status=eff_status,
                 owner_agent="gpt",
+                next_actor=next_actor,
+                handoff_note=handoff_note,
                 platform_meta=prev_pm,
                 post_id=existing["id"] if existing else "",
             )
@@ -1571,6 +1609,13 @@ async def _dispatch_async(name: str, args: dict) -> object:
             "publish_results": publish_results,
         }
 
+    if name == "hub_get_fb_production_queue":
+        return hub.get_fb_production_queue(
+            profile_id=str(args.get("profile_id") or ""),
+            date_str=str(args.get("date_str") or ""),
+            limit=int(args.get("limit") or 25),
+        )
+
     if name == "hub_chrome_command":
         cmd = hub.enqueue_ext_command(
             action=args["action"],
@@ -1612,7 +1657,9 @@ server = Server(
         "(1) Các tool đọc (readOnlyHint=true) chạy tự động không cần xin phép — hãy đọc Skill/Profile/Hot Threads gọn trong 1 lượt. "
         "(2) Khi tạo hoặc đăng bài Threads, LUÔN dùng `hub_one_shot_threads_post` (1 lệnh gộp duy nhất vừa lưu bài vừa bắn `inject_post` đăng lên máy Mac nếu `publish_now=true`). "
         "TUYỆT ĐỐI KHÔNG BAO GIỜ chia nhỏ thành chuỗi `switch_channel` -> `inspect_dom` -> `click_or_type` để tự gõ từng ô trên trình duyệt! "
-        "(3) Khi soạn nhiều câu trả lời Hot Threads, LUÔN dùng `hub_batch_save_hot_thread_replies` để lưu toàn bộ 3–4 câu trong 1 lệnh duy nhất."
+        "(3) Khi soạn nhiều câu trả lời Hot Threads, LUÔN dùng `hub_batch_save_hot_thread_replies` để lưu toàn bộ 3–4 câu trong 1 lệnh duy nhất. "
+        "(4) Với Facebook quy mô nhiều Fanpage (10–100 Page): gọi `hub_get_fb_production_queue` trước để lấy đúng Fanpage thiếu lịch + Persona + Hook tránh trùng; "
+        "sau đó gọi 1 lần `hub_batch_create_posts` (tối đa ~15 bài/mẻ) kèm `first_comment` chứa Link, `photo_brief` mô tả ảnh thật cần lấy, và `next_actor='anti'` để Anti máy Mac tự soi Eagle gắn ảnh rồi chuyển Content duyệt."
     ),
     on_list_tools=list_tools,
     on_call_tool=call_tool,
@@ -5280,6 +5327,19 @@ async def api_fb_audit_post(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_fb_production_queue(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = request.query_params.get("profile_id", "").strip()
+    date_str = request.query_params.get("date", "").strip()
+    limit = int(request.query_params.get("limit", 25) or 25)
+    if pid and not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền truy cập Dự án này."}, status_code=403)
+    res = await asyncio.to_thread(hub.get_fb_production_queue, pid, date_str, limit)
+    return JSONResponse(res)
+
+
 async def api_threads_ai_config(request):
     user, err = _require_user(request)
     if err:
@@ -5343,6 +5403,7 @@ routes = [
     Route("/api/fb/wall-slots", api_fb_wall_slots, methods=["POST"]),
     Route("/api/fb/clone-pages", api_fb_clone_pages, methods=["POST"]),
     Route("/api/fb/audit", api_fb_audit_post, methods=["POST"]),
+    Route("/api/fb/production-queue", api_fb_production_queue, methods=["GET"]),
     Route("/api/ext/summary", api_ext_summary, methods=["GET"]),
     Route("/api/threads/comments", api_threads_comments_list, methods=["GET"]),
     Route("/api/threads/comments/ingest", api_threads_comments_ingest, methods=["POST"]),

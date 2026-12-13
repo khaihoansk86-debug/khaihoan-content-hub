@@ -1297,6 +1297,7 @@ def _hydrate_post(row: sqlite3.Row) -> dict[str, Any]:
         "thread_part_media": [x if isinstance(x, list) else [] for x in t_pmedia] if isinstance(t_pmedia, list) else [],
         "topic_tag": str(pmeta.get("topic_tag") or "").strip().lstrip("#"),
         "first_comment": str(pmeta.get("first_comment") or ""),
+        "photo_brief": str(pmeta.get("photo_brief") or ""),
         "video_script": str(pmeta.get("video_script") or ""),
         "slide_notes": [str(x) for x in s_notes] if isinstance(s_notes, list) else [],
         "fb_graph_post_id": str(pmeta.get("fb_graph_post_id") or ""),
@@ -1397,6 +1398,8 @@ def _normalize_platform_meta(raw: dict[str, Any] | None, caption: str = "") -> d
         out["topic_tag"] = str(raw.get("topic_tag") or "").strip().lstrip("#")
     if "first_comment" in raw:
         out["first_comment"] = str(raw.get("first_comment") or "").strip()
+    if "photo_brief" in raw:
+        out["photo_brief"] = str(raw.get("photo_brief") or "").strip()
     if "video_script" in raw:
         out["video_script"] = str(raw.get("video_script") or "").strip()
     if isinstance(raw.get("slide_notes"), list):
@@ -3610,30 +3613,71 @@ def batch_create_posts(
     default_assignee: str = "",
     db_path: Path = DB_PATH,
 ) -> list[dict[str, Any]]:
+    import re as _re
+
     created = []
-    for it in items:
+    for idx, it in enumerate(items):
+        plat = str(it.get("platform") or "fb").strip().lower()
+        pmeta = dict(it.get("platform_meta")) if isinstance(it.get("platform_meta"), dict) else {}
+        cap = str(it.get("caption") or "").strip()
+        fc = str(it.get("first_comment") or pmeta.get("first_comment") or "").strip()
+        photo_brief = str(it.get("photo_brief") or pmeta.get("photo_brief") or "").strip()
+
+        if plat == "fb" and cap and it.get("auto_strip_links", True):
+            urls_found = _re.findall(r"https?://\S+", cap)
+            if urls_found:
+                cleaned_cap = cap
+                for u in urls_found:
+                    cleaned_cap = cleaned_cap.replace(u, "")
+                cap = _re.sub(r"\n{3,}", "\n\n", cleaned_cap).strip()
+                if not fc:
+                    fc = f"👉 Xem chi tiết / Đặt lịch tại đây: {urls_found[0]}"
+                elif urls_found[0] not in fc:
+                    fc = f"{fc}\n{urls_found[0]}".strip()
+
+        if fc:
+            pmeta["first_comment"] = fc
+        if photo_brief:
+            pmeta["photo_brief"] = photo_brief
+
+        handoff_note = str(it.get("handoff_note") or "").strip()
+        if not handoff_note and photo_brief:
+            handoff_note = f"📸 Đề xuất ảnh/clip: {photo_brief}"
+
+        has_media = bool(it.get("media") or it.get("image_path") or it.get("eagle_id"))
+        fmt = str(it.get("post_format") or "single_image").strip()
+        next_actor = str(it.get("next_actor") or "").strip()
+        eff_status = str(it.get("status") or "draft").strip()
+        if plat == "fb" and not has_media and fmt != "text_only" and not next_actor and eff_status in ("draft", "review"):
+            next_actor = "anti"
+
+        stime = str(it.get("scheduled_time") or "").strip()
+        if not stime:
+            base_min = 8 * 60 + 30 + (idx * 7) % 180
+            stime = f"{base_min // 60:02d}:{base_min % 60:02d}"
+
         res = upsert_post(
             profile_id=it["profile_id"],
-            platform_name=it["platform"],
+            platform_name=plat,
             channel_id=it.get("channel_id", ""),
             title=it.get("title", ""),
-            caption=it.get("caption", ""),
+            caption=cap,
             pillar=it.get("pillar", "knowledge"),
-            post_format=it.get("post_format", "single_image"),
+            post_format=fmt,
             image_path=it.get("image_path", ""),
             media=it.get("media"),
             scheduled_date=it.get("scheduled_date", ""),
-            scheduled_time=it.get("scheduled_time", "09:00"),
-            status=it.get("status", "draft"),
+            scheduled_time=stime,
+            status=eff_status,
             owner_agent=it.get("owner_agent", default_owner),
             assignee_id=it.get("assignee_id", default_assignee),
             notes=it.get("notes", ""),
-            next_actor=it.get("next_actor", ""),
-            handoff_note=it.get("handoff_note", ""),
+            next_actor=next_actor,
+            handoff_note=handoff_note,
             angle_note=it.get("angle_note", ""),
             cluster_id=it.get("cluster_id", ""),
             cluster_topic=it.get("cluster_topic", ""),
-            platform_meta=it.get("platform_meta"),
+            platform_meta=pmeta,
             db_path=db_path,
         )
         created.append(res)
@@ -5444,6 +5488,107 @@ def clone_fb_post_to_pages(
     return {"ok": True, "source_post_id": src["id"], "cluster_id": cid, "created_count": len(created), "posts": created}
 
 
+def get_fb_production_queue(
+    profile_id: str = "",
+    date_str: str = "",
+    limit: int = 25,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    100-Page FB Batch Queue Scanner (Gemini Web -> Anti Mac -> Content Hub):
+    - Lists active Fanpages missing scheduled FB content on `date_str` with Persona + staggered times.
+    - Lists FB drafts waiting for Anti Mac to match & upload real Eagle photos (`media_todo_for_anti`).
+    - Exposes recent hooks (`anti_duplicate_hooks`) so Gemini Web never writes identical copy across Fanpages.
+    """
+    sdate = (date_str or "").strip() or dt.date.today().isoformat()
+    profs = [get_profile(profile_id, db_path=db_path)] if profile_id else list_profiles(db_path=db_path)
+    all_fb_posts = [p for p in list_posts(profile_id=profile_id, db_path=db_path) if p["platform"] == "fb"]
+    day_fb_posts = [p for p in all_fb_posts if p.get("scheduled_date") == sdate]
+
+    missing_pages: list[dict[str, Any]] = []
+    idx_slot = 0
+    for pr in profs:
+        fb_chs = [c for c in (pr.get("channels") or []) if c.get("platform") == "fb" and c.get("active", True)]
+        pr_day = [p for p in day_fb_posts if p["profile_id"] == pr["id"]]
+        for ch in fb_chs:
+            cid = str(ch.get("id") or "")
+            covered = any(
+                p.get("channel_id") == cid or (len(fb_chs) == 1 and not p.get("channel_id"))
+                for p in pr_day
+            )
+            if covered:
+                continue
+            mins = 8 * 60 + 30 + (idx_slot * 7) % 180
+            missing_pages.append({
+                "profile_id": pr["id"],
+                "profile_name": pr["name"],
+                "eagle_tag": pr.get("eagle_tag", ""),
+                "brand_voice": (pr.get("brand_voice") or "")[:240],
+                "channel_id": cid,
+                "channel_name": ch.get("name", ""),
+                "persona": ch.get("persona", ""),
+                "has_token": bool(ch.get("has_token") and ch.get("page_id")),
+                "suggested_date": sdate,
+                "suggested_time": f"{mins // 60:02d}:{mins % 60:02d}",
+            })
+            idx_slot += 1
+
+    prof_map = {pr["id"]: pr for pr in profs}
+    ch_name_map = {
+        str(c.get("id") or ""): c.get("name", "")
+        for pr in profs
+        for c in (pr.get("channels") or [])
+    }
+
+    media_todo: list[dict[str, Any]] = []
+    for p in all_fb_posts:
+        has_media = bool(p.get("media") or p.get("image_path") or p.get("eagle_id"))
+        if has_media or p.get("post_format") == "text_only" or p.get("status") == "posted":
+            continue
+        if p.get("next_actor") == "anti" or p.get("status") == "draft":
+            pmeta = p.get("platform_meta") if isinstance(p.get("platform_meta"), dict) else {}
+            pr_obj = prof_map.get(p["profile_id"], {})
+            media_todo.append({
+                "id": p["id"],
+                "ref_code": f"#{p['ref_code']}" if p.get("ref_code") else p["id"],
+                "profile_id": p["profile_id"],
+                "eagle_tag": pr_obj.get("eagle_tag", ""),
+                "channel_id": p.get("channel_id", ""),
+                "channel_name": ch_name_map.get(p.get("channel_id", ""), "Fanpage"),
+                "title": p.get("title", ""),
+                "caption_preview": (p.get("caption") or "").replace("\n", " ")[:150],
+                "photo_brief": str(pmeta.get("photo_brief") or p.get("handoff_note") or "").strip(),
+                "scheduled_date": p.get("scheduled_date", ""),
+                "scheduled_time": p.get("scheduled_time", ""),
+                "status": p.get("status", "draft"),
+                "next_actor": p.get("next_actor", ""),
+            })
+
+    recent_fb = sorted([p for p in all_fb_posts if (p.get("caption") or "").strip()], key=lambda x: x.get("updated_at", ""), reverse=True)[:25]
+    anti_dup_hooks = [
+        {
+            "ref_code": f"#{p['ref_code']}" if p.get("ref_code") else p["id"],
+            "channel_name": ch_name_map.get(p.get("channel_id", ""), "FB"),
+            "hook_preview": (p.get("caption") or "").strip().splitlines()[0][:100],
+        }
+        for p in recent_fb
+    ]
+    fb_skills = [
+        {"id": s["id"], "name": s["name"], "rules": s.get("rules"), "prompt_guide": s.get("prompt_guide", "")}
+        for s in list_platform_skills(platform_name="fb", db_path=db_path)
+    ]
+    lim = max(1, min(int(limit or 25), 50))
+    return {
+        "date": sdate,
+        "missing_pages_total": len(missing_pages),
+        "missing_pages": missing_pages[:lim],
+        "media_todo_total": len(media_todo),
+        "media_todo_for_anti": media_todo[:lim],
+        "anti_duplicate_hooks": anti_dup_hooks,
+        "fb_skills": fb_skills,
+    }
+
+
 def sync_facebook_insights_via_graph_api(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
     """Pull exact Followers & Likes via Meta Graph API for all tokenized FB Fanpages in a project."""
     pid, _, raw_chs = _get_raw_profile_channels(profile_id, db_path=db_path)
@@ -6107,6 +6252,107 @@ def cross_post_video_to_fb_reels(
         )
         created.append(reel_post)
     return {"ok": True, "source_post_id": src["id"], "cluster_id": cid, "created_count": len(created), "posts": created}
+
+
+def get_fb_production_queue(
+    profile_id: str = "",
+    date_str: str = "",
+    limit: int = 25,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    100-Page FB Batch Queue Scanner (Gemini Web -> Anti Mac -> Content Hub):
+    - Lists active Fanpages missing scheduled FB content on `date_str` with Persona + staggered times.
+    - Lists FB drafts waiting for Anti Mac to match & upload real Eagle photos (`media_todo_for_anti`).
+    - Exposes recent hooks (`anti_duplicate_hooks`) so Gemini Web never writes identical copy across Fanpages.
+    """
+    sdate = (date_str or "").strip() or dt.date.today().isoformat()
+    profs = [get_profile(profile_id, db_path=db_path)] if profile_id else list_profiles(db_path=db_path)
+    all_fb_posts = [p for p in list_posts(profile_id=profile_id, db_path=db_path) if p["platform"] == "fb"]
+    day_fb_posts = [p for p in all_fb_posts if p.get("scheduled_date") == sdate]
+
+    missing_pages: list[dict[str, Any]] = []
+    idx_slot = 0
+    for pr in profs:
+        fb_chs = [c for c in (pr.get("channels") or []) if c.get("platform") == "fb" and c.get("active", True)]
+        pr_day = [p for p in day_fb_posts if p["profile_id"] == pr["id"]]
+        for ch in fb_chs:
+            cid = str(ch.get("id") or "")
+            covered = any(
+                p.get("channel_id") == cid or (len(fb_chs) == 1 and not p.get("channel_id"))
+                for p in pr_day
+            )
+            if covered:
+                continue
+            mins = 8 * 60 + 30 + (idx_slot * 7) % 180
+            missing_pages.append({
+                "profile_id": pr["id"],
+                "profile_name": pr["name"],
+                "eagle_tag": pr.get("eagle_tag", ""),
+                "brand_voice": (pr.get("brand_voice") or "")[:240],
+                "channel_id": cid,
+                "channel_name": ch.get("name", ""),
+                "persona": ch.get("persona", ""),
+                "has_token": bool(ch.get("has_token") and ch.get("page_id")),
+                "suggested_date": sdate,
+                "suggested_time": f"{mins // 60:02d}:{mins % 60:02d}",
+            })
+            idx_slot += 1
+
+    prof_map = {pr["id"]: pr for pr in profs}
+    ch_name_map = {
+        str(c.get("id") or ""): c.get("name", "")
+        for pr in profs
+        for c in (pr.get("channels") or [])
+    }
+
+    media_todo: list[dict[str, Any]] = []
+    for p in all_fb_posts:
+        has_media = bool(p.get("media") or p.get("image_path") or p.get("eagle_id"))
+        if has_media or p.get("post_format") == "text_only" or p.get("status") == "posted":
+            continue
+        if p.get("next_actor") == "anti" or p.get("status") == "draft":
+            pmeta = p.get("platform_meta") if isinstance(p.get("platform_meta"), dict) else {}
+            pr_obj = prof_map.get(p["profile_id"], {})
+            media_todo.append({
+                "id": p["id"],
+                "ref_code": f"#{p['ref_code']}" if p.get("ref_code") else p["id"],
+                "profile_id": p["profile_id"],
+                "eagle_tag": pr_obj.get("eagle_tag", ""),
+                "channel_id": p.get("channel_id", ""),
+                "channel_name": ch_name_map.get(p.get("channel_id", ""), "Fanpage"),
+                "title": p.get("title", ""),
+                "caption_preview": (p.get("caption") or "").replace("\n", " ")[:150],
+                "photo_brief": str(pmeta.get("photo_brief") or p.get("handoff_note") or "").strip(),
+                "scheduled_date": p.get("scheduled_date", ""),
+                "scheduled_time": p.get("scheduled_time", ""),
+                "status": p.get("status", "draft"),
+                "next_actor": p.get("next_actor", ""),
+            })
+
+    recent_fb = sorted([p for p in all_fb_posts if (p.get("caption") or "").strip()], key=lambda x: x.get("updated_at", ""), reverse=True)[:25]
+    anti_dup_hooks = [
+        {
+            "ref_code": f"#{p['ref_code']}" if p.get("ref_code") else p["id"],
+            "channel_name": ch_name_map.get(p.get("channel_id", ""), "FB"),
+            "hook_preview": (p.get("caption") or "").strip().splitlines()[0][:100],
+        }
+        for p in recent_fb
+    ]
+    fb_skills = [
+        {"id": s["id"], "name": s["name"], "rules": s.get("rules"), "prompt_guide": s.get("prompt_guide", "")}
+        for s in list_platform_skills(platform_name="fb", db_path=db_path)
+    ]
+    lim = max(1, min(int(limit or 25), 50))
+    return {
+        "date": sdate,
+        "missing_pages_total": len(missing_pages),
+        "missing_pages": missing_pages[:lim],
+        "media_todo_total": len(media_todo),
+        "media_todo_for_anti": media_todo[:lim],
+        "anti_duplicate_hooks": anti_dup_hooks,
+        "fb_skills": fb_skills,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -7115,6 +7361,24 @@ def get_workbench_snapshot(actor: str = "", db_path: Path = DB_PATH) -> dict[str
         turn_counts[na] = turn_counts.get(na, 0) + 1
 
     my_turn = [p for p in posts if p.get("next_actor") == actor] if actor else []
+    prof_map = {pr["id"]: pr for pr in profiles}
+    media_todo = []
+    for p in posts:
+        has_media = bool(p.get("media") or p.get("image_path") or p.get("eagle_id"))
+        if has_media or p.get("post_format") == "text_only" or p.get("status") == "posted":
+            continue
+        if p.get("next_actor") == "anti":
+            pmeta = p.get("platform_meta") if isinstance(p.get("platform_meta"), dict) else {}
+            media_todo.append({
+                "id": p["id"],
+                "ref_code": f"#{p['ref_code']}" if p.get("ref_code") else p["id"],
+                "platform": p.get("platform", "fb"),
+                "profile_id": p["profile_id"],
+                "eagle_tag": (prof_map.get(p["profile_id"]) or {}).get("eagle_tag", ""),
+                "title": p.get("title", ""),
+                "photo_brief": str(pmeta.get("photo_brief") or p.get("handoff_note") or "").strip(),
+                "caption_preview": (p.get("caption") or "").replace("\n", " ")[:140],
+            })
     recent_results = sorted(posts, key=lambda x: x.get("updated_at", ""), reverse=True)[:15]
     unread_msgs = read_agent_messages(recipient=actor or "", unread_only=True, limit=20, db_path=db_path)
 
@@ -7122,6 +7386,7 @@ def get_workbench_snapshot(actor: str = "", db_path: Path = DB_PATH) -> dict[str
         "actor": actor or "all",
         "turn_counts": turn_counts,
         "my_turn_tasks": my_turn,
+        "media_todo_for_anti": media_todo[:40],
         "recent_results": recent_results,
         "brief_today": {
             "date": brief["date"],
