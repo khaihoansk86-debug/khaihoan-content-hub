@@ -92,7 +92,7 @@ async function pingTab(tabId) {
   });
 }
 
-async function sendTabMessage(tabId, msg) {
+async function sendTabMessageRaw(tabId, msg) {
   return new Promise((resolve, reject) => {
     try {
       chrome.tabs.sendMessage(tabId, msg, resp => {
@@ -103,6 +103,37 @@ async function sendTabMessage(tabId, msg) {
       reject(e);
     }
   });
+}
+
+async function sendTabMessage(tabId, msg) {
+  try {
+    return await sendTabMessageRaw(tabId, msg);
+  } catch (err) {
+    const em = String(err?.message || err);
+    if (/Receiving end does not exist|Could not establish connection/i.test(em)) {
+      try {
+        const tab = await chrome.tabs.get(tabId);
+        const u = tab?.url || "";
+        if (/^https?:\/\/[^/]*(facebook\.com|instagram\.com|threads\.(com|net)|tiktok\.com|gemini\.google\.com)/i.test(u)) {
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            files: [
+              "drivers/common.js",
+              "drivers/fb.js",
+              "drivers/threads.js",
+              "drivers/ig.js",
+              "drivers/tiktok.js",
+              "drivers/gemini.js",
+              "content.js",
+            ],
+          });
+          await waitMs(400);
+          return await sendTabMessageRaw(tabId, msg);
+        }
+      } catch (_) {}
+    }
+    throw err;
+  }
 }
 
 async function waitForTabComplete(tabId, timeoutMs = 12000) {
