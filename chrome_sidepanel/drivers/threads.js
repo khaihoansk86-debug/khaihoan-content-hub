@@ -493,7 +493,36 @@
     };
   }
 
+  let _injectBusy = false;
+  let _lastInjectSig = "";
+  let _lastInjectAt = 0;
+
+  async function resetOpenComposerDialog() {
+    const existing = document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]');
+    if (!existing) return false;
+    const dlg = existing.closest('div[role="dialog"]') || document;
+    const cancelBtn = clickExactDialogButton(["cancel", "hủy", "đóng", "close"], dlg);
+    if (cancelBtn) {
+      await C.waitMs(550);
+      // Confirm "Discard" / "Bỏ" if Threads asks to discard draft
+      const confirmDlg = [...document.querySelectorAll('div[role="dialog"]')].pop() || document;
+      clickExactDialogButton(["discard", "bỏ", "xóa bản nháp", "delete", "don't save", "không lưu"], confirmDlg);
+      await C.waitMs(650);
+      return true;
+    }
+    return false;
+  }
+
   async function injectPost({ caption, media_files, auth_token, platform_meta, auto_submit = false }) {
+    const sig = `${String(caption || "").trim().slice(0, 120)}|${(platform_meta?.thread_parts || []).length}|${(media_files || []).length}`;
+    if (_injectBusy) {
+      return { success: false, submitted: false, error: "Đang có 1 lệnh đăng bài Threads chạy song song — đã chặn để chống đăng trùng." };
+    }
+    if (auto_submit && sig === _lastInjectSig && (Date.now() - _lastInjectAt) < 20000) {
+      return { success: false, submitted: false, error: "Bài giống hệt vừa được gửi cách đây dưới 20 giây — đã chặn để chống đăng đúp." };
+    }
+    _injectBusy = true;
+    try {
     const notes = [];
     const sel = await C.getSelectors("threads");
     const boxSels = sel.textbox_selectors || [
@@ -501,6 +530,11 @@
       'div[role="textbox"][contenteditable="true"]',
       'div[contenteditable="true"]',
     ];
+    // Always close any leftover composer dialog so new text NEVER appends onto old draft!
+    const clearedOld = await resetOpenComposerDialog();
+    if (clearedOld) {
+      notes.push("✓ Đã đóng khung soạn bài cũ để tránh dán chồng chữ.");
+    }
     if (!document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]')) {
       const openHit = qFallback(sel.composer_open_selectors, document);
       if (openHit) {
@@ -637,7 +671,11 @@
       }
     }
 
+    const expectedMediaCount = (Array.isArray(media_files) ? media_files.length : 0)
+      + normalizedParts.reduce((acc, p) => acc + (Array.isArray(p.media_files) ? p.media_files.length : 0), 0);
+
     // Wait for image/video clip upload & Post button enabled BEFORE submitting!
+    let mediaReadyOk = true;
     if (totalMediaAttached > 0 && C.waitForMediaReady) {
       const dialogRoot = document.querySelector('div[role="dialog"]') || document;
       const waitRes = await C.waitForMediaReady(dialogRoot, {
@@ -648,7 +686,8 @@
       if (waitRes.ready) {
         notes.push(`✓ ${anyVideoAttached ? "Video clip" : "Ảnh"} đã tải lên xong (${sec}s), sẵn sàng đăng.`);
       } else {
-        notes.push(`⚠ Quá thời gian chờ upload ${anyVideoAttached ? "video" : "ảnh"} (${sec}s) — kiểm tra preview trước khi đăng.`);
+        mediaReadyOk = false;
+        notes.push(`⚠ Quá thời gian chờ upload ${anyVideoAttached ? "video" : "ảnh"} (${sec}s) — đã chặn tự bấm Post để tránh mất ảnh/clip.`);
       }
     }
 
@@ -656,7 +695,10 @@
     let postedUrl = "";
     let driftDom = null;
     const ownAccBefore = detectAccountName("ok");
-    if (auto_submit || platform_meta?.auto_submit) {
+    const wantSubmit = Boolean(auto_submit || platform_meta?.auto_submit);
+    if (wantSubmit && expectedMediaCount > 0 && (totalMediaAttached < expectedMediaCount || !mediaReadyOk)) {
+      notes.push(`⚠ Chặn tự bấm Post: yêu cầu ${expectedMediaCount} file media nhưng chỉ nạp xong ${totalMediaAttached} file (mediaReady=${mediaReadyOk}).`);
+    } else if (wantSubmit) {
       await C.waitMs(700);
       const dialogRoot = document.querySelector('div[role="dialog"]') || document;
       const postBtn = clickExactDialogButton(sel.dialog_post_texts || ["post", "đăng"], dialogRoot, sel.dialog_post_selectors);
@@ -665,6 +707,8 @@
         const stillOpen = Boolean(document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]'));
         submitted = !stillOpen;
         if (submitted) {
+          _lastInjectSig = sig;
+          _lastInjectAt = Date.now();
           // Capture "View / Xem" toast link or newest own post link so Hub gets real post_url!
           for (let attempt = 0; attempt < 4 && !postedUrl; attempt++) {
             const toastLink = document.querySelector('[role="alert"] a[href*="/post/"], [role="status"] a[href*="/post/"]');
@@ -697,16 +741,20 @@
       }
     }
     return {
-      success: true,
+      success: !(expectedMediaCount > 0 && totalMediaAttached < expectedMediaCount),
       platform: "threads",
       submitted,
       ...(postedUrl ? { post_url: postedUrl } : {}),
       media_count: totalMediaAttached,
+      expected_media_count: expectedMediaCount,
       has_video: anyVideoAttached,
       parts_count: 1 + normalizedParts.length,
       notes,
       ...(driftDom ? { dom: driftDom } : {}),
     };
+    } finally {
+      _injectBusy = false;
+    }
   }
 
   window.CHDrivers.threads = {
