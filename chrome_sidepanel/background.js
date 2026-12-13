@@ -1139,7 +1139,14 @@ async function openGeminiForThreadsChannel(cfg, opts = {}) {
   }
   if (matchedProf?.id) profileId = matchedProf.id;
   if (matchedProf?.name) profileName = matchedProf.name;
-  if (!channelId && matchedCh?.id) channelId = matchedCh.id;
+  // ALWAYS prefer canonical Server channel_id (e.g. ch_threads_khsk) over local profile_channels slug
+  // (e.g. ch_threads__nhathuockhaihoan_skinca), otherwise posts disappear from Hub channel filter!
+  if (matchedCh?.id) {
+    channelId = matchedCh.id;
+  } else if (channelId && profiles.length) {
+    const existsOnServer = profiles.some(p => (p.channels || []).some(c => c.id === channelId));
+    if (!existsOnServer) channelId = "";
+  }
   if (!handle && matchedCh?.name) {
     handle = matchedCh.name.startsWith("@") ? matchedCh.name : ("@" + matchedCh.name);
   }
