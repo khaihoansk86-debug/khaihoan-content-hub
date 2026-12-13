@@ -1666,7 +1666,15 @@ def _require_user(request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
 # ---------------------------------------------------------------------------
 
 async def ui_index(request):
-    return HTMLResponse(DASHBOARD_HTML.read_text(encoding="utf-8"))
+    return HTMLResponse(
+        DASHBOARD_HTML.read_text(encoding="utf-8"),
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+            "CDN-Cache-Control": "no-store",
+            "Cloudflare-CDN-Cache-Control": "no-store",
+            "Pragma": "no-cache",
+        },
+    )
 
 
 async def api_health(request):

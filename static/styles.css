@@ -585,7 +585,7 @@
     .notion-table-wrap {
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
-      overflow: hidden;
+      overflow-x: auto;
       background: var(--bg-surface);
       box-shadow: var(--shadow-md);
     }
@@ -1283,6 +1283,8 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
       border-bottom: 1px solid var(--border);
       padding-bottom: 8px;
       font-size: 12px;
@@ -1296,6 +1298,13 @@
       align-items: center;
       gap: 8px;
       font-size: 12px;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+
+    .char-counter > * {
+      white-space: nowrap;
+      flex-shrink: 0;
     }
 
     .char-badge {
@@ -1307,6 +1316,7 @@
       color: var(--text);
       font-size: 11.5px;
       font-weight: 600;
+      white-space: nowrap;
     }
 
     .char-badge.warning {

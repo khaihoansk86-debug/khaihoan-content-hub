@@ -4261,7 +4261,7 @@ const $ = id => document.getElementById(id);
           <td style="white-space:nowrap;vertical-align:top;">
             <span class="ref-code-pill" title="Bấm để copy số hiệu ${esc(refText)}" onclick="copyRefCode('${esc(refText)}', '${esc(refText)}', event)">${esc(refText)}</span>
           </td>
-          <td style="vertical-align:top;">
+          <td style="vertical-align:top;max-width:410px;min-width:260px;">
             <div style="display:flex;flex-direction:column;gap:6px;cursor:pointer;" onclick="openSidePeek('${p.id}')">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <strong style="font-size:13.5px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
@@ -4949,9 +4949,9 @@ const $ = id => document.getElementById(id);
       post.innerHTML = '';
 
       if (plat === 'threads') {
-        if (lbl) lbl.textContent = '🧵 TẦNG 1 — HOOK MỞ ĐẦU THREADS (TỐI ĐA 500 KÝ TỰ)';
+        if (lbl) lbl.textContent = '🧵 TẦNG 1 — HOOK MỞ ĐẦU THREADS (≤ 500 KT)';
         if (ta) {
-          ta.style.minHeight = '160px';
+          ta.style.minHeight = '105px';
           ta.placeholder = 'Tầng 1 (Hook gây tò mò / quan điểm sắc bén ≤ 500 ký tự)...';
         }
         const parts = Array.isArray(CURRENT_DOC_PLATFORM_META.thread_parts) ? CURRENT_DOC_PLATFORM_META.thread_parts : [];
@@ -5399,7 +5399,9 @@ const $ = id => document.getElementById(id);
 
     window.autoSizeTextarea = (el) => {
       if (!el || el.tagName !== 'TEXTAREA') return;
-      const minH = el.id === 'docCaption' ? 180 : 88;
+      const isThreadsCap = el.id === 'docCaption' && ($('docPlatform')?.value === 'threads');
+      const minH = el.id === 'docCaption' ? (isThreadsCap ? 105 : 150) : 72;
+      el.style.minHeight = minH + 'px';
       el.style.height = 'auto';
       el.style.height = Math.max(minH, el.scrollHeight + 8) + 'px';
     };
@@ -5413,6 +5415,7 @@ const $ = id => document.getElementById(id);
     function _safeRawMediaUrl(raw) {
       const s = String(raw || '').trim();
       if (!s) return '';
+      if (/^[A-Za-z]:\\/.test(s) || /\/api\/image\?path=[A-Za-z](?:%3A|:)/i.test(s)) return '';
       if (s.startsWith('/') || s.startsWith('http://') || s.startsWith('https://') || s.startsWith('data:') || s.startsWith('blob:')) return s;
       return '/api/image?path=' + encodeURIComponent(s);
     }

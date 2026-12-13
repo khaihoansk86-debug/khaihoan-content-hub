@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=9.1">
+  <link rel="stylesheet" href="/static/styles.css?v=9.2">
 </head>
 <body>
 
@@ -589,7 +589,7 @@
               </div>
             </div>
             <div id="docAuditStrip" class="lint-grid" style="margin-bottom:8px;"></div>
-            <textarea id="docCaption" class="notion-textarea-canvas" style="min-height:420px;" placeholder="Nội dung bài đăng..."></textarea>
+            <textarea id="docCaption" class="notion-textarea-canvas" style="min-height:110px;" placeholder="Nội dung bài đăng..."></textarea>
             <div id="docPreviewBox" class="preview-box"></div>
           </div>
 
@@ -1504,7 +1504,7 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=9.1"></script>
+  <script src="/static/js/core_content.js?v=9.2"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=8.0"></script>
   <script src="/static/js/operation.js?v=8.0"></script>
@@ -1604,7 +1604,7 @@
       const total = pendingInbox + hotNew;
       const sbBadge = $('countThreadsOpsSidebar');
       if (sbBadge) {
-        sbBadge.style.display = total > 0 ? 'inline-flex' : 'none';
+        sbBadge.style.display = 'none';
         sbBadge.textContent = String(total);
       }
       const tabBadge = $('threadsLiveTabBadge');
