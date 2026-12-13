@@ -1159,9 +1159,9 @@ async function openGeminiForThreadsChannel(cfg, opts = {}) {
     "",
     "QUY TẮC LÀM VIỆC PHIÊN NÀY:",
     `1. Gọi ngay hub_list_skills (platform="threads"), hub_list_posts (hôm nay) và hub_list_hot_threads của dự án "${profileId}" để nắm đúng giọng văn, lịch bài và Thread nóng mới nhất.`,
-    "2. KHÔNG dùng công cụ vẽ ảnh nội bộ của Gemini để đăng Threads; khi cần ảnh/clip luôn gọi hub_eagle_fetch_images lấy ảnh/clip thật từ kho Eagle (hoặc đăng text-only).",
+    '2. KHÔNG gọi hub_eagle_fetch_images (tránh lỗi kết nối trên Server) và KHÔNG dùng công cụ vẽ ảnh nội bộ của Gemini. Nếu bài cần ảnh/clip thật từ kho Eagle -> lưu bài với status="review", next_actor="anti", và ghi rõ yêu cầu ảnh/clip vào handoff_note để Anti máy Mac tự soi Eagle gắn ảnh hoàn thiện. Nếu bài chỉ cần chữ (text_only) -> đặt status="approved" cho Xeon tự đăng luôn.',
     '3. Mỗi tầng Threads < 480 ký tự, KHÔNG lặp câu Tầng 1 vào thread_parts[0], chỉ gắn đúng 1 topic_tag không có dấu "#".',
-    '4. Lên nhiều bài hẹn giờ -> gọi 1 lần hub_batch_create_posts (status="approved"). Đăng gấp 1 bài -> gọi hub_one_shot_threads_post (publish_now=true). Trả lời nhiều Hot Threads -> gọi hub_batch_save_hot_thread_replies.',
+    '4. Lên nhiều bài hẹn giờ -> gọi 1 lần hub_batch_create_posts. Đăng gấp 1 bài chữ -> gọi hub_one_shot_threads_post (publish_now=true). Trả lời nhiều Hot Threads -> gọi hub_batch_save_hot_thread_replies.',
     "",
     `Hãy tóm tắt ngắn tình trạng hôm nay của ${targetLabel} (bài đang chờ + 3 Hot Thread mới nhất nếu có) rồi chờ tôi chọn chủ đề triển khai!`,
   ].join("\n");
