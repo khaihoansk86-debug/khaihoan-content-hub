@@ -184,7 +184,8 @@
       const scope = (root && document.contains(root)) ? root : (document.querySelector('div[role="dialog"]') || document);
       const bigPreviewImg = [...scope.querySelectorAll("img")].some(img => {
         const r = img.getBoundingClientRect ? img.getBoundingClientRect() : { width: 0, height: 0 };
-        return r.width >= 70 && r.height >= 70;
+        const natOk = Boolean(img.complete && (img.naturalWidth >= 100 || img.naturalHeight >= 100) && !(img.alt || "").toLowerCase().includes("profile picture"));
+        return (r.width >= 70 && r.height >= 70) || natOk;
       });
       const hasPreview = bigPreviewImg || Boolean(
         scope.querySelector('video, img[src^="blob:"], img[src^="data:"], div[aria-label*="Remove" i], button[aria-label*="Remove" i], svg[aria-label*="Remove" i], div[aria-label*="Xóa" i]')

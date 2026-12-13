@@ -153,13 +153,14 @@
         return hit;
       }
     }
-    // 2. Fallback: exact text match (last button inside dialog = submit footer)
-    const targets = texts.map(t => String(t).toLowerCase().trim());
+    // 2. Fallback: exact text match (normalize curly apostrophes like "Don’t save" -> "don't save")
+    const normTxt = s => String(s || "").replace(/[\u2018\u2019\u2032]/g, "'").replace(/\s+/g, " ").trim().toLowerCase();
+    const targets = texts.map(normTxt);
     const btns = [...scope.querySelectorAll('div[role="button"], button')];
     const matches = btns.filter(btn => {
       if (btn.getAttribute("aria-disabled") === "true" || btn.disabled) return false;
       if (C.isVisibleEl && !C.isVisibleEl(btn)) return false;
-      const txt = (btn.innerText || btn.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().toLowerCase();
+      const txt = normTxt(btn.innerText || btn.getAttribute("aria-label") || "");
       return targets.includes(txt);
     });
     const btn = matches.length ? matches[matches.length - 1] : null;
@@ -497,20 +498,45 @@
   let _lastInjectSig = "";
   let _lastInjectAt = 0;
 
+  function getComposerDialog() {
+    const dialogs = [...document.querySelectorAll('div[role="dialog"]')];
+    const withBox = dialogs.find(d => d.querySelector('div[role="textbox"][contenteditable="true"]'));
+    return withBox || dialogs[0] || document;
+  }
+
   async function resetOpenComposerDialog() {
+    let didReset = false;
+    // Step 0: If a "Save / Don't save / Cancel" discard confirmation modal is already open, dismiss it first!
+    for (let pass = 0; pass < 2; pass++) {
+      const topDlg = [...document.querySelectorAll('div[role="dialog"]')].pop();
+      if (!topDlg) break;
+      const discardHit = clickExactDialogButton(
+        ["don't save", "discard", "bỏ", "xóa bản nháp", "không lưu", "discard thread"],
+        topDlg
+      );
+      if (discardHit) {
+        didReset = true;
+        await C.waitMs(600);
+        continue;
+      }
+      break;
+    }
     const existing = document.querySelector('div[role="dialog"] div[role="textbox"][contenteditable="true"]');
-    if (!existing) return false;
+    if (!existing) return didReset;
     const dlg = existing.closest('div[role="dialog"]') || document;
     const cancelBtn = clickExactDialogButton(["cancel", "hủy", "đóng", "close"], dlg);
     if (cancelBtn) {
+      didReset = true;
       await C.waitMs(550);
-      // Confirm "Discard" / "Bỏ" if Threads asks to discard draft
+      // Confirm "Don't save" / "Discard" / "Bỏ" if Threads asks to discard draft
       const confirmDlg = [...document.querySelectorAll('div[role="dialog"]')].pop() || document;
-      clickExactDialogButton(["discard", "bỏ", "xóa bản nháp", "delete", "don't save", "không lưu"], confirmDlg);
+      clickExactDialogButton(
+        ["don't save", "discard", "bỏ", "xóa bản nháp", "delete", "không lưu", "discard thread"],
+        confirmDlg
+      );
       await C.waitMs(650);
-      return true;
     }
-    return false;
+    return didReset;
   }
 
   async function injectPost({ caption, media_files, auth_token, platform_meta, auto_submit = false }) {
@@ -576,7 +602,7 @@
       notes.push(`ℹ Tự tách nội dung >480 ký tự thành ${1 + normalizedParts.length} tầng chuẩn giới hạn Threads.`);
     }
 
-    const dialogRoot0 = document.querySelector('div[role="dialog"]') || document;
+    const dialogRoot0 = getComposerDialog();
     let totalMediaAttached = 0;
     let anyVideoAttached = false;
 
@@ -639,7 +665,7 @@
     for (let i = 0; i < normalizedParts.length; i++) {
       const { text: partText, media_files: partMedia } = normalizedParts[i];
       await C.waitMs(450);
-      const dialogRoot = document.querySelector('div[role="dialog"]') || document;
+      const dialogRoot = getComposerDialog();
       const addBtn = qFallback(sel.add_thread_selectors, dialogRoot)
         || C.clickButtonByText(sel.add_thread_texts || ["add to thread", "thêm vào chuỗi", "add another", "thêm thread"], dialogRoot);
       if (!addBtn) {
@@ -677,7 +703,7 @@
     // Wait for image/video clip upload & Post button enabled BEFORE submitting!
     let mediaReadyOk = true;
     if (totalMediaAttached > 0 && C.waitForMediaReady) {
-      const dialogRoot = document.querySelector('div[role="dialog"]') || document;
+      const dialogRoot = getComposerDialog();
       const waitRes = await C.waitForMediaReady(dialogRoot, {
         hasVideo: anyVideoAttached,
         postBtnTexts: sel.dialog_post_texts || ["post", "đăng"],
@@ -700,7 +726,7 @@
       notes.push(`⚠ Chặn tự bấm Post: yêu cầu ${expectedMediaCount} file media nhưng chỉ nạp xong ${totalMediaAttached} file (mediaReady=${mediaReadyOk}).`);
     } else if (wantSubmit) {
       await C.waitMs(700);
-      const dialogRoot = document.querySelector('div[role="dialog"]') || document;
+      const dialogRoot = getComposerDialog();
       const postBtn = clickExactDialogButton(sel.dialog_post_texts || ["post", "đăng"], dialogRoot, sel.dialog_post_selectors);
       if (postBtn) {
         await C.waitMs(anyVideoAttached ? 2800 : 1800);

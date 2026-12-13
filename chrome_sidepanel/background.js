@@ -747,6 +747,13 @@ async function executeRemoteCommand(cmd, cfg) {
         targetTabId = sw.tab_id;
         await waitForTabComplete(targetTabId, 14000);
         await waitMs(2400);
+      } else if (curTab && !curTab.active) {
+        // Bring target composer tab to foreground so Chrome never clamps setTimeout to 60s during media upload!
+        try {
+          await chrome.tabs.update(targetTabId, { active: true });
+          if (curTab.windowId) await chrome.windows.update(curTab.windowId, { focused: true }).catch(() => {});
+          await waitMs(450);
+        } catch (_) {}
       }
     }
     const msgAction = action === "run_platform_script" ? "RUN_PLATFORM_SCRIPT" : (action === "schedule_post" ? "SCHEDULE_POST" : "INJECT_POST");
