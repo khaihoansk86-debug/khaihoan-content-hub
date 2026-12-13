@@ -2714,23 +2714,26 @@ const $ = id => document.getElementById(id);
         const stMeta = STATUS_MAP[p.status] || { label: p.status };
         const mediaArr = Array.isArray(p.media) ? p.media : [];
         const hasEagleOnly = mediaArr.some(m => (m.eagle_id || String(m.url || '').startsWith('eagle://')) && !String(m.url || '').includes('/api/media/'));
+        const fbMediaGalleryHtml = _renderInlineMediaGalleryHtml(p, { size: 108, maxHeight: 136 });
         return `
           <tr>
-            <td style="white-space:nowrap;"><span class="ref-code-pill" onclick="copyRefCode('${esc(refTxt)}','${esc(refTxt)}',event)">${esc(refTxt)}</span></td>
-            <td>
-              <div style="cursor:pointer;" onclick="openSidePeek('${esc(p.id)}')">
+            <td style="white-space:nowrap;vertical-align:top;"><span class="ref-code-pill" onclick="copyRefCode('${esc(refTxt)}','${esc(refTxt)}',event)">${esc(refTxt)}</span></td>
+            <td style="vertical-align:top;">
+              <div style="cursor:pointer;display:flex;flex-direction:column;gap:7px;" onclick="openSidePeek('${esc(p.id)}')">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <strong style="font-size:13px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
+                  <strong style="font-size:13.5px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
                   ${p.post_format === 'video_reels' ? `<span class="pill" style="font-size:10px;color:#fcd34d;">🎬 Reels</span>` : ''}
-                  ${mediaArr.length > 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ Album ${mediaArr.length}</span>` : (mediaArr.length === 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ 1 ảnh</span>` : '')}
+                  ${mediaArr.length > 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ Album ${mediaArr.length} ảnh</span>` : (mediaArr.length === 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ 1 ảnh</span>` : '')}
                   ${hookOver ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.16);color:#fcd34d;">✂️ Hook ${firstLine.length}/125kt</span>` : ''}
                   ${hasEagleOnly && hasApi ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.16);color:#d8b4fe;" title="Clip/Ảnh đang ở link Eagle cục bộ — đăng qua Chrome Extension">💻 Eagle Local</span>` : ''}
                 </div>
-                ${hasLinkInBody ? `<div style="display:flex;align-items:center;gap:6px;margin-top:3px;flex-wrap:wrap;">
+                ${hasLinkInBody ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <span style="font-size:11px;color:#fca5a5;">⚠️ Có Link trong bài chính (dễ bóp reach)</span>
                   <button type="button" class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="stripFbPostLinksToFirstComment('${esc(p.id)}', event)">✂️ Dời Link xuống First Comment</button>
                 </div>` : ''}
-                <div style="font-size:11.5px;color:var(--text-dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:360px;">${esc(rawCap.replace(/\s+/g, ' ').slice(0, 95) || '(Chưa có nội dung)')}</div>
+                ${fbMediaGalleryHtml}
+                <div class="ws-full-body" style="color:#e2e8f0;">${esc(rawCap.trim() || '(Chưa có nội dung)')}</div>
+                ${fc ? `<div class="ws-tier-block" style="border-left-color:#38bdf8;background:rgba(56,189,248,0.08);color:#bae6fd;"><strong>💬 First Comment:</strong>\n${esc(fc)}</div>` : ''}
               </div>
             </td>
             <td><span style="font-size:12px;color:var(--text-muted);" title="${esc(ch ? ch.name : '')}">${esc(ch ? _compactChannelName(ch.name, 24) : 'Fanpage mặc định')}</span></td>
@@ -4246,29 +4249,31 @@ const $ = id => document.getElementById(id);
       const refText = _formatPostRef(p, prof);
       const pillarName = PILLAR_MAP[p.pillar] || 'Chuyên môn';
       const pillarClass = `pillar-${p.pillar || 'knowledge'}`;
-      const firstMedia = (p.media && p.media[0]) || null;
-      const thumbSrc = firstMedia
-        ? (firstMedia.thumb_url || firstMedia.url || (firstMedia.path ? `/api/image?path=${encodeURIComponent(firstMedia.path)}` : ''))
-        : (p.image_path ? `/api/image?path=${encodeURIComponent(p.image_path)}` : '');
-      const thumbHtml = thumbSrc
-        ? (firstMedia?.type === 'video' && !firstMedia?.thumb_url
-            ? `<span style="font-size:16px;" title="Video">🎬</span>`
-            : `<img src="${thumbSrc}" class="table-thumb" alt="" onerror="this.style.display='none'" onclick="event.stopPropagation(); window.open('${thumbSrc}', '_blank')">`)
-        : (firstMedia?.type === 'video' ? `<span style="font-size:16px;" title="Video">🎬</span>` : `<span style="font-size:18px;">📄</span>`);
+      const allMedia = _resolvePostAllMediaItems(p);
+      const mediaHtml = _renderInlineMediaGalleryHtml(p, { size: 84, maxHeight: 108 });
+      const pm = p.platform_meta || {};
+      const thParts = (p.platform === 'threads' && Array.isArray(pm.thread_parts)) ? pm.thread_parts.filter(Boolean) : [];
+      const topicTag = String(pm.topic_tag || '').trim();
+      const capFull = String(p.caption || '').trim();
       const assigneeName = uMap[p.assignee_id] || p.owner_agent || '—';
       return `
         <tr data-id="${p.id}">
-          <td style="white-space:nowrap;">
+          <td style="white-space:nowrap;vertical-align:top;">
             <span class="ref-code-pill" title="Bấm để copy số hiệu ${esc(refText)}" onclick="copyRefCode('${esc(refText)}', '${esc(refText)}', event)">${esc(refText)}</span>
           </td>
-          <td>
-            <div class="table-title-cell" onclick="openSidePeek('${p.id}')">
-              ${thumbHtml}
-              <span>${esc(p.title || 'Chưa có tiêu đề')}</span>
-              ${p.cluster_id ? `<span class="cluster-pill" title="${esc(p.cluster_topic || p.cluster_id)}">🧬 ${esc(p.cluster_id)}</span>` : ''}
-              ${(p.platform === 'threads' && p.platform_meta && Array.isArray(p.platform_meta.thread_parts) && p.platform_meta.thread_parts.filter(Boolean).length) ? `<span class="pill" style="font-size:10px;padding:1px 5px;">🧵 +${p.platform_meta.thread_parts.filter(Boolean).length} tầng</span>` : ''}
-              ${(p.media && p.media.length > 1) ? `<span class="pill" style="font-size:10px;padding:1px 5px;">+${p.media.length} media</span>` : ''}
-              <span class="open-row-btn" onclick="event.stopPropagation(); openDuplicateModal('${p.id}')" title="Nhân bản bài này"><i data-lucide="copy" style="width:11px;height:11px;"></i></span>
+          <td style="vertical-align:top;">
+            <div style="display:flex;flex-direction:column;gap:6px;cursor:pointer;" onclick="openSidePeek('${p.id}')">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong style="font-size:13.5px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
+                ${p.cluster_id ? `<span class="cluster-pill" title="${esc(p.cluster_topic || p.cluster_id)}">🧬 ${esc(p.cluster_id)}</span>` : ''}
+                ${topicTag ? `<span class="pill" style="font-size:10px;padding:1px 6px;background:rgba(59,130,246,0.16);color:#93c5fd;">🏷️ ${esc(topicTag)}</span>` : ''}
+                ${thParts.length ? `<span class="pill" style="font-size:10px;padding:1px 6px;">🧵 ${thParts.length + 1} tầng</span>` : ''}
+                ${allMedia.length ? `<span class="pill" style="font-size:10px;padding:1px 6px;color:#93c5fd;">🖼️ ${allMedia.length} media</span>` : ''}
+                <span class="open-row-btn" onclick="event.stopPropagation(); openDuplicateModal('${p.id}')" title="Nhân bản bài này"><i data-lucide="copy" style="width:11px;height:11px;"></i></span>
+              </div>
+              ${mediaHtml}
+              ${capFull ? `<div class="ws-full-body" style="color:#e2e8f0;font-size:12.5px;">${esc(capFull)}</div>` : ''}
+              ${thParts.map((pt, idx) => `<div class="ws-tier-block" style="font-size:12px;"><strong>↳ Tầng ${idx + 2}:</strong> ${esc(String(pt || '').trim())}</div>`).join('')}
             </div>
           </td>
           <td><span style="font-size:12.5px;color:var(--text-muted);font-weight:500;">${esc(prof.name)}</span></td>
@@ -4408,11 +4413,10 @@ const $ = id => document.getElementById(id);
                      ondrop="onColDrop(event, '${col.key}')">
                   ${colPosts.map(p => {
                     const prof = pMap[p.profile_id] || { name: p.profile_id };
-                    const firstM = (p.media && p.media[0]) || null;
-                    const kbThumbSrc = firstM?.thumb_url || (firstM?.type !== 'video' && firstM?.url) || (p.image_path ? `/api/image?path=${encodeURIComponent(p.image_path)}` : '');
-                    const thumb = kbThumbSrc
-                      ? `<img src="${kbThumbSrc}" class="kanban-card-thumb" onerror="this.style.display='none'" onclick="openSidePeek('${p.id}')">`
-                      : '';
+                    const kbMediaHtml = _renderInlineMediaGalleryHtml(p, { size: 112, maxHeight: 165, fullWidthSingle: true });
+                    const kbCap = String(p.caption || '').trim();
+                    const kbParts = (p.platform === 'threads' && Array.isArray((p.platform_meta || {}).thread_parts))
+                      ? p.platform_meta.thread_parts.filter(Boolean) : [];
                     return `
                       <div class="kanban-card" 
                            draggable="true" 
@@ -4425,10 +4429,12 @@ const $ = id => document.getElementById(id);
                           </span>
                           <span style="font-size:11px;color:var(--text-dim);">${esc(p.scheduled_date.slice(5))} ${esc(p.scheduled_time || '')}</span>
                         </div>
-                        ${thumb}
+                        ${kbMediaHtml}
                         <div class="kanban-card-title" onclick="openSidePeek('${p.id}')">
-                          ${esc(p.title || p.caption.slice(0, 50) || 'Chưa có tiêu đề')}
+                          ${esc(p.title || 'Chưa có tiêu đề')}
                         </div>
+                        ${kbCap ? `<div class="ws-full-body" style="font-size:12px;color:#cbd5e1;cursor:pointer;" onclick="openSidePeek('${p.id}')">${esc(kbCap)}</div>` : ''}
+                        ${kbParts.map((pt, idx) => `<div class="ws-tier-block" style="font-size:11.5px;padding:5px 8px;cursor:pointer;" onclick="openSidePeek('${p.id}')"><strong>↳ Tầng ${idx + 2}:</strong> ${esc(String(pt || '').trim())}</div>`).join('')}
                         <div class="kanban-card-meta">
                           <span>${esc(prof.name)}</span>
                           <div class="kanban-card-actions">
@@ -4649,8 +4655,12 @@ const $ = id => document.getElementById(id);
       const prof = STATE.profiles.find(x => x.id === profileId);
       const channels = _sortChannelsLogical((prof?.channels || []).filter(c => c.active !== false), []);
 
-      // Auto-lock to the single channel of currentPlat if post didn't have channel_id yet
+      // Auto-lock to the single channel of currentPlat if post didn't have valid channel_id yet
       let targetVal = selectedChannelId || '';
+      if (targetVal && !targetVal.startsWith('__plat__:') && !channels.some(c => c.id === targetVal)) {
+        // Stale or unknown channel_id: never fall back to empty/FB; keep post's real platform!
+        targetVal = '';
+      }
       if (!targetVal && channels.length) {
         const samePlat = channels.filter(c => c.platform === currentPlat);
         if (samePlat.length === 1) targetVal = samePlat[0].id;
@@ -4899,6 +4909,7 @@ const $ = id => document.getElementById(id);
       const rawPm = (p.platform_meta && typeof p.platform_meta === 'object') ? p.platform_meta : {};
       CURRENT_DOC_PLATFORM_META = {
         thread_parts: Array.isArray(rawPm.thread_parts) ? [...rawPm.thread_parts] : [],
+        thread_part_media: Array.isArray(rawPm.thread_part_media) ? rawPm.thread_part_media.map(slot => Array.isArray(slot) ? [...slot] : []) : [],
         topic_tag: String(rawPm.topic_tag || ''),
         first_comment: String(rawPm.first_comment || ''),
         video_script: String(rawPm.video_script || ''),
@@ -4913,6 +4924,7 @@ const $ = id => document.getElementById(id);
       updateCharCounter();
       updateDocStudioBadges();
       loadPostComments(p.id);
+      requestAnimationFrame(() => autoSizeDocTextareas());
     }
 
     let CURRENT_DOC_PLATFORM_META = { thread_parts: [], first_comment: '', video_script: '', slide_notes: [] };
@@ -4964,10 +4976,11 @@ const $ = id => document.getElementById(id);
               const pMedias = Array.isArray(partMediaArr[idx]) ? partMediaArr[idx] : [];
               const thumbsHtml = pMedias.map((m, mIdx) => {
                 const u = m.thumb_url || m.url || '';
-                const isV = m.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(u);
+                const playU = m.url || u;
+                const isV = m.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(playU);
                 return `
-                  <div style="position:relative;width:54px;height:54px;border-radius:6px;overflow:hidden;border:1px solid var(--border);background:#0c0e15;">
-                    ${isV ? `<video src="${esc(u)}" muted preload="metadata" style="width:100%;height:100%;object-fit:cover;"></video>` : `<img src="${esc(u)}" alt="" style="width:100%;height:100%;object-fit:cover;">`}
+                  <div style="position:relative;width:104px;height:104px;border-radius:7px;overflow:hidden;border:1px solid var(--border);background:#090b10;display:flex;align-items:center;justify-content:center;">
+                    ${isV ? `<video src="${esc(playU)}" muted preload="metadata" style="max-width:100%;max-height:100%;object-fit:contain;"></video>` : `<img src="${esc(u)}" alt="" style="max-width:100%;max-height:100%;object-fit:contain;cursor:zoom-in;" onclick="openMediaLightbox('${esc(playU)}', '${esc(m.filename || '')}')">`}
                     <button type="button" onclick="removeThreadPartMedia(${idx}, ${mIdx})" style="position:absolute;top:2px;right:2px;background:rgba(0,0,0,0.75);color:#fca5a5;border:none;border-radius:4px;font-size:10px;padding:0 4px;cursor:pointer;">✕</button>
                   </div>
                 `;
@@ -4985,7 +4998,7 @@ const $ = id => document.getElementById(id);
                       <button type="button" class="btn-notion danger" style="padding:1px 6px;font-size:10.5px;" onclick="removeThreadChainPart(${idx})" title="Xóa tầng này">✕</button>
                     </span>
                   </div>
-                  <textarea class="native-block-textarea" rows="3" placeholder="Nội dung nối tiếp Tầng ${idx + 2} (≤ 500 ký tự — mẹo: Tầng 1 viết Hook chữ thuần, Tầng 2 thả ảnh minh họa + phân tích)..." oninput="onThreadPartInput(${idx}, this.value)">${esc(txt || '')}</textarea>
+                  <textarea class="native-block-textarea" rows="3" placeholder="Nội dung nối tiếp Tầng ${idx + 2} (≤ 500 ký tự — mẹo: Tầng 1 viết Hook chữ thuần, Tầng 2 thả ảnh minh họa + phân tích)..." oninput="onThreadPartInput(${idx}, this.value); autoSizeTextarea(this)">${esc(txt || '')}</textarea>
                   ${pMedias.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">${thumbsHtml}</div>` : ''}
                 </div>
               `;
@@ -5359,14 +5372,111 @@ const $ = id => document.getElementById(id);
       return `${m}:${r}`;
     }
 
+    window.openMediaLightbox = (url, caption = '') => {
+      if (!url) return;
+      const bd = $('wsLightboxBackdrop');
+      const img = $('wsLightboxImg');
+      const cap = $('wsLightboxCaption');
+      const openNew = $('wsLightboxOpenNew');
+      if (!bd || !img) {
+        window.open(url, '_blank');
+        return;
+      }
+      img.src = url;
+      if (cap) cap.textContent = caption || 'Xem ảnh gốc 100%';
+      if (openNew) openNew.href = url;
+      bd.classList.add('open');
+    };
+
+    window.closeMediaLightbox = () => {
+      const bd = $('wsLightboxBackdrop');
+      if (bd) bd.classList.remove('open');
+    };
+
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') closeMediaLightbox();
+    });
+
+    window.autoSizeTextarea = (el) => {
+      if (!el || el.tagName !== 'TEXTAREA') return;
+      const minH = el.id === 'docCaption' ? 180 : 88;
+      el.style.height = 'auto';
+      el.style.height = Math.max(minH, el.scrollHeight + 8) + 'px';
+    };
+
+    window.autoSizeDocTextareas = () => {
+      const cap = $('docCaption');
+      if (cap) autoSizeTextarea(cap);
+      document.querySelectorAll('#docPlatformPostMount textarea, #docPlatformPreMount textarea').forEach(ta => autoSizeTextarea(ta));
+    };
+
+    function _safeRawMediaUrl(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      if (s.startsWith('/') || s.startsWith('http://') || s.startsWith('https://') || s.startsWith('data:') || s.startsWith('blob:')) return s;
+      return '/api/image?path=' + encodeURIComponent(s);
+    }
+
+    function _resolvePostAllMediaItems(p) {
+      const out = [];
+      const seen = new Set();
+      const pushOne = (m) => {
+        if (!m) return;
+        let thumb = m.thumb_url ? _safeRawMediaUrl(m.thumb_url) : '';
+        let play = m.url ? _safeRawMediaUrl(m.url) : '';
+        if (!play && m.path) play = _safeRawMediaUrl(m.path);
+        if (!thumb && m.type !== 'video') thumb = play;
+        if (!thumb && m.eagle_id) thumb = `http://127.0.0.1:8897/_local/eagle/thumb?id=${encodeURIComponent(m.eagle_id)}`;
+        if (!play && m.eagle_id) play = `http://127.0.0.1:8897/_local/eagle/file?id=${encodeURIComponent(m.eagle_id)}`;
+        const key = play || thumb;
+        if (!key || seen.has(key)) return;
+        seen.add(key);
+        const isVid = m.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(play);
+        out.push({ thumb: thumb || play, play: play || thumb, isVid, filename: m.filename || m.eagle_id || 'Media' });
+      };
+      (Array.isArray(p?.media) ? p.media : []).forEach(pushOne);
+      const pm = (p?.platform_meta && Array.isArray(p.platform_meta.thread_part_media)) ? p.platform_meta.thread_part_media : [];
+      pm.forEach(slot => (Array.isArray(slot) ? slot : []).forEach(pushOne));
+      if (!out.length && p?.image_path) {
+        const u = _safeRawMediaUrl(p.image_path);
+        if (u) out.push({ thumb: u, play: u, isVid: /\.(mp4|mov|webm|m4v)(\?|$)/i.test(u), filename: p.title || 'Media' });
+      }
+      return out;
+    }
+
+    function _renderInlineMediaGalleryHtml(p, opts = {}) {
+      const items = _resolvePostAllMediaItems(p);
+      if (!items.length) return '';
+      const size = opts.size || 96;
+      const maxH = opts.maxHeight || 132;
+      if (opts.fullWidthSingle && items.length === 1) {
+        const it = items[0];
+        return it.isVid
+          ? `<div class="ws-inline-media-tile" style="width:100%;max-height:${maxH}px;" onclick="event.stopPropagation(); window.open('${esc(it.play)}','_blank')"><video src="${esc(it.play)}" muted preload="metadata" style="max-height:${maxH}px;"></video><span class="p1b-media-badge">▶ CLIP</span></div>`
+          : `<div class="ws-inline-media-tile" style="width:100%;max-height:${maxH}px;" onclick="event.stopPropagation(); openMediaLightbox('${esc(it.play)}','${esc(it.filename)}')"><img src="${esc(it.thumb)}" alt="" loading="lazy" style="max-height:${maxH}px;" onerror="this.parentElement.style.display='none'"></div>`;
+      }
+      return `<div class="ws-inline-media-grid">
+        ${items.map((it, idx) => it.isVid
+          ? `<div class="ws-inline-media-tile" style="width:${size}px;height:${size}px;" onclick="event.stopPropagation(); window.open('${esc(it.play)}','_blank')" title="${esc(it.filename)}">
+               <video src="${esc(it.play)}" muted preload="metadata"></video>
+               <span class="p1b-media-badge">▶ #${idx + 1}</span>
+             </div>`
+          : `<div class="ws-inline-media-tile" style="width:${size}px;max-height:${maxH}px;min-height:${Math.min(size, 76)}px;" onclick="event.stopPropagation(); openMediaLightbox('${esc(it.play)}','${esc(it.filename)}')" title="Bấm phóng to: ${esc(it.filename)}">
+               <img src="${esc(it.thumb)}" alt="" loading="lazy" style="max-height:${maxH}px;" onerror="this.parentElement.style.display='none'">
+               ${items.length > 1 ? `<span class="p1b-media-badge">${idx + 1}/${items.length}</span>` : ''}
+             </div>`
+        ).join('')}
+      </div>`;
+    }
+
     function _resolveMediaThumbSrc(m) {
       if (!m) return '';
-      if (m.thumb_url) return m.thumb_url;
+      if (m.thumb_url) return _safeRawMediaUrl(m.thumb_url);
       if (m.eagle_id && m.source === 'eagle_local') {
         return `http://127.0.0.1:8897/_local/eagle/thumb?id=${encodeURIComponent(m.eagle_id)}`;
       }
-      if (m.type !== 'video' && m.url) return m.url;
-      if (m.type !== 'video' && m.path) return '/api/image?path=' + encodeURIComponent(m.path);
+      if (m.type !== 'video' && m.url) return _safeRawMediaUrl(m.url);
+      if (m.type !== 'video' && m.path) return _safeRawMediaUrl(m.path);
       return '';
     }
 
@@ -5375,8 +5485,8 @@ const $ = id => document.getElementById(id);
       if (m.eagle_id && m.source === 'eagle_local') {
         return `http://127.0.0.1:8897/_local/eagle/file?id=${encodeURIComponent(m.eagle_id)}`;
       }
-      if (m.url) return m.url;
-      if (m.path) return '/api/image?path=' + encodeURIComponent(m.path);
+      if (m.url) return _safeRawMediaUrl(m.url);
+      if (m.path) return _safeRawMediaUrl(m.path);
       if (m.external_url) return m.external_url;
       return '';
     }
@@ -5408,93 +5518,74 @@ const $ = id => document.getElementById(id);
       }
 
       if (ACTIVE_MEDIA_IDX >= CURRENT_DOC_MEDIA.length) ACTIVE_MEDIA_IDX = 0;
-      const cur = CURRENT_DOC_MEDIA[ACTIVE_MEDIA_IDX] || CURRENT_DOC_MEDIA[0];
 
-      // 1. Render Active Visual / Video Stage
-      if (stage && cur) {
-        const isVid = cur.type === 'video';
-        const playSrc = _resolveMediaPlayableSrc(cur);
-        const thumbSrc = _resolveMediaThumbSrc(cur);
-        const durTxt = _fmtDuration(cur.duration);
-        const eagleDeepLink = cur.eagle_link || (cur.eagle_id ? `eagle://item/${cur.eagle_id}` : '');
-        const metaBar = `
-          <div style="position:absolute;bottom:0;left:0;right:0;padding:5px 9px;background:linear-gradient(transparent,rgba(0,0,0,0.82));display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;color:#e4e4e7;pointer-events:auto;">
-            <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-              ${isVid ? '🎬' : '🖼️'} ${esc(cur.filename || cur.eagle_id || 'Media')}${durTxt ? ` · ${durTxt}` : ''}
-            </span>
-            <span style="display:inline-flex;gap:6px;flex-shrink:0;">
-              ${eagleDeepLink ? `<a href="${esc(eagleDeepLink)}" style="color:#93c5fd;text-decoration:none;font-weight:600;" title="Mở trực tiếp file gốc trong ứng dụng Eagle">🦅 Mở Eagle</a>` : ''}
-              ${cur.external_url ? `<a href="${esc(cur.external_url)}" target="_blank" style="color:#93c5fd;text-decoration:none;font-weight:600;">Mở link ↗</a>` : ''}
-            </span>
+      // 1. Render ALL attached images/videos cleanly in full uncropped view (1-col large for 1 item, 2-col full grid for 2+ items)
+      if (stage) {
+        const singleColCls = CURRENT_DOC_MEDIA.length === 1 ? 'single-col' : '';
+        stage.innerHTML = `
+          <div class="media-stage-grid ${singleColCls}">
+            ${CURRENT_DOC_MEDIA.map((cur, idx) => {
+              const isVid = cur.type === 'video';
+              const playSrc = _resolveMediaPlayableSrc(cur);
+              const thumbSrc = _resolveMediaThumbSrc(cur);
+              const durTxt = _fmtDuration(cur.duration);
+              const eagleDeepLink = cur.eagle_link || (cur.eagle_id ? `eagle://item/${cur.eagle_id}` : '');
+              const imgUrl = playSrc || thumbSrc;
+              let visualHtml = '';
+              if (cur.source === 'external_link' && cur.external_url && !/\.(mp4|mov|webm|m4v)(\?|$)/i.test(cur.external_url)) {
+                visualHtml = `
+                  <div style="padding:20px 12px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:7px;">
+                    <span style="font-size:24px;">🎬</span>
+                    <div style="font-size:12px;font-weight:600;color:var(--text);word-break:break-all;">${esc(cur.filename || cur.external_url)}</div>
+                    <a href="${esc(cur.external_url)}" target="_blank" class="btn-notion primary" style="text-decoration:none;padding:4px 10px;font-size:11px;">Mở xem Video ngoài ↗</a>
+                  </div>
+                `;
+              } else if (isVid) {
+                visualHtml = `
+                  <video src="${esc(playSrc)}" ${thumbSrc ? `poster="${esc(thumbSrc)}"` : ''} controls playsinline preload="metadata"
+                    onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';"></video>
+                  <div style="display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:14px;text-align:center;width:100%;">
+                    ${thumbSrc ? `<img src="${esc(thumbSrc)}" alt="" style="max-height:200px;border-radius:6px;" onerror="this.style.display='none'">` : '<span style="font-size:24px;">🎬</span>'}
+                    <div style="font-size:11px;color:#fcd34d;font-weight:600;">🦅 Video gốc trong Eagle${durTxt ? ` (${durTxt})` : ''}</div>
+                    ${eagleDeepLink ? `<a href="${esc(eagleDeepLink)}" class="btn-notion" style="text-decoration:none;padding:3px 9px;font-size:11px;">🦅 Mở Eagle</a>` : ''}
+                  </div>
+                `;
+              } else {
+                visualHtml = `
+                  <img src="${esc(imgUrl)}" alt="" onclick="openMediaLightbox('${esc(imgUrl)}', '${esc(cur.filename || cur.eagle_id || 'Ảnh bài viết')}')"
+                    onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+                  <div style="display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:18px 12px;text-align:center;">
+                    <span style="font-size:22px;">🖼️</span>
+                    <div style="font-size:11.5px;color:var(--text-muted);font-weight:600;">${esc(_compactChannelName(cur.filename || 'File nằm trên máy Content', 30))}</div>
+                    ${eagleDeepLink ? `<a href="${esc(eagleDeepLink)}" class="btn-notion" style="text-decoration:none;padding:3px 9px;font-size:11px;">🦅 Mở Eagle</a>` : ''}
+                  </div>
+                `;
+              }
+              return `
+                <div class="media-stage-item">
+                  <div class="media-stage-item-visual">${visualHtml}</div>
+                  <div class="media-stage-item-footer">
+                    <span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(cur.filename || cur.eagle_id || '')}">
+                      ${isVid ? '🎬' : `#${idx + 1}`} ${esc(_compactChannelName(cur.filename || cur.eagle_id || 'Media', 26))}${durTxt ? ` · ${durTxt}` : ''}
+                    </span>
+                    <span style="display:inline-flex;gap:6px;align-items:center;flex-shrink:0;">
+                      ${!isVid && imgUrl ? `<button type="button" class="btn-notion" style="padding:1px 6px;font-size:10.5px;" onclick="openMediaLightbox('${esc(imgUrl)}', '${esc(cur.filename || '')}')">🔍 Phóng to</button>` : ''}
+                      ${eagleDeepLink ? `<a href="${esc(eagleDeepLink)}" style="color:#93c5fd;text-decoration:none;font-weight:600;" title="Mở file gốc trong Eagle">🦅</a>` : ''}
+                      <button type="button" class="btn-notion danger" style="padding:1px 6px;font-size:10.5px;" onclick="removeMediaAt(${idx})" title="Gỡ file này">✕</button>
+                    </span>
+                  </div>
+                </div>
+              `;
+            }).join('')}
           </div>
         `;
-
-        if (cur.source === 'external_link' && cur.external_url && !/\.(mp4|mov|webm|m4v)(\?|$)/i.test(cur.external_url)) {
-          stage.innerHTML = `
-            <div style="padding:26px 16px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px;">
-              <span style="font-size:26px;">🎬</span>
-              <div style="font-size:12.5px;font-weight:600;color:var(--text);max-width:280px;word-break:break-all;">${esc(cur.filename || cur.external_url)}</div>
-              <a href="${esc(cur.external_url)}" target="_blank" class="btn-notion primary" style="text-decoration:none;padding:5px 12px;font-size:11.5px;">Mở xem Video ngoài ↗</a>
-            </div>
-          `;
-        } else if (isVid) {
-          stage.innerHTML = `
-            <video src="${esc(playSrc)}" ${thumbSrc ? `poster="${esc(thumbSrc)}"` : ''} controls playsinline preload="metadata"
-              onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';"></video>
-            <div style="display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;padding:18px;text-align:center;width:100%;">
-              ${thumbSrc ? `<img src="${esc(thumbSrc)}" alt="" style="max-height:230px;border-radius:6px;cursor:default;" onerror="this.style.display='none'">` : '<span style="font-size:28px;">🎬</span>'}
-              <div style="font-size:11.5px;color:#fcd34d;font-weight:600;">🦅 Video gốc nằm trong Eagle trên máy Content${durTxt ? ` (${durTxt})` : ''}</div>
-              <div style="font-size:11px;color:var(--text-dim);">${esc(cur.filename || eagleDeepLink)}</div>
-              ${eagleDeepLink ? `<a href="${esc(eagleDeepLink)}" class="btn-notion" style="text-decoration:none;padding:4px 10px;font-size:11px;">🦅 Mở trong Eagle</a>` : ''}
-            </div>
-          `;
-        } else {
-          const imgUrl = playSrc || thumbSrc;
-          stage.innerHTML = `
-            <div style="position:relative;width:100%;display:flex;align-items:center;justify-content:center;">
-              <img src="${esc(imgUrl)}" alt="" onclick="window.open('${esc(imgUrl)}', '_blank')"
-                onerror="this.parentElement.style.display='none'; if(this.parentElement.nextElementSibling) this.parentElement.nextElementSibling.style.display='flex';">
-              ${metaBar}
-            </div>
-            <div style="display:none;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:24px 16px;text-align:center;">
-              <span style="font-size:24px;">🖼️</span>
-              <div style="font-size:12px;color:var(--text-muted);font-weight:600;">${esc(_compactChannelName(cur.filename || 'File nằm trên máy Content', 34))}</div>
-              <div style="font-size:11px;color:var(--text-dim);">File ảnh gốc nằm trên máy Content (Eagle). Mở từ máy Content để xem hoặc gắn lại từ Kho Eagle.</div>
-              ${eagleDeepLink ? `<a href="${esc(eagleDeepLink)}" class="btn-notion" style="text-decoration:none;padding:4px 10px;font-size:11px;">🦅 Mở trong Eagle</a>` : ''}
-            </div>
-          `;
-        }
       }
       _syncAutoDocFormat();
       renderDocReadonlyInfoBar();
 
-      // 2. Render Thumbnail Strip (always shown when >= 1 item so user can reorder/delete or switch slides)
-      if (wrap && grid) {
-        wrap.style.display = 'flex';
-        grid.innerHTML = CURRENT_DOC_MEDIA.map((m, idx) => {
-          const isVid = m.type === 'video';
-          const thumbSrc = _resolveMediaThumbSrc(m);
-          const shortFile = _compactChannelName(m.filename || m.eagle_id || 'Media', 18);
-          const isAct = idx === ACTIVE_MEDIA_IDX;
-          return `
-            <div class="media-thumb-box ${isAct ? 'active-slide' : ''}" title="${esc(m.filename || m.eagle_link || '')}" onclick="selectActiveMediaSlide(${idx})" style="cursor:pointer;">
-              ${thumbSrc
-                ? `<img src="${esc(thumbSrc)}" alt="" onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
-                   <div class="media-broken-fallback" style="display:none;">
-                     <span style="font-size:15px;">${isVid ? '🎬' : '🖼️'}</span>
-                     <span style="word-break:break-word;line-height:1.2;">${esc(shortFile)}</span>
-                   </div>`
-                : `<div class="media-broken-fallback">
-                     <span style="font-size:16px;">${isVid ? '🎬' : '🖼️'}</span>
-                     <span style="word-break:break-word;line-height:1.2;">${esc(shortFile)}</span>
-                   </div>`
-              }
-              <span class="media-type-tag">${isVid ? '🎬 VID' : '#' + (idx + 1)}</span>
-              <button type="button" class="media-remove-btn" onclick="event.stopPropagation(); removeMediaAt(${idx})" title="Gỡ file này">✕</button>
-            </div>
-          `;
-        }).join('');
-      }
+      // Hide redundant bottom strip since every image is now displayed cleanly in full above
+      if (wrap) wrap.style.display = 'none';
+      if (grid) grid.innerHTML = '';
     }
 
     window.uploadPostMedia = async files => {
@@ -5574,7 +5665,9 @@ const $ = id => document.getElementById(id);
     };
 
     function updateCharCounter() {
-      const cap = $('docCaption').value || '';
+      const capEl = $('docCaption');
+      if (capEl) autoSizeTextarea(capEl);
+      const cap = capEl?.value || '';
       const plat = $('docPlatform').value || 'fb';
       const len = cap.length;
       const badge = $('charCountBadge');

@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=8.0">
+  <link rel="stylesheet" href="/static/styles.css?v=9.1">
 </head>
 <body>
 
@@ -1412,25 +1412,44 @@
       padding-bottom: 10px; border-bottom: 1px solid var(--border);
     }
     .p1b-wall-row {
-      display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 12px; align-items: start;
-      padding: 10px 12px; background: #0d1018; border: 1px solid rgba(255,255,255,0.07);
-      border-radius: 10px; transition: border-color 0.15s ease;
+      display: grid; grid-template-columns: 196px minmax(0, 1fr) auto; gap: 14px; align-items: start;
+      padding: 13px 14px; background: #0d1018; border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 11px; transition: border-color 0.15s ease;
     }
-    .p1b-wall-row:hover { border-color: rgba(96,165,250,0.38); }
+    @media (max-width: 900px) {
+      .p1b-wall-row { grid-template-columns: 1fr; }
+    }
+    .p1b-wall-row:hover { border-color: rgba(96,165,250,0.42); }
+    .p1b-media-wrap {
+      display: grid; gap: 6px; width: 100%;
+    }
+    .p1b-media-wrap.multi {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
     .p1b-media-thumb {
-      width: 72px; height: 72px; border-radius: 8px; overflow: hidden; position: relative;
-      background: #181c2a; border: 1px solid rgba(255,255,255,0.08);
+      width: 100%; min-height: 110px; max-height: 220px; border-radius: 8px; overflow: hidden; position: relative;
+      background: #090b10; border: 1px solid rgba(255,255,255,0.1);
       display: flex; align-items: center; justify-content: center; color: var(--text-dim); font-size: 11px; font-weight: 700;
+      cursor: zoom-in;
     }
-    .p1b-media-thumb img, .p1b-media-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .p1b-media-wrap.multi .p1b-media-thumb {
+      min-height: 82px; max-height: 108px;
+    }
+    .p1b-media-thumb img, .p1b-media-thumb video {
+      max-width: 100%; max-height: 216px; width: auto; height: auto; object-fit: contain; display: block;
+    }
+    .p1b-media-wrap.multi .p1b-media-thumb img,
+    .p1b-media-wrap.multi .p1b-media-thumb video {
+      max-height: 104px;
+    }
     .p1b-media-badge {
-      position: absolute; bottom: 3px; right: 3px; font-size: 9px; font-weight: 700;
-      padding: 1px 4px; border-radius: 4px; background: rgba(0,0,0,0.75); color: #fff;
+      position: absolute; bottom: 4px; right: 4px; font-size: 9.5px; font-weight: 700;
+      padding: 1px 5px; border-radius: 4px; background: rgba(0,0,0,0.78); color: #fff;
     }
     .p1b-tier2-box {
-      margin-top: 5px; padding: 5px 9px; border-left: 2px solid #818cf8;
-      background: rgba(99,102,241,0.08); border-radius: 0 6px 6px 0;
-      font-size: 11.5px; color: #c7d2fe; line-height: 1.45;
+      margin-top: 6px; padding: 7px 10px; border-left: 2.5px solid #818cf8;
+      background: rgba(99,102,241,0.09); border-radius: 0 7px 7px 0;
+      font-size: 12.5px; color: #e0e7ff; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
     }
     .p1b-inbox-split-row {
       display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 12px;
@@ -1485,7 +1504,7 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=9.0"></script>
+  <script src="/static/js/core_content.js?v=9.1"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=8.0"></script>
   <script src="/static/js/operation.js?v=8.0"></script>
@@ -1807,23 +1826,45 @@
     function _resolvePostMediaPreview(p) {
       const mList = Array.isArray(p.media) ? p.media : [];
       const partMedia = Array.isArray((p.platform_meta || {}).thread_part_media) ? p.platform_meta.thread_part_media.flat() : [];
-      const combined = [...mList, ...partMedia];
-      const first = combined[0] || null;
-      if (first) {
-        const rawUrl = first.thumb_url || first.url || (first.path ? `/api/image?path=${encodeURIComponent(first.path)}` : '');
-        const isVid = first.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(rawUrl);
-        if (rawUrl) {
-          if (isVid) {
-            return `<div class="p1b-media-thumb"><video src="${p1bEsc(rawUrl)}" muted preload="metadata"></video><span class="p1b-media-badge">▶ CLIP</span></div>`;
-          }
-          return `<div class="p1b-media-thumb"><img src="${p1bEsc(rawUrl)}" alt="media" loading="lazy">${combined.length > 1 ? `<span class="p1b-media-badge">+${combined.length}</span>` : ''}</div>`;
+      const combined = [];
+      const seen = new Set();
+      const pushM = (m) => {
+        if (!m) return;
+        let rawUrl = m.thumb_url || m.url || '';
+        if (!rawUrl && m.path) {
+          rawUrl = (m.path.startsWith('/') || m.path.startsWith('http')) ? m.path : `/api/image?path=${encodeURIComponent(m.path)}`;
         }
+        if (!rawUrl && m.eagle_id) {
+          rawUrl = `http://127.0.0.1:8897/_local/eagle/thumb?id=${encodeURIComponent(m.eagle_id)}`;
+        }
+        if (!rawUrl || seen.has(rawUrl)) return;
+        seen.add(rawUrl);
+        const playUrl = m.url || rawUrl;
+        const isVid = m.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(playUrl);
+        combined.push({ rawUrl, playUrl, isVid, filename: m.filename || m.eagle_id || 'Media' });
+      };
+      mList.forEach(pushM);
+      partMedia.forEach(pushM);
+      if (!combined.length && p.image_path) {
+        const u = (p.image_path.startsWith('/') || p.image_path.startsWith('http')) ? p.image_path : `/api/image?path=${encodeURIComponent(p.image_path)}`;
+        combined.push({ rawUrl: u, playUrl: u, isVid: /\.(mp4|mov|webm|m4v)(\?|$)/i.test(u), filename: p.title || 'Media' });
       }
-      if (p.image_path) {
-        const u = p.image_path.startsWith('/') || p.image_path.startsWith('http') ? p.image_path : `/api/image?path=${encodeURIComponent(p.image_path)}`;
-        return `<div class="p1b-media-thumb"><img src="${p1bEsc(u)}" alt="media" loading="lazy"></div>`;
+      if (!combined.length) {
+        return `<div class="p1b-media-wrap"><div class="p1b-media-thumb" style="min-height:76px;cursor:pointer;"><span>📝 CHỈ CHỮ</span></div></div>`;
       }
-      return `<div class="p1b-media-thumb"><span>📝 TEXT</span></div>`;
+      const cls = combined.length > 1 ? 'p1b-media-wrap multi' : 'p1b-media-wrap';
+      return `<div class="${cls}">
+        ${combined.map((item, idx) => item.isVid
+          ? `<div class="p1b-media-thumb" onclick="event.stopPropagation(); window.open('${p1bEsc(item.playUrl)}','_blank')" title="Bấm mở video">
+               <video src="${p1bEsc(item.playUrl)}" muted preload="metadata"></video>
+               <span class="p1b-media-badge">▶ CLIP ${combined.length > 1 ? `#${idx + 1}` : ''}</span>
+             </div>`
+          : `<div class="p1b-media-thumb" onclick="event.stopPropagation(); openMediaLightbox('${p1bEsc(item.playUrl)}', '${p1bEsc(item.filename)}')" title="Bấm phóng to ảnh gốc">
+               <img src="${p1bEsc(item.rawUrl)}" alt="media" loading="lazy">
+               ${combined.length > 1 ? `<span class="p1b-media-badge">${idx + 1}/${combined.length}</span>` : ''}
+             </div>`
+        ).join('')}
+      </div>`;
     }
 
     window.renderThreadsModuleView = function () {
@@ -1950,10 +1991,20 @@
                   </span>
                   <span class="pill status-${p1bEsc(p.status)}" style="font-size:10.5px;"><span class="status-dot"></span> ${p1bEsc(stMeta.label)}</span>
                 </div>
-                <div style="font-size:13px;color:var(--text);line-height:1.48;white-space:pre-wrap;">${p1bEsc(capText.slice(0, 250))}${capText.length > 250 ? '…' : ''}</div>
-                ${parts.length || t2MediaCnt
-                  ? `<div class="p1b-tier2-box"><strong>↳ Tầng 2${t2MediaCnt ? ` (🖼️ ${t2MediaCnt} media)` : ''}:</strong> ${p1bEsc((parts[0] || '').slice(0, 180))}${(parts[0] || '').length > 180 ? '…' : ''}${parts.length > 1 ? ` <span style="opacity:0.75;">(+${parts.length - 1} tầng nữa)</span>` : ''}</div>`
-                  : `<div style="font-size:11px;color:var(--text-dim);margin-top:3px;">↳ Chưa có Tầng 2 (Bấm Sửa để thêm Tầng 2 + đính ảnh minh họa)</div>`
+                <div class="ws-full-body" style="margin-top:4px;">${p1bEsc(capText)}</div>
+                ${parts.length
+                  ? parts.map((partTxt, pIdx) => {
+                      const pMed = Array.isArray(partMedias[pIdx]) ? partMedias[pIdx] : [];
+                      const pMedHtml = pMed.length
+                        ? `<div class="ws-inline-media-grid" style="margin-top:6px;">${pMed.map(m => {
+                            const u = m.thumb_url || m.url || '';
+                            if (!u) return '';
+                            return `<div class="ws-inline-media-tile" style="width:92px;height:92px;" onclick="event.stopPropagation(); openMediaLightbox('${p1bEsc(m.url || u)}', '${p1bEsc(m.filename || '')}')"><img src="${p1bEsc(u)}" alt="" loading="lazy"></div>`;
+                          }).join('')}</div>`
+                        : '';
+                      return `<div class="p1b-tier2-box"><strong>↳ Tầng ${pIdx + 2} (${String(partTxt || '').length} kt${pMed.length ? ` · 🖼️ ${pMed.length} media` : ''}):</strong>\n${p1bEsc(String(partTxt || '').trim())}${pMedHtml}</div>`;
+                    }).join('')
+                  : `<div style="font-size:11px;color:var(--text-dim);margin-top:4px;">↳ Bài 1 tầng (Bấm Sửa để thêm Tầng 2/3)</div>`
                 }
                 ${p.status === 'posted' ? `
                   <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;font-size:11.3px;color:#93c5fd;background:rgba(37,99,235,0.1);border:1px solid rgba(59,130,246,0.25);padding:4px 9px;border-radius:6px;">
@@ -2583,5 +2634,17 @@
       } catch (e) { toast(e.message); }
     };
   </script>
+
+  <!-- FULLSCREEN IMAGE LIGHTBOX FOR WORKSPACE -->
+  <div id="wsLightboxBackdrop" class="ws-lightbox-backdrop" onclick="closeMediaLightbox()">
+    <div style="display:flex;align-items:center;justify-content:space-between;width:min(92vw,980px);color:#e2e8f0;font-size:12.5px;" onclick="event.stopPropagation()">
+      <span id="wsLightboxCaption" style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Xem ảnh gốc</span>
+      <div style="display:flex;gap:8px;flex-shrink:0;">
+        <a id="wsLightboxOpenNew" href="#" target="_blank" class="btn-notion" style="padding:4px 10px;font-size:11.5px;text-decoration:none;">Mở tab mới ↗</a>
+        <button type="button" class="btn-notion danger" style="padding:4px 10px;font-size:11.5px;" onclick="closeMediaLightbox()">✕ Đóng (Esc)</button>
+      </div>
+    </div>
+    <img id="wsLightboxImg" src="" alt="" onclick="event.stopPropagation()">
+  </div>
 </body>
 </html>
