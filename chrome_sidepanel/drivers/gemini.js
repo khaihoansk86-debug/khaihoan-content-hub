@@ -269,9 +269,86 @@
     };
   }
 
+  async function fillPromptAndSend({ prompt, auto_submit = true } = {}) {
+    const text = String(prompt || "").trim();
+    if (!text) return { ok: false, error: "Thiếu nội dung prompt." };
+
+    const boxSelectors = [
+      'div[aria-label="Enter a prompt for Gemini"]',
+      'div[aria-label*="Enter a prompt" i]',
+      'div[aria-label*="câu lệnh" i]',
+      'rich-textarea div[role="textbox"][contenteditable="true"]',
+      'rich-textarea div[contenteditable="true"]',
+      'div[role="textbox"][contenteditable="true"]',
+    ];
+
+    let box = null;
+    const start = Date.now();
+    while (Date.now() - start < 9000) {
+      for (const sel of boxSelectors) {
+        const el = document.querySelector(sel);
+        if (el && (!C.isVisibleEl || C.isVisibleEl(el))) {
+          box = el;
+          break;
+        }
+      }
+      if (box) break;
+      await C.waitMs(300);
+    }
+
+    if (!box) {
+      return { ok: false, error: "Không tìm thấy ô nhập prompt trên Gemini Web." };
+    }
+
+    box.focus();
+    await C.waitMs(150);
+    const inserted = document.execCommand("insertText", false, text);
+    if (!inserted || !(box.innerText || "").trim()) {
+      box.textContent = text;
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    let submitted = false;
+    if (auto_submit) {
+      const sendSelectors = [
+        'button[aria-label="Send message"]',
+        'button[aria-label*="Send" i]',
+        'button[aria-label*="Gửi" i]',
+        'button.send-button',
+        'button[data-test-id="send-button"]',
+      ];
+      const waitStart = Date.now();
+      let sendBtn = null;
+      while (Date.now() - waitStart < 3500) {
+        for (const sel of sendSelectors) {
+          const b = document.querySelector(sel);
+          if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true" && (!C.isVisibleEl || C.isVisibleEl(b))) {
+            sendBtn = b;
+            break;
+          }
+        }
+        if (sendBtn) break;
+        await C.waitMs(200);
+      }
+      if (sendBtn) {
+        if (C.clickElementRobust) C.clickElementRobust(sendBtn);
+        else sendBtn.click();
+        submitted = true;
+      } else {
+        // Fallback: dispatch Enter key on textbox
+        box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+        submitted = true;
+      }
+    }
+
+    return { ok: true, submitted, prompt_len: text.length, url: window.location.href };
+  }
+
   window.CHDrivers.gemini = {
     detectAccountName,
     parseThreadsDraftFromText,
     extractLatestDraft,
+    fillPromptAndSend,
   };
 })();

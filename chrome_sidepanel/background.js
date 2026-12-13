@@ -598,6 +598,10 @@ async function executeRemoteCommand(cmd, cfg) {
     return await publishFromGeminiToThreads(cfg, payload);
   }
 
+  if (action === "open_gemini_for_threads") {
+    return await openGeminiForThreadsChannel(cfg, payload);
+  }
+
   if (action === "read_page") {
     try {
       return await sendTabMessage(targetTabId, { action: "READ_PAGE", payload });
@@ -628,7 +632,7 @@ async function executeRemoteCommand(cmd, cfg) {
   if (action === "run_platform_script" && payload?.task) {
     const delegated = new Set([
       "view_page", "inspect_dom", "scrape_comments", "scrape_hot_feed", "reply_comment",
-      "scrape_post_metrics", "patrol_threads_round", "gemini_publish_to_threads",
+      "scrape_post_metrics", "patrol_threads_round", "gemini_publish_to_threads", "open_gemini_for_threads",
       "check_scheduled_posts", "schedule_post",
       "deep_scan_channels", "scrape_notifications", "switch_channel"
     ]);
@@ -1039,6 +1043,124 @@ async function syncGeminiPostToServer(cfg, draft, injectResult, autoSubmit) {
     }).catch(() => {});
     return { ok: false, queued_offline: true, error: String(err) };
   }
+}
+
+async function openGeminiForThreadsChannel(cfg, opts = {}) {
+  const safeCfg = cfg || (await getCfg()) || { hub_url: "http://127.0.0.1:8896", auth_token: "" };
+  const base = (safeCfg.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
+
+  // 1. Resolve target Threads @handle (from button click -> local profile cache -> active tab)
+  let handle = String(opts.channel_name || "").trim();
+  if (!handle) {
+    const localStore = await chrome.storage.local.get("ch_v3_local_channels");
+    const th = (localStore.ch_v3_local_channels?.channels || []).find(c => c.platform === "threads" && c.name);
+    if (th?.name) handle = th.name;
+  }
+  if (!handle && safeCfg.accounts?.threads) handle = safeCfg.accounts.threads;
+  if (handle && !handle.startsWith("@")) handle = "@" + handle.replace(/^@+/, "");
+
+  // 2. Match real profile_id + channel_id on Server (or fallback local Shadow DB :8897)
+  let profileId = "khai_hoan";
+  let profileName = "";
+  let channelId = String(opts.channel_id || "").trim();
+  let profiles = [];
+  try {
+    const stRes = await fetch(`${base}/api/state`, {
+      headers: safeCfg.auth_token ? { Authorization: `Bearer ${safeCfg.auth_token}` } : {},
+      signal: AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined,
+    });
+    if (stRes.ok) {
+      const st = await stRes.json();
+      profiles = st.profiles || [];
+    }
+  } catch (_) {}
+  if (!profiles.length) {
+    try {
+      const lr = await fetch("http://127.0.0.1:8897/_local/hub/state", { cache: "no-store" });
+      if (lr.ok) {
+        const lst = await lr.json();
+        profiles = lst.profiles || [];
+      }
+    } catch (_) {}
+  }
+
+  const normHandle = handle.toLowerCase().replace(/^@/, "");
+  let matchedProf = null;
+  let matchedCh = null;
+  if (normHandle && profiles.length) {
+    for (const p of profiles) {
+      const ch = (p.channels || []).find(c =>
+        c.platform === "threads" && (
+          String(c.name || "").toLowerCase().replace(/^@/, "").includes(normHandle) ||
+          String(c.url || "").toLowerCase().includes(normHandle)
+        )
+      );
+      if (ch) {
+        matchedProf = p;
+        matchedCh = ch;
+        break;
+      }
+    }
+  }
+  if (!matchedProf && profiles.length) {
+    matchedProf = profiles.find(p => p.id === safeCfg.bound_profile_id) || profiles[0];
+    matchedCh = (matchedProf?.channels || []).find(c => c.platform === "threads") || null;
+  }
+  if (matchedProf?.id) profileId = matchedProf.id;
+  if (matchedProf?.name) profileName = matchedProf.name;
+  if (!channelId && matchedCh?.id) channelId = matchedCh.id;
+  if (!handle && matchedCh?.name) {
+    handle = matchedCh.name.startsWith("@") ? matchedCh.name : ("@" + matchedCh.name);
+  }
+
+  const deviceId = String(opts.device_id || safeCfg.device_id || "mac_profile_1");
+  const chromeProfLabel = String(opts.chrome_profile_name || safeCfg.chrome_profile_name || safeCfg.chrome_profile_dir || "Chrome");
+  const targetLabel = handle || `kênh Threads của ${chromeProfLabel}`;
+
+  // 3. Build clean Threads kickoff prompt invoking @Content Hub Mac with exact IDs
+  const kickoffPrompt = [
+    `@Content Hub Mac — Bắt đầu phiên làm nội dung cho kênh Threads: ${targetLabel}`,
+    "",
+    "Thông tin định danh kênh (dùng chính xác khi gọi tool Content Hub Mac):",
+    `- Dự án (profile_id): ${profileId}${profileName ? ` (${profileName})` : ""}`,
+    `- Kênh Threads: ${targetLabel}${channelId ? ` (channel_id: ${channelId})` : ""}`,
+    `- Chrome thực thi (device_id): ${deviceId} (${chromeProfLabel})`,
+    "",
+    "QUY TẮC LÀM VIỆC PHIÊN NÀY:",
+    `1. Gọi ngay hub_list_skills (platform="threads"), hub_list_posts (hôm nay) và hub_list_hot_threads của dự án "${profileId}" để nắm đúng giọng văn, lịch bài và Thread nóng mới nhất.`,
+    "2. KHÔNG dùng công cụ vẽ ảnh nội bộ của Gemini để đăng Threads; khi cần ảnh/clip luôn gọi hub_eagle_fetch_images lấy ảnh/clip thật từ kho Eagle (hoặc đăng text-only).",
+    '3. Mỗi tầng Threads < 480 ký tự, KHÔNG lặp câu Tầng 1 vào thread_parts[0], chỉ gắn đúng 1 topic_tag không có dấu "#".',
+    '4. Lên nhiều bài hẹn giờ -> gọi 1 lần hub_batch_create_posts (status="approved"). Đăng gấp 1 bài -> gọi hub_one_shot_threads_post (publish_now=true). Trả lời nhiều Hot Threads -> gọi hub_batch_save_hot_thread_replies.',
+    "",
+    `Hãy tóm tắt ngắn tình trạng hôm nay của ${targetLabel} (bài đang chờ + 3 Hot Thread mới nhất nếu có) rồi chờ tôi chọn chủ đề triển khai!`,
+  ].join("\n");
+
+  // 4. Open brand-new Gemini Web chat (?hl=en so Custom MCP @Content Hub Mac is always active!)
+  const gemUrl = String(opts.gem_url || "https://gemini.google.com/app?hl=en");
+  const tab = await chrome.tabs.create({ url: gemUrl, active: true });
+  await waitForTabComplete(tab.id, 15000);
+  await waitMs(2200);
+  await ensureTabDriversInjected(tab.id, ["drivers/common.js", "drivers/gemini.js", "content.js"]);
+
+  // 5. Fill prompt & auto-send so Gemini Web immediately loads channel context!
+  const fillRes = await sendTabMessage(tab.id, {
+    action: "GEMINI_FILL_PROMPT",
+    payload: {
+      prompt: kickoffPrompt,
+      auto_submit: opts.auto_submit !== false,
+    },
+  });
+
+  return {
+    ok: Boolean(fillRes?.ok),
+    submitted: Boolean(fillRes?.submitted),
+    tab_id: tab.id,
+    handle: targetLabel,
+    profile_id: profileId,
+    channel_id: channelId,
+    device_id: deviceId,
+    error: fillRes?.error || "",
+  };
 }
 
 async function publishFromGeminiToThreads(cfg, opts = {}) {
@@ -1557,6 +1679,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.action === "SCRAPE_HOT_FEED_NOW") {
     getCfg()
       .then(cfg => runThreadsHotFeedRadar(cfg || { hub_url: "http://127.0.0.1:8896" }, msg.payload || {}))
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg?.action === "OPEN_GEMINI_FOR_THREADS") {
+    getCfg()
+      .then(cfg => openGeminiForThreadsChannel(cfg, msg.payload || {}))
       .then(res => sendResponse(res))
       .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;

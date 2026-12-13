@@ -212,6 +212,14 @@
       return true;
     }
 
+    if (req.action === "GEMINI_FILL_PROMPT") {
+      const run = driver?.fillPromptAndSend
+        ? driver.fillPromptAndSend(req.payload || {})
+        : Promise.resolve({ ok: false, error: `Tab hiện tại (${plat || "khác"}) không phải Gemini Web.` });
+      run.then(res => sendResponse(res)).catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+      return true;
+    }
+
     if (req.action === "INSPECT_DOM") {
       const res = C.inspectDom
         ? C.inspectDom(req.payload || {})

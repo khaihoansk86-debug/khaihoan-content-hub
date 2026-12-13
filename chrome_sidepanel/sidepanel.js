@@ -232,12 +232,16 @@ function renderSelectedProfileChannels() {
           const composeUrl = g.key === "fb" && ch.asset_id
             ? `https://business.facebook.com/latest/composer?asset_id=${encodeURIComponent(ch.asset_id)}`
             : COMPOSER_URLS[g.key];
+          const geminiBtn = g.key === "threads"
+            ? `<button class="ch-compose" data-gemini-threads="${esc(ch.name)}" data-channel-id="${esc(ch.id || "")}" style="color:#c7d2fe;border-color:#6366f1;" title="Mở Gemini Web mới chuyên viết bài cho ${esc(ch.name)}">✨</button>`
+            : "";
           return `
             <div class="ch-row">
               <button class="ch-btn" data-open="${esc(ch.url || COMPOSER_URLS[g.key])}" title="${esc(ch.name)}">
                 <span class="ch-dot ${g.key}"></span>
                 <span class="ch-name">${esc(ch.name)}</span>
               </button>
+              ${geminiBtn}
               <button class="ch-compose" data-open="${esc(composeUrl)}" title="Mở nhanh Composer ${g.key.toUpperCase()}">✍</button>
             </div>`;
         }).join("")
@@ -249,6 +253,19 @@ function renderSelectedProfileChannels() {
         </div>`;
     return `<div class="ch-group"><div class="ch-group-head"><span>${g.title}</span></div>${rows}</div>`;
   }).join("");
+
+  $("channelGroups").querySelectorAll("button[data-gemini-threads]").forEach(btn => {
+    btn.onclick = () => {
+      const handle = btn.dataset.geminiThreads || "";
+      const chId = btn.dataset.channelId || "";
+      triggerOpenGeminiForThreads({
+        channel_name: handle,
+        channel_id: chId,
+        device_id: profObj?.stable_device_id || CONFIG.device_id || "",
+        chrome_profile_name: profObj?.chrome_profile_name || CONFIG.chrome_profile_name || targetDir,
+      }, btn, "✨");
+    };
+  });
 
   $("channelGroups").querySelectorAll("button[data-open]").forEach(btn => {
     btn.onclick = async () => {
@@ -599,6 +616,43 @@ $("btnSyncNow").onclick = async () => {
   await checkServerAndSync();
   toast("Đã đồng bộ máy này lên Server!");
   refreshServerLiveSummary();
+};
+
+// 1-CLICK OPEN GEMINI WEB PRIMED FOR SPECIFIC THREADS CHANNEL
+function triggerOpenGeminiForThreads(payload, btnEl, defaultLabel) {
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = defaultLabel === "✨" ? "⏳" : "⏳ Đang mở Gemini...";
+  }
+  chrome.runtime.sendMessage({
+    action: "OPEN_GEMINI_FOR_THREADS",
+    payload: { ...payload, auto_submit: true },
+  }, resp => {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = defaultLabel;
+    }
+    if (chrome.runtime.lastError || !resp?.ok) {
+      return toast(chrome.runtime.lastError?.message || resp?.error || "Không mở được Gemini Web", true);
+    }
+    toast(`✨ Đã mở Gemini Web cho ${resp.handle} (${resp.profile_id})!`);
+  });
+}
+
+$("btnOpenGeminiThreads").onclick = () => {
+  const targetDir = SELECTED_PROFILE_DIR || CONFIG.chrome_profile_dir;
+  const isCurrent = !targetDir || targetDir === CONFIG.chrome_profile_dir;
+  const profObj = LOCAL_PROFILES.find(p => p.chrome_profile_dir === targetDir);
+  const channels = isCurrent
+    ? (CURRENT_LOCAL_CHANNELS.length ? CURRENT_LOCAL_CHANNELS : (profObj?.channels || []))
+    : (profObj?.channels || []);
+  const thCh = channels.find(c => c.platform === "threads");
+  triggerOpenGeminiForThreads({
+    channel_name: thCh?.name || "",
+    channel_id: thCh?.id || "",
+    device_id: profObj?.stable_device_id || CONFIG.device_id || "",
+    chrome_profile_name: profObj?.chrome_profile_name || CONFIG.chrome_profile_name || targetDir,
+  }, $("btnOpenGeminiThreads"), "✨ Viết bài Threads trên Gemini");
 };
 
 // 3 QUICK ACTION BUTTONS (Human Fast-Act)
