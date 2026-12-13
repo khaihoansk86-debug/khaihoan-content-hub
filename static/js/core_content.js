@@ -4808,7 +4808,10 @@ const $ = id => document.getElementById(id);
         $('btnApproveDocTop').style.display = ['approved', 'filled', 'posted'].includes(st) ? 'none' : 'inline-flex';
       }
       if ($('btnNeedFixDocTop')) {
-        $('btnNeedFixDocTop').style.display = ['review', 'approved'].includes(st) ? 'inline-flex' : 'none';
+        $('btnNeedFixDocTop').style.display = ['review', 'approved', 'posted'].includes(st) ? 'block' : 'none';
+      }
+      if ($('btnMarkDocPosted')) {
+        $('btnMarkDocPosted').style.display = st === 'posted' ? 'none' : 'block';
       }
       const pubTopBtn = $('btnPlatformPublishTop');
       if (pubTopBtn) {
@@ -4817,19 +4820,19 @@ const $ = id => document.getElementById(id);
         } else {
           pubTopBtn.style.display = 'inline-flex';
           if (plat === 'threads') {
-            pubTopBtn.textContent = '🧵 Đăng Threads';
+            pubTopBtn.textContent = 'Đăng Threads';
             pubTopBtn.title = 'Đăng bài chuỗi lên Threads ngay qua Chrome Online';
           } else if (plat === 'fb') {
-            pubTopBtn.textContent = '📘 Đăng Facebook';
-            pubTopBtn.title = 'Đăng bài lên Fanpage Facebook (Graph API + First Comment hoặc Chrome)';
+            pubTopBtn.textContent = 'Đăng Facebook';
+            pubTopBtn.title = 'Đăng bài lên Fanpage Facebook';
           } else if (plat === 'tiktok') {
-            pubTopBtn.textContent = '🎬 Đăng TikTok';
+            pubTopBtn.textContent = 'Đăng TikTok';
             pubTopBtn.title = 'Đổ kịch bản & Video sang TikTok Studio';
           } else if (plat === 'ig') {
-            pubTopBtn.textContent = '📸 Đăng Instagram';
+            pubTopBtn.textContent = 'Đăng Instagram';
             pubTopBtn.title = 'Đổ bài sang Instagram';
           } else {
-            pubTopBtn.textContent = '🚀 Đăng bài';
+            pubTopBtn.textContent = 'Đăng bài';
           }
         }
       }
@@ -4837,18 +4840,17 @@ const $ = id => document.getElementById(id);
       if (bar) {
         const curPostObj = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID) || {};
         const chText = ch ? _compactChannelName(ch.name, 34) : ((_PLAT_META[plat] || {}).label || plat.toUpperCase());
+        const platLabel = (_PLAT_META[plat] || {}).label || plat.toUpperCase();
+        const metaParts = [
+          `<strong style="color:var(--text);font-weight:600;">${esc(chText)}</strong>`,
+          `<span>${esc(platLabel)}</span>`,
+          dStr ? `<span>${esc(dStr)}${tStr ? ` · ${esc(tStr)}` : ''}</span>` : '',
+          `<span>${esc(pillarLabel)}</span>`,
+          curPostObj.cluster_id ? `<span>Chùm #${esc(curPostObj.cluster_id)}</span>` : '',
+        ].filter(Boolean);
         bar.innerHTML = `
-          <span class="pill status-${esc(st)}"><span class="status-dot"></span> ${esc(stMeta.label)}</span>
-          <span style="display:inline-flex;align-items:center;gap:6px;" title="${esc(ch ? ch.name : chText)}">
-            <span class="pill ${esc(plat)}">${esc(plat.toUpperCase())}</span>
-            <strong style="font-size:12.5px;color:var(--text);">${esc(chText)}</strong>
-          </span>
-          ${curPostObj.cluster_id ? `<span class="cluster-pill" title="${esc(curPostObj.cluster_topic || curPostObj.cluster_id)}">🧬 Chùm #${esc(curPostObj.cluster_id)}</span>` : ''}
-          ${(ch && ch.persona) ? `<span class="doc-auto-chip" style="color:#c4b5fd;border-color:rgba(196,181,253,0.3);">🎭 ${esc(_compactChannelName(ch.persona, 28))}</span>` : ''}
-          ${dStr ? `<span class="doc-auto-chip">📅 ${esc(dStr)}${tStr ? ` · ${esc(tStr)}` : ''}</span>` : ''}
-          <span class="doc-auto-chip">${esc(fmtLabel)}</span>
-          <span class="doc-auto-chip">🏛️ ${esc(pillarLabel)}</span>
-          <span class="doc-auto-chip">${esc(sourceLabel)}</span>
+          <span class="pill status-${esc(st)}" style="font-size:11px;padding:2px 8px;"><span class="status-dot"></span> ${esc(stMeta.label)}</span>
+          ${metaParts.join('<span class="meta-sep">·</span>')}
         `;
       }
 
@@ -4982,26 +4984,23 @@ const $ = id => document.getElementById(id);
       post.innerHTML = '';
 
       if (plat === 'threads') {
-        if (lbl) lbl.textContent = '🧵 TẦNG 1 — HOOK MỞ ĐẦU THREADS (≤ 500 KT)';
+        if (lbl) lbl.textContent = 'Tầng 1';
         if (ta) {
           ta.style.minHeight = '105px';
-          ta.placeholder = 'Tầng 1 (Hook gây tò mò / quan điểm sắc bén ≤ 500 ký tự)...';
+          ta.placeholder = 'Nội dung mở đầu Tầng 1 (tối đa 500 ký tự)...';
         }
         const parts = Array.isArray(CURRENT_DOC_PLATFORM_META.thread_parts) ? CURRENT_DOC_PLATFORM_META.thread_parts : [];
         const partMediaArr = Array.isArray(CURRENT_DOC_PLATFORM_META.thread_part_media) ? CURRENT_DOC_PLATFORM_META.thread_part_media : [];
         post.style.display = 'flex';
         post.innerHTML = `
-          <div class="native-block-card">
-            <div class="native-block-head">
-              <span>🏷️ CHỦ ĐỀ THREADS (TOPIC TAG CHÍNH THỨC — KHÔNG DÙNG DẤU #)</span>
-              <span style="font-size:10.5px;color:#93c5fd;">Thuật toán Threads phân phối theo 1 Chủ đề</span>
-            </div>
-            <input class="brand-input" style="font-size:13px;padding:7px 10px;background:#0c0e15;" value="${esc(CURRENT_DOC_PLATFORM_META.topic_tag || '')}" placeholder="VD: Chăm sóc da, Phục hồi da peel, Dược mỹ phẩm..." oninput="onNativeMetaFieldInput('topic_tag', this.value)">
+          <div style="display:flex;align-items:center;gap:10px;padding:8px 12px;background:rgba(255,255,255,0.025);border:1px solid var(--border-subtle);border-radius:8px;">
+            <span style="font-size:12px;font-weight:600;color:var(--text-muted);white-space:nowrap;">Chủ đề</span>
+            <input class="brand-input" style="flex:1;font-size:13px;padding:5px 8px;background:transparent;border:none;" value="${esc(CURRENT_DOC_PLATFORM_META.topic_tag || '')}" placeholder="VD: Skincare, Phục hồi da, Dược mỹ phẩm (không dấu #)..." oninput="onNativeMetaFieldInput('topic_tag', this.value)">
           </div>
-          <div class="native-block-card">
-            <div class="native-block-head">
-              <span>🧵 CHUỖI THREAD NỐI TIẾP (${parts.length} tầng phụ — Hỗ trợ đính ảnh/clip riêng cho Tầng 2!)</span>
-              <button type="button" class="btn-notion" style="padding:2px 9px;font-size:11px;color:#a5b4fc;" onclick="addThreadChainPart()">+ Thêm tầng nối tiếp</button>
+          <div style="display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span style="font-size:12.5px;font-weight:600;color:var(--text-muted);">Chuỗi nối tiếp (${parts.length} tầng)</span>
+              <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11.5px;color:#93c5fd;" onclick="addThreadChainPart()">+ Thêm tầng</button>
             </div>
             ${parts.length ? parts.map((txt, idx) => {
               const len = String(txt || '').length;
@@ -5019,19 +5018,19 @@ const $ = id => document.getElementById(id);
                 `;
               }).join('');
               return `
-                <div class="thread-chain-item">
-                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:11px;flex-wrap:wrap;gap:6px;">
-                    <strong style="color:#c7d2fe;">Tầng ${idx + 2}</strong>
+                <div class="thread-chain-item" style="background:rgba(255,255,255,0.02);border:1px solid var(--border-subtle);border-radius:9px;padding:10px 12px;gap:7px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;gap:6px;">
+                    <span style="font-weight:600;color:var(--text-muted);">Tầng ${idx + 2}</span>
                     <span style="display:inline-flex;align-items:center;gap:8px;">
-                      <label class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;cursor:pointer;margin:0;">
-                        🖼️ + Ảnh/Clip Tầng ${idx + 2}
+                      <label class="btn-notion" style="padding:2px 7px;font-size:11px;color:var(--text-muted);cursor:pointer;margin:0;border-color:transparent;background:transparent;">
+                        + Ảnh
                         <input type="file" accept="image/*,video/*" multiple style="display:none;" onchange="uploadThreadPartMediaFiles(${idx}, this.files)">
                       </label>
-                      <span id="threadPartCount_${idx}" style="color:${over ? '#f87171' : 'var(--text-dim)'};">${len}/500 kt</span>
-                      <button type="button" class="btn-notion danger" style="padding:1px 6px;font-size:10.5px;" onclick="removeThreadChainPart(${idx})" title="Xóa tầng này">✕</button>
+                      <span id="threadPartCount_${idx}" style="font-size:11px;font-family:ui-monospace,monospace;color:${over ? '#f87171' : 'var(--text-dim)'};">${len}/500</span>
+                      <button type="button" class="btn-notion" style="padding:1px 6px;font-size:11px;color:var(--text-dim);border-color:transparent;background:transparent;" onclick="removeThreadChainPart(${idx})" title="Xóa tầng này">✕</button>
                     </span>
                   </div>
-                  <textarea class="native-block-textarea" rows="3" placeholder="Nội dung nối tiếp Tầng ${idx + 2} (≤ 500 ký tự — mẹo: Tầng 1 viết Hook chữ thuần, Tầng 2 thả ảnh minh họa + phân tích)..." oninput="onThreadPartInput(${idx}, this.value); autoSizeTextarea(this)">${esc(txt || '')}</textarea>
+                  <textarea class="native-block-textarea" rows="3" placeholder="Nội dung Tầng ${idx + 2} (≤ 500 ký tự)..." oninput="onThreadPartInput(${idx}, this.value); autoSizeTextarea(this)">${esc(txt || '')}</textarea>
                   ${pMedias.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">${thumbsHtml}</div>` : ''}
                 </div>
               `;
@@ -5405,6 +5404,24 @@ const $ = id => document.getElementById(id);
       return `${m}:${r}`;
     }
 
+    window.toggleDocMoreMenu = (ev) => {
+      if (ev) ev.stopPropagation();
+      const menu = $('docMoreMenu');
+      if (menu) menu.classList.toggle('open');
+    };
+    window.closeDocMoreMenu = () => {
+      const menu = $('docMoreMenu');
+      if (menu) menu.classList.remove('open');
+    };
+    window.toggleDocLinkAttach = () => {
+      const wrap = $('docLinkAttachWrap');
+      if (!wrap) return;
+      const open = wrap.style.display === 'flex';
+      wrap.style.display = open ? 'none' : 'flex';
+      if (!open && $('docEagleLinkInput')) $('docEagleLinkInput').focus();
+    };
+    document.addEventListener('click', () => closeDocMoreMenu());
+
     window.openMediaLightbox = (url, caption = '') => {
       if (!url) return;
       const bd = $('wsLightboxBackdrop');
@@ -5534,7 +5551,7 @@ const $ = id => document.getElementById(id);
       const clearBtn = $('btnClearAllMedia');
 
       if ($('docMediaCountLabel')) {
-        $('docMediaCountLabel').textContent = `HÌNH ẢNH & VIDEO (${CURRENT_DOC_MEDIA.length})`;
+        $('docMediaCountLabel').textContent = `Hình ảnh & Video (${CURRENT_DOC_MEDIA.length})`;
       }
       if (clearBtn) clearBtn.style.display = CURRENT_DOC_MEDIA.length ? 'inline-flex' : 'none';
 
@@ -5707,21 +5724,28 @@ const $ = id => document.getElementById(id);
       const plat = $('docPlatform').value || 'fb';
       const len = cap.length;
       const badge = $('charCountBadge');
-      badge.textContent = `${len} ký tự`;
       const isThreads = plat === 'threads';
-      if (isThreads && len > 500) {
-        badge.classList.add('warning');
-        $('threadsLimitBadge').style.color = '#f87171';
-        $('threadsLimitBadge').textContent = `(Vượt quá ${len - 500} ký tự!)`;
-      } else {
-        badge.classList.remove('warning');
-        $('threadsLimitBadge').style.color = 'var(--text-dim)';
-        $('threadsLimitBadge').textContent = isThreads ? '(Threads max 500)' : '';
+      if (badge) {
+        badge.textContent = isThreads ? `${len} / 500` : `${len} ký tự`;
+        badge.style.color = (isThreads && len > 500) ? '#f87171' : 'var(--text-dim)';
+      }
+      if ($('threadsLimitBadge')) {
+        const over = isThreads && len > 500;
+        $('threadsLimitBadge').style.display = over ? 'inline' : 'none';
+        $('threadsLimitBadge').textContent = over ? `Vượt ${len - 500} kt` : '';
       }
       const strip = $('docAuditStrip');
       if (strip && typeof wbAuditPost === 'function') {
         const audit = wbAuditPost({ platform: plat, caption: cap });
-        strip.innerHTML = audit.checks.map(c => `<span class="lint-pill ${c.cls}">${esc(c.text)}</span>`).join('');
+        // Only show actual warnings/errors — hide redundant green checklists to keep canvas calm!
+        const issues = (audit.checks || []).filter(c => c.cls && (c.cls.includes('err') || c.cls.includes('fail') || (c.cls.includes('warn') && !/Hook \d+\/85/.test(c.text))));
+        if (issues.length) {
+          strip.style.display = 'flex';
+          strip.innerHTML = issues.map(c => `<span class="lint-pill ${c.cls}">${esc(c.text)}</span>`).join('');
+        } else {
+          strip.style.display = 'none';
+          strip.innerHTML = '';
+        }
       }
       if (plat === 'fb' && typeof _updateFbSidePeekPreview === 'function') {
         _updateFbSidePeekPreview();

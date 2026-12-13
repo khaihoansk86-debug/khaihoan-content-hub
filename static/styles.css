@@ -3746,14 +3746,83 @@
     .ws-tier-block {
       margin-top: 6px;
       padding: 7px 10px;
-      border-left: 2.5px solid #818cf8;
-      background: rgba(99, 102, 241, 0.09);
-      border-radius: 0 7px 7px 0;
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      background: rgba(255, 255, 255, 0.025);
+      border-radius: 8px;
       font-size: 12.5px;
-      color: #e0e7ff;
+      color: #e2e8f0;
       line-height: 1.5;
       white-space: pre-wrap;
       word-break: break-word;
+    }
+    .doc-quiet-meta {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      font-size: 12.5px;
+      color: var(--text-dim);
+      padding-bottom: 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .doc-quiet-meta .meta-sep {
+      opacity: 0.4;
+    }
+    .doc-more-wrap {
+      position: relative;
+      display: inline-flex;
+    }
+    .doc-more-menu {
+      position: absolute;
+      top: calc(100% + 6px);
+      right: 0;
+      min-width: 196px;
+      background: #141722;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 10px;
+      padding: 5px;
+      box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      z-index: 400;
+    }
+    .doc-more-menu.open {
+      display: flex;
+    }
+    .doc-more-item {
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: none;
+      color: #e2e8f0;
+      font-size: 12.5px;
+      padding: 7px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .doc-more-item:hover {
+      background: rgba(255, 255, 255, 0.07);
+    }
+    .doc-more-item.danger {
+      color: #fca5a5;
+    }
+    .doc-more-item.danger:hover {
+      background: rgba(239, 68, 68, 0.14);
+    }
+    .doc-more-sep {
+      height: 1px;
+      background: rgba(255, 255, 255, 0.08);
+      margin: 4px 6px;
+    }
+    .ops-pillar-btn {
+      white-space: nowrap;
+      padding: 5px 8px !important;
+      font-size: 12px !important;
+    }
+    @media (max-width: 1320px) {
+      .main-topbar .pulse-badge { display: none !important; }
     }
     .ws-lightbox-backdrop {
       position: fixed;
