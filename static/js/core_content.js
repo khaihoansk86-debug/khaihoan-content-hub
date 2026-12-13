@@ -4817,8 +4817,14 @@ const $ = id => document.getElementById(id);
       if (pubTopBtn) {
         if (st === 'posted') {
           pubTopBtn.style.display = 'none';
+          pubTopBtn.disabled = false;
+        } else if (PUBLISHING_POST_ID && PUBLISHING_POST_ID === ACTIVE_DOC_ID) {
+          pubTopBtn.style.display = 'inline-flex';
+          pubTopBtn.disabled = true;
+          pubTopBtn.textContent = '⏳ Đang đăng...';
         } else {
           pubTopBtn.style.display = 'inline-flex';
+          pubTopBtn.disabled = false;
           if (plat === 'threads') {
             pubTopBtn.textContent = 'Đăng Threads';
             pubTopBtn.title = 'Đăng bài chuỗi lên Threads ngay qua Chrome Online';
@@ -7204,10 +7210,13 @@ const $ = id => document.getElementById(id);
       } catch (e) { toast(e.message); }
     };
 
+    let PUBLISHING_POST_ID = '';
+
     window.publishCurrentDocByPlatform = async () => {
-      if (!ACTIVE_DOC_ID) return;
+      if (!ACTIVE_DOC_ID || PUBLISHING_POST_ID) return;
+      const targetId = ACTIVE_DOC_ID;
+      PUBLISHING_POST_ID = targetId;
       const topBtn = $('btnPlatformPublishTop');
-      const oldTxt = topBtn ? topBtn.textContent : '';
       if (topBtn) {
         topBtn.disabled = true;
         topBtn.textContent = '⏳ Đang đăng...';
@@ -7216,20 +7225,21 @@ const $ = id => document.getElementById(id);
         await autoSaveDoc();
         const plat = $('docPlatform')?.value || 'fb';
         if (plat === 'fb') {
-          await publishFacebookPostSmart(ACTIVE_DOC_ID, false);
+          await publishFacebookPostSmart(targetId, false);
           return;
         }
         if (plat === 'threads' && typeof window.publishThreadsPostNow === 'function') {
-          await window.publishThreadsPostNow(ACTIVE_DOC_ID);
-          const refreshed = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
-          if (refreshed) populateSidePeek(refreshed);
+          await window.publishThreadsPostNow(targetId);
           return;
         }
         await dispatchAntiPushChrome();
       } finally {
-        if (topBtn) {
-          topBtn.disabled = false;
-          if (topBtn.textContent === '⏳ Đang đăng...') topBtn.textContent = oldTxt || 'Đăng bài';
+        PUBLISHING_POST_ID = '';
+        const refreshed = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
+        if (refreshed) {
+          populateSidePeek(refreshed);
+        } else {
+          renderDocReadonlyInfoBar();
         }
       }
     };

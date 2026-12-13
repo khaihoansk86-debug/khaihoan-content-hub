@@ -514,9 +514,17 @@ async function executeRemoteCommand(cmd, cfg) {
   const payload = cmd.payload || {};
   const base = cfg.hub_url.replace(/\/+$/, "");
 
+  if (action === "reload_extension") {
+    setTimeout(() => {
+      try { chrome.runtime.reload(); } catch (_) {}
+    }, 350);
+    return { ok: true, reloading: true, version: chrome.runtime.getManifest?.().version || "3.6.0" };
+  }
+
   if (action === "list_tabs") {
     const tabs = await chrome.tabs.query({});
     return {
+      version: chrome.runtime.getManifest?.().version || "3.6.0",
       tabs: tabs.map(t => ({
         tab_id: t.id,
         title: t.title || "",
