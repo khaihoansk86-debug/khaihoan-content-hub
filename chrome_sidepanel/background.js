@@ -594,21 +594,32 @@ async function executeRemoteCommand(cmd, cfg) {
     return await sendTabMessage(tid, { action: "INSPECT_DOM", payload });
   }
 
+  if (action === "gemini_publish_to_threads") {
+    return await publishFromGeminiToThreads(cfg, payload);
+  }
+
   if (action === "read_page") {
     try {
       return await sendTabMessage(targetTabId, { action: "READ_PAGE", payload });
     } catch (_) {
+      const maxC = Math.min(Number(payload?.max_chars) || 4000, 12000);
+      const fromEnd = Boolean(payload?.from_end);
       const [res] = await chrome.scripting.executeScript({
         target: { tabId: targetTabId },
-        func: () => ({
-          url: window.location.href,
-          title: document.title,
-          text_preview: (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 3500),
-          buttons: [...document.querySelectorAll("button, a[role='button'], div[role='button']")]
-            .map(el => (el.innerText || el.getAttribute("aria-label") || "").trim())
-            .filter(Boolean)
-            .slice(0, 30),
-        }),
+        args: [maxC, fromEnd],
+        func: (limitChars, tail) => {
+          const full = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+          return {
+            url: window.location.href,
+            title: document.title,
+            total_chars: full.length,
+            text_preview: tail ? full.slice(-limitChars) : full.slice(0, limitChars),
+            buttons: [...document.querySelectorAll("button, a[role='button'], div[role='button']")]
+              .map(el => (el.innerText || el.getAttribute("aria-label") || "").trim())
+              .filter(Boolean)
+              .slice(0, 30),
+          };
+        },
       });
       return res?.result || {};
     }
@@ -617,7 +628,7 @@ async function executeRemoteCommand(cmd, cfg) {
   if (action === "run_platform_script" && payload?.task) {
     const delegated = new Set([
       "view_page", "inspect_dom", "scrape_comments", "scrape_hot_feed", "reply_comment",
-      "scrape_post_metrics", "patrol_threads_round",
+      "scrape_post_metrics", "patrol_threads_round", "gemini_publish_to_threads",
       "check_scheduled_posts", "schedule_post",
       "deep_scan_channels", "scrape_notifications", "switch_channel"
     ]);
@@ -943,6 +954,171 @@ async function pollRemoteCommands() {
     _pollBusy = false;
     _pollBusySince = 0;
   }
+}
+
+async function ensureTabDriversInjected(tabId, driverFiles = ["drivers/common.js", "drivers/threads.js", "drivers/gemini.js", "content.js"]) {
+  const alive = await pingTab(tabId);
+  if (alive && alive.platform) return true;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId }, files: driverFiles });
+    await waitMs(350);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function syncGeminiPostToServer(cfg, draft, injectResult, autoSubmit) {
+  if (!cfg?.hub_url || !cfg?.auth_token) return { ok: false, skipped: true };
+  const base = cfg.hub_url.replace(/\/+$/, "");
+  const now = new Date();
+  const pad = n => String(n).padStart(2, "0");
+  const today = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  const hhmm = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+  // Resolve real profile_id on Server (avoid passing "mac_profile_1" as profile_id)
+  let profileId = "khai_hoan";
+  let channelId = "ch_threads_khsk";
+  try {
+    const stRes = await fetch(`${base}/api/state`, {
+      headers: { Authorization: `Bearer ${cfg.auth_token}` },
+      signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
+    });
+    if (stRes.ok) {
+      const st = await stRes.json();
+      const prof = (st.profiles || []).find(p => p.id === cfg.bound_profile_id) || (st.profiles || [])[0];
+      if (prof?.id) profileId = prof.id;
+      const thCh = (prof?.channels || []).find(c => c.platform === "threads");
+      if (thCh?.id) channelId = thCh.id;
+    }
+  } catch (_) {}
+
+  const body = {
+    profile_id: profileId,
+    platform: "threads",
+    channel_id: channelId,
+    title: draft.title || (draft.caption || "").slice(0, 70),
+    caption: draft.caption || "",
+    pillar: "knowledge",
+    post_format: draft.total_images > 1 ? "carousel" : (draft.total_images === 1 ? "single_image" : "text_only"),
+    scheduled_date: today,
+    scheduled_time: hhmm,
+    status: (autoSubmit && injectResult?.submitted) ? "posted" : "approved",
+    owner_agent: "gemini_web",
+    notes: `Đăng trực tiếp từ Gemini Web → Threads (${draft.total_images || 0} ảnh, ${1 + (draft.thread_parts?.length || 0)} tầng) · nguồn: ${draft.source_url || ""}`,
+    platform_meta: {
+      topic_tag: draft.topic_tag || "Skin Care Threads",
+      thread_parts: draft.thread_parts || [],
+    },
+  };
+
+  try {
+    const r = await fetch(`${base}/api/posts`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.auth_token}`,
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout ? AbortSignal.timeout(8000) : undefined,
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const saved = await r.json().catch(() => ({}));
+    return { ok: true, post_id: saved.id || "", ref_code: saved.ref_code || "", status: body.status };
+  } catch (err) {
+    fetch("http://127.0.0.1:8897/_local/hub/enqueue", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        method: "POST",
+        path: "/api/posts",
+        payload: body,
+        auth_token: cfg.auth_token,
+        note: `gemini_threads_sync_${body.status}`,
+      }),
+    }).catch(() => {});
+    return { ok: false, queued_offline: true, error: String(err) };
+  }
+}
+
+async function publishFromGeminiToThreads(cfg, opts = {}) {
+  // 1. Locate Gemini Web tab (active tab first, else any open gemini.google.com tab)
+  let gemTabId = opts.gemini_tab_id;
+  if (!gemTabId) {
+    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (active?.url && /gemini\.google\.com/i.test(active.url)) {
+      gemTabId = active.id;
+    } else {
+      const gemTabs = await chrome.tabs.query({ url: ["*://gemini.google.com/*"] });
+      if (gemTabs.length) gemTabId = gemTabs[0].id;
+    }
+  }
+  if (!gemTabId) {
+    return { ok: false, error: "Không tìm thấy tab Gemini Web (gemini.google.com) nào đang mở." };
+  }
+
+  // Ensure Gemini driver is injected even if tab was opened before Extension reload!
+  await ensureTabDriversInjected(gemTabId, ["drivers/common.js", "drivers/gemini.js", "content.js"]);
+
+  // 2. Extract latest Threads chain + generated images directly from Gemini Web DOM
+  const draft = await sendTabMessage(gemTabId, {
+    action: "EXTRACT_GEMINI_DRAFT",
+    payload: {
+      media_mode: opts.media_mode || "carousel",
+      topic_tag: opts.topic_tag || "",
+    },
+  });
+  if (!draft?.ok || !draft.caption) {
+    return { ok: false, error: draft?.error || "Không tách được bài viết từ tab Gemini Web." };
+  }
+
+  // 3. Open or reuse threads.com tab and ensure Threads driver is attached
+  const openTh = await chrome.tabs.query({ url: ["*://*.threads.com/*", "*://*.threads.net/*"] });
+  let thTabId = openTh.find(t => /^https:\/\/www\.threads\.(com|net)\/(\?.*)?$/i.test(t.url || ""))?.id;
+  if (thTabId) {
+    await chrome.tabs.update(thTabId, { active: true });
+    await ensureTabDriversInjected(thTabId, ["drivers/common.js", "drivers/threads.js", "content.js"]);
+  } else {
+    const created = await chrome.tabs.create({ url: "https://www.threads.com/", active: true });
+    thTabId = created.id;
+    await waitForTabComplete(thTabId, 14000);
+    await waitMs(2800);
+    await ensureTabDriversInjected(thTabId, ["drivers/common.js", "drivers/threads.js", "content.js"]);
+  }
+
+  // 4. Inject text + multi-part chain + Topic Tag + Gemini images directly into Threads composer!
+  const autoSubmit = Boolean(opts.auto_submit);
+  const injectResult = await sendTabMessage(thTabId, {
+    action: "INJECT_POST",
+    payload: {
+      caption: draft.caption,
+      media_files: draft.media_files || [],
+      platform_meta: {
+        topic_tag: draft.topic_tag || "Skin Care Threads",
+        thread_parts: draft.thread_parts || [],
+        thread_part_media: draft.thread_part_media || [],
+        auto_submit: autoSubmit,
+      },
+      auto_submit: autoSubmit,
+      auth_token: cfg?.auth_token || "",
+    },
+  });
+
+  // 5. Async lightweight JSON sync back to Xeon Server (0 heavy image upload round-trip!)
+  const serverSync = await syncGeminiPostToServer(cfg, draft, injectResult, autoSubmit);
+
+  return {
+    ok: Boolean(injectResult?.success),
+    submitted: Boolean(injectResult?.submitted),
+    title: draft.title,
+    topic_tag: draft.topic_tag,
+    thread_parts_count: (draft.thread_parts || []).length,
+    total_images: draft.total_images || 0,
+    threads_tab_id: thTabId,
+    notes: injectResult?.notes || [],
+    server_sync: serverSync,
+    ...(injectResult?.dom ? { dom: injectResult.dom } : {}),
+  };
 }
 
 async function checkPendingAutoScan() {
@@ -1385,6 +1561,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
     return true;
   }
+  if (msg?.action === "GEMINI_TO_THREADS_NOW") {
+    getCfg()
+      .then(cfg => publishFromGeminiToThreads(cfg || { hub_url: "http://127.0.0.1:8896", auth_token: "" }, msg.payload || {}))
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
   if (msg?.action === "QUICK_INJECT_NEXT_POST") {
     (async () => {
       const cfg = (await getCfg()) || { hub_url: "http://127.0.0.1:8896", auth_token: "" };
@@ -1534,8 +1717,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       if (!resp && mf.url) {
         try {
+          const isGoogleMedia = /googleusercontent\.com|gemini\.google\.com|gstatic\.com/i.test(mf.url);
           const remResp = await fetch(mf.url, {
-            ...fetchOpts,
+            ...(isGoogleMedia ? { credentials: "include" } : fetchOpts),
             signal: AbortSignal.timeout ? AbortSignal.timeout(timeoutMs) : undefined,
           });
           if (remResp && remResp.ok) resp = remResp;

@@ -43,7 +43,8 @@
         "https://*.instagram.com/*",
         "https://*.threads.net/*",
         "https://*.threads.com/*",
-        "https://*.tiktok.com/*"
+        "https://*.tiktok.com/*",
+        "https://gemini.google.com/*"
       ],
       "js": [
         "drivers/common.js",
@@ -51,6 +52,7 @@
         "drivers/threads.js",
         "drivers/ig.js",
         "drivers/tiktok.js",
+        "drivers/gemini.js",
         "content.js"
       ],
       "run_at": "document_idle"

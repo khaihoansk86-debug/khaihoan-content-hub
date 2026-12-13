@@ -397,6 +397,7 @@ async function pingActiveTab() {
     else if (url.includes("instagram.com")) plat = "ig";
     else if (url.includes("threads.net") || url.includes("threads.com")) plat = "threads";
     else if (url.includes("tiktok.com")) plat = "tiktok";
+    else if (url.includes("gemini.google.com")) plat = "gemini";
     $("platBadge").textContent = plat ? `Tab: ${plat.toUpperCase()}` : "Tab: Khác";
     if (plat) {
       chrome.tabs.sendMessage(tab.id, { action: "PING" }, resp => {
@@ -599,6 +600,34 @@ $("btnSyncNow").onclick = async () => {
   toast("Đã đồng bộ máy này lên Server!");
   refreshServerLiveSummary();
 };
+
+// GEMINI WEB -> THREADS INSTANT PUBLISH (Preview or Auto-Publish + Sync Server)
+function runGeminiToThreads(autoSubmit, btnEl, defaultLabel) {
+  btnEl.disabled = true;
+  btnEl.textContent = autoSubmit ? "⏳ Đang đăng..." : "⏳ Đang hút...";
+  chrome.runtime.sendMessage({
+    action: "GEMINI_TO_THREADS_NOW",
+    payload: { auto_submit: autoSubmit, media_mode: "carousel" },
+  }, resp => {
+    btnEl.disabled = false;
+    btnEl.textContent = defaultLabel;
+    if (chrome.runtime.lastError || !resp?.ok) {
+      return toast(chrome.runtime.lastError?.message || resp?.error || "Không bắt được bài từ Gemini Web", true);
+    }
+    const imgInfo = resp.total_images ? ` + ${resp.total_images} ảnh` : "";
+    const partsInfo = `${1 + (resp.thread_parts_count || 0)} tầng`;
+    if (autoSubmit && resp.submitted) {
+      toast(`🚀 Đã đăng bài (${partsInfo}${imgInfo}) lên Threads & đồng bộ Server!`);
+    } else if (autoSubmit && !resp.submitted) {
+      toast(`⚠ Đã đổ bài (${partsInfo}${imgInfo}) nhưng chưa đóng khung — kiểm tra tab Threads!`, true);
+    } else {
+      toast(`✨ Đã hút bài (${partsInfo}${imgInfo}) từ Gemini sang Threads — kiểm tra rồi bấm Post!`);
+    }
+  });
+}
+
+$("btnGeminiPreview").onclick = () => runGeminiToThreads(false, $("btnGeminiPreview"), "✨ Gemini → Soi");
+$("btnGeminiPublish").onclick = () => runGeminiToThreads(true, $("btnGeminiPublish"), "🚀 Gemini → Đăng");
 
 // 3 QUICK ACTION BUTTONS (Human Fast-Act)
 $("btnQuickPost").onclick = () => {

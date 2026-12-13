@@ -21,6 +21,7 @@
     if (host.includes("instagram.com")) return "ig";
     if (host.includes("threads.net") || host.includes("threads.com")) return "threads";
     if (host.includes("tiktok.com")) return "tiktok";
+    if (host.includes("gemini.google.com")) return "gemini";
     return "";
   }
 
@@ -129,8 +130,19 @@
       const dt = new DataTransfer();
       let loadedCount = 0;
       for (const mf of filesToLoad) {
-        // Fetch via Extension Service Worker (bypasses Chrome HTTPS->localhost Private Network Access blocks!)
-        const { blob, mime } = await fetchMediaViaBackground(mf, authToken);
+        let blob = null;
+        let mime = mf.mime || "";
+        if (mf.base64) {
+          const raw = atob(mf.base64);
+          const arr = new Uint8Array(raw.length);
+          for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+          blob = new Blob([arr], { type: mime || "image/png" });
+        } else {
+          // Fetch via Extension Service Worker (bypasses Chrome HTTPS->localhost Private Network Access blocks!)
+          const fetched = await fetchMediaViaBackground(mf, authToken);
+          blob = fetched.blob;
+          mime = fetched.mime || mime;
+        }
         const fname = mf.filename || (mf.type === "video" ? "video.mp4" : "media.jpg");
         const ext = (fname.split(".").pop() || "").toLowerCase();
         const fallbackMime = ext === "mp4" ? "video/mp4" : (ext === "mov" ? "video/quicktime" : (ext === "webm" ? "video/webm" : (ext === "png" ? "image/png" : "image/jpeg")));
