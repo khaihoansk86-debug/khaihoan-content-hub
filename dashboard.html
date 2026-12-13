@@ -64,20 +64,15 @@
     </div>
 
     <div class="sidebar-scroll">
-      <!-- PILLAR 1 SIDEBAR: CONTENT -->
+      <!-- PILLAR 1 SIDEBAR: 4 CLEAN BLOCKS (CONTENT -> CHỈ SỐ TỔNG QUAN -> KHU VỰC CÁ NHÂN -> SKILL Ở DƯỚI) -->
       <div id="sidebarContentSection">
         <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('content')">
-          <span><span id="sbSecCaret_content" class="sb-sec-caret">▾</span> ĐIỀU PHỐI CONTENT</span>
+          <span><span id="sbSecCaret_content" class="sb-sec-caret">▾</span> 🎯 CONTENT (LÀM VIỆC CHÍNH)</span>
         </div>
         <div id="sbSecBody_content" style="display:flex;flex-direction:column;gap:2px;">
           <div class="nav-item active" data-nav="home" onclick="selectWorkspaceView('home')">
             <i data-lucide="layout-grid"></i>
             <span>Catalogue Dự án</span>
-          </div>
-          <div class="nav-item" data-nav="all" onclick="selectWorkspaceView('all')">
-            <i data-lucide="layers"></i>
-            <span>Tất cả bài viết</span>
-            <span class="count" id="countAllPosts">0</span>
           </div>
           <div class="nav-item" data-nav="review" onclick="selectWorkspaceView('review')">
             <i data-lucide="clock"></i>
@@ -89,28 +84,17 @@
             <span>Sẵn sàng đăng</span>
             <span class="count" id="countApprovedPosts" style="color:var(--tag-green);">0</span>
           </div>
-          <div class="nav-item" data-nav="threads_ops_quick" onclick="openThreadsOpsQuickNav()">
-            <span>🧵</span>
-            <span>Vận Hành Threads</span>
-            <span class="count" id="countThreadsOpsSidebar" style="color:#fb923c;display:none;">0</span>
+          <div class="nav-item" data-nav="all" onclick="selectWorkspaceView('all')">
+            <i data-lucide="layers"></i>
+            <span>Tất cả bài viết</span>
+            <span class="count" id="countAllPosts">0</span>
           </div>
           <div class="nav-item" data-nav="trash" onclick="selectWorkspaceView('trash')">
             <i data-lucide="trash-2"></i>
             <span>Thùng rác</span>
             <span class="count" id="countTrashPosts">0</span>
           </div>
-        </div>
-      </div>
-
-      <div id="sidebarKnowledgeSection">
-        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('knowledge')">
-          <span><span id="sbSecCaret_knowledge" class="sb-sec-caret">▾</span> KHO TRI THỨC &amp; SKILL</span>
-          <button onclick="event.stopPropagation(); if(typeof kbOpenCategoryModal==='function') kbOpenCategoryModal('','');" class="cal-add-btn" style="opacity:1;" title="Tạo Category Tri thức mới">
-            <i data-lucide="plus" style="width:14px;height:14px;"></i>
-          </button>
-        </div>
-        <div id="sbSecBody_knowledge">
-          <div id="sidebarKnowledgeTree" style="display:flex;flex-direction:column;gap:2px;"></div>
+          <span id="countThreadsOpsSidebar" style="display:none;">0</span>
         </div>
       </div>
 
@@ -123,6 +107,39 @@
         </div>
         <div id="sbSecBody_shops">
           <div id="sidebarShopsList" style="display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>
+
+      <div id="sidebarMetricsOverviewSection">
+        <div class="sidebar-section-label"><span>📊 CHỈ SỐ TỔNG QUAN</span></div>
+        <div style="display:flex;flex-direction:column;gap:2px;">
+          <div class="nav-item" data-nav="analytics_overview" onclick="selectWorkspaceView('analytics_overview')">
+            <i data-lucide="trending-up"></i>
+            <span>Tổng quan Chỉ số &amp; Kênh</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="sidebarPersonalTabSection">
+        <div class="sidebar-section-label"><span>🔒 KHU VỰC CÁ NHÂN</span></div>
+        <div style="display:flex;flex-direction:column;gap:2px;">
+          <div class="nav-item" data-nav="private_notes" onclick="selectWorkspaceView('private_notes')">
+            <i data-lucide="lock"></i>
+            <span>Góc riêng của tôi</span>
+            <span class="count" id="countPersonalNotesSb">0</span>
+          </div>
+        </div>
+      </div>
+
+      <div id="sidebarKnowledgeSection">
+        <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('knowledge')">
+          <span><span id="sbSecCaret_knowledge" class="sb-sec-caret">▾</span> 📚 KHO SKILL &amp; TRI THỨC</span>
+          <button onclick="event.stopPropagation(); if(typeof kbOpenCategoryModal==='function') kbOpenCategoryModal('','');" class="cal-add-btn" style="opacity:1;" title="Tạo Category Tri thức mới">
+            <i data-lucide="plus" style="width:14px;height:14px;"></i>
+          </button>
+        </div>
+        <div id="sbSecBody_knowledge">
+          <div id="sidebarKnowledgeTree" style="display:flex;flex-direction:column;gap:2px;"></div>
         </div>
       </div>
 
@@ -346,29 +363,34 @@
       <!-- TIER 2 PROJECT NAVIGATION & OWNER BAR -->
       <div id="projectTopNavBar" class="project-top-nav" style="display:none;"></div>
 
-      <!-- SHOP SUB-TABS (3 MODULE CHỦ LỰC THEO NỀN TẢNG + TỔNG HỢP & CHỈ SỐ) -->
-      <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;flex-wrap:wrap;">
-        <div class="shop-nav-tab active" data-subtab="plan" onclick="switchShopSubTab('plan')">
-          <i data-lucide="layers"></i> Tổng hợp đa kênh
+      <!-- SHOP SUB-TABS: BIG PLATFORM TABS FIRST (FACEBOOK | THREADS | TIKTOK) + SECONDARY TOOLS -->
+      <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0 12px;">
+        <div class="shop-nav-tab mod-tab-fb" data-subtab="mod_fb" onclick="switchShopSubTab('mod_fb')" style="font-size:13.5px;font-weight:700;padding:8px 15px;">
+          <span>📘</span> Facebook
+          <span id="shopTabCnt_fb" class="mod-live-badge" style="background:rgba(59,130,246,0.2);color:#93c5fd;display:none;">0</span>
         </div>
-        <div class="shop-nav-tab mod-tab-fb" data-subtab="mod_fb" onclick="switchShopSubTab('mod_fb')">
-          <span>📘</span> Module Facebook
-        </div>
-        <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')">
-          <span>🧵</span> Vận Hành Threads
+        <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')" style="font-size:13.5px;font-weight:700;padding:8px 15px;">
+          <span>🧵</span> Threads
           <span id="threadsLiveTabBadge" class="mod-live-badge" style="display:none;">0</span>
         </div>
-        <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')">
-          <span>🎬</span> Module TikTok &amp; Video
+        <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')" style="font-size:13.5px;font-weight:700;padding:8px 15px;">
+          <span>🎬</span> TikTok
+          <span id="shopTabCnt_tiktok" class="mod-live-badge" style="background:rgba(244,63,94,0.2);color:#fda4af;display:none;">0</span>
         </div>
-        <div class="shop-nav-tab" data-subtab="channel_metrics" onclick="switchShopSubTab('channel_metrics')">
-          <i data-lucide="trending-up"></i> Chỉ số Page
-        </div>
-        <div class="shop-nav-tab" data-subtab="brand_voice" onclick="switchShopSubTab('brand_voice')">
-          <i data-lucide="key-round"></i> Kênh, Token &amp; Voice
-        </div>
-        <div class="shop-nav-tab" data-subtab="shop_notes" onclick="switchShopSubTab('shop_notes')">
-          <i data-lucide="notebook-pen"></i> Ghi chú
+
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto;">
+          <div class="shop-nav-tab" data-subtab="plan" onclick="switchShopSubTab('plan')" style="font-size:12px;padding:6px 10px;">
+            <i data-lucide="calendar-days"></i> Lịch tổng hợp
+          </div>
+          <div class="shop-nav-tab" data-subtab="channel_metrics" onclick="switchShopSubTab('channel_metrics')" style="font-size:12px;padding:6px 10px;">
+            <i data-lucide="trending-up"></i> Chỉ số Page
+          </div>
+          <div class="shop-nav-tab" data-subtab="brand_voice" onclick="switchShopSubTab('brand_voice')" style="font-size:12px;padding:6px 10px;">
+            <i data-lucide="key-round"></i> Kênh &amp; Voice
+          </div>
+          <div class="shop-nav-tab" data-subtab="shop_notes" onclick="switchShopSubTab('shop_notes')" style="font-size:12px;padding:6px 10px;">
+            <i data-lucide="notebook-pen"></i> Ghi chú
+          </div>
         </div>
       </div>
 
@@ -464,18 +486,17 @@
         <button id="btnApproveDocTop" class="btn-notion primary" style="background:rgba(16,185,129,0.2);border-color:rgba(16,185,129,0.5);color:#6ee7b7;" onclick="quickSetCurrentDocStatus('approved')" title="Duyệt bài viết này">
           <i data-lucide="check-circle-2"></i> Duyệt bài
         </button>
+        <button id="btnPlatformPublishTop" class="btn-notion primary" style="background:#2563eb;border-color:rgba(96,165,250,0.6);color:#fff;" onclick="publishCurrentDocByPlatform()">
+          🚀 Đăng bài
+        </button>
         <button id="btnNeedFixDocTop" class="btn-notion" style="display:none;color:#fcd34d;border-color:rgba(245,158,11,0.38);" onclick="quickSetCurrentDocStatus('draft')" title="Chuyển về Bản nháp để sửa lại">
           <i data-lucide="rotate-ccw"></i> Cần sửa
         </button>
-        <button id="btnPublishFbApiTop" class="btn-notion primary" style="display:none;background:rgba(37,99,235,0.28);border-color:rgba(96,165,250,0.55);color:#bfdbfe;" onclick="publishCurrentDocFbApi()" title="Đăng ngầm lên Fanpage bằng Meta System User Token + Tự động bắn First Comment chứa Link">
-          <i data-lucide="zap"></i> Đăng Token API (+First Cmt)
-        </button>
-        <button id="btnPushDocChromeExt" class="btn-notion primary" onclick="dispatchAntiPushChrome()" title="Đẩy nội dung & media bài này sang Chrome Extension đang Online">
-          <i data-lucide="send"></i> Đổ sang Chrome Online
-        </button>
-        <button id="btnFillDocChrome" class="btn-notion" style="display:none;" title="Mở Chrome trên máy Server">
-          <i data-lucide="zap"></i> Chrome Local
-        </button>
+        <span style="display:none;">
+          <button id="btnPublishFbApiTop" type="button" onclick="publishCurrentDocFbApi()"></button>
+          <button id="btnPushDocChromeExt" type="button" onclick="dispatchAntiPushChrome()"></button>
+          <button id="btnFillDocChrome" type="button"></button>
+        </span>
         <button id="btnMarkDocPosted" class="btn-notion" style="color:var(--tag-green);border-color:var(--tag-green-border);" onclick="markDocPosted()">
           <i data-lucide="check"></i> Đã đăng
         </button>
@@ -1945,20 +1966,17 @@
                 ` : ''}
                 ${p.auto_publish_error ? `<div style="margin-top:5px;font-size:11.2px;color:#fca5a5;background:rgba(239,68,68,0.12);padding:4px 8px;border-radius:6px;">❌ Lỗi đăng gần nhất: ${p1bEsc(p.auto_publish_error)}</div>` : ''}
               </div>
-              <div style="display:flex;flex-direction:column;gap:5px;align-items:stretch;min-width:122px;" onclick="event.stopPropagation()">
-                ${p.status !== 'posted' ? `
-                  <button type="button" id="btnPubNow_${p1bEsc(p.id)}" class="btn-notion primary" style="justify-content:center;padding:5px 10px;font-size:11.5px;background:#2563eb;" onclick="publishThreadsPostNow('${p1bEsc(p.id)}')">
-                    🚀 Đăng ngay
-                  </button>
-                ` : (p.post_url ? `<a href="${p1bEsc(p.post_url)}" target="_blank" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem bài ↗</a>` : '')}
-                ${!['approved', 'posted'].includes(p.status) ? `
-                  <button type="button" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${p1bEsc(p.id)}', event)">
-                    ✓ Duyệt hẹn giờ
+              <div style="display:flex;flex-direction:column;gap:5px;align-items:stretch;min-width:126px;" onclick="event.stopPropagation()">
+                ${!['approved', 'filled', 'posted'].includes(p.status) ? `
+                  <button type="button" class="btn-notion" style="justify-content:center;padding:5px 10px;font-size:11.5px;color:#6ee7b7;border-color:rgba(16,185,129,0.4);" onclick="quickApproveFromHome('${p1bEsc(p.id)}', event)">
+                    ✓ Duyệt
                   </button>
                 ` : ''}
-                <button type="button" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;" onclick="openSidePeek('${p1bEsc(p.id)}')">
-                  ✏️ Sửa bài
-                </button>
+                ${p.status !== 'posted' ? `
+                  <button type="button" id="btnPubNow_${p1bEsc(p.id)}" class="btn-notion primary" style="justify-content:center;padding:5px 10px;font-size:11.5px;background:#2563eb;" onclick="publishThreadsPostNow('${p1bEsc(p.id)}')">
+                    🧵 Đăng Threads
+                  </button>
+                ` : (p.post_url ? `<a href="${p1bEsc(p.post_url)}" target="_blank" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem bài ↗</a>` : '')}
               </div>
             </div>
           `;

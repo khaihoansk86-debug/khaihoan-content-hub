@@ -551,6 +551,7 @@ const $ = id => document.getElementById(id);
       }
       if ($('countOpsPending')) $('countOpsPending').textContent = opsPending;
       if ($('countPersonalNotes')) $('countPersonalNotes').textContent = STATE.personal_notes_count || 0;
+      if ($('countPersonalNotesSb')) $('countPersonalNotesSb').textContent = STATE.personal_notes_count || 0;
 
       // Update Top Pillar Switcher Badges & Active State
       const pillar = getActivePillar(CURRENT_PAGE);
@@ -568,17 +569,20 @@ const $ = id => document.getElementById(id);
       if ($('sidebarPillarSub')) $('sidebarPillarSub').textContent = PILLAR_LABELS[pillar] || 'Trung tâm vận hành';
       if ($('breadcrumbPillarLabel')) $('breadcrumbPillarLabel').textContent = PILLAR_LABELS[pillar] || 'Ops Hub';
 
-      // Contextual Sidebar Visibility: show ONLY sections belonging to the active top tab
+      // Contextual Sidebar Visibility: Content + Metrics Overview + Personal + Bottom Knowledge stay cleanly together
       const isMgr = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
       const canContent = hasTab('content');
       const canDev = hasTab('dev');
-      if ($('sidebarContentSection')) $('sidebarContentSection').style.display = (pillar === 'content' && canContent) ? 'block' : 'none';
-      if ($('sidebarKnowledgeSection')) $('sidebarKnowledgeSection').style.display = (pillar === 'content' && canContent) ? 'block' : 'none';
-      if ($('sidebarShopsSection')) $('sidebarShopsSection').style.display = (pillar === 'content' && canContent) ? 'block' : 'none';
+      const showMainContentSidebar = (pillar === 'content' || pillar === 'private_notes') && canContent;
+      if ($('sidebarContentSection')) $('sidebarContentSection').style.display = showMainContentSidebar ? 'block' : 'none';
+      if ($('sidebarShopsSection')) $('sidebarShopsSection').style.display = showMainContentSidebar ? 'block' : 'none';
+      if ($('sidebarMetricsOverviewSection')) $('sidebarMetricsOverviewSection').style.display = showMainContentSidebar ? 'block' : 'none';
+      if ($('sidebarPersonalTabSection')) $('sidebarPersonalTabSection').style.display = (pillar === 'content' || pillar === 'private_notes') ? 'block' : 'none';
+      if ($('sidebarKnowledgeSection')) $('sidebarKnowledgeSection').style.display = showMainContentSidebar ? 'block' : 'none';
       if ($('sidebarItSection')) $('sidebarItSection').style.display = (pillar === 'it' && canDev) ? 'flex' : 'none';
       if ($('sidebarOpsSection')) $('sidebarOpsSection').style.display = pillar === 'operation' ? 'flex' : 'none';
       if ($('sidebarFleetSection')) $('sidebarFleetSection').style.display = pillar === 'fleet' ? 'block' : 'none';
-      if ($('sidebarSupportSection')) $('sidebarSupportSection').style.display = (pillar === 'private_notes' || pillar === 'admin') ? 'block' : 'none';
+      if ($('sidebarSupportSection')) $('sidebarSupportSection').style.display = (pillar === 'admin' || (!canContent && pillar === 'private_notes')) ? 'block' : 'none';
 
       // Contextual Topbar Right Action Buttons
       const canApprove = CURRENT_USER && ['admin', 'manager', 'content'].includes(CURRENT_USER.role) && canContent;
@@ -735,86 +739,27 @@ const $ = id => document.getElementById(id);
         `;
       }
 
-      // Render Notion Shop Tree (collapsed by default; only caret toggles expand/collapse)
-      const PLAT_ICO = { fb: '📘', ig: '📸', threads: '🧵', tiktok: '🎬', web: '🌐' };
-      const PLAT_SHORT = { fb: 'FB', ig: 'IG', threads: 'TH', tiktok: 'TT', web: 'WEB' };
+      // Render Clean Project List in Sidebar (clicking a project jumps straight to its big Platform Tabs)
       $('sidebarShopsList').innerHTML = (STATE.profiles || []).map(p => {
         const shopPosts = all.filter(x => x.profile_id === p.id);
         const isShopActive = CURRENT_PAGE === p.id;
-        const isOpen = SB_EXPANDED_SHOPS.has(p.id);
-        const channels = p.channels || [];
-
         const pDevs = devs.filter(d => d.profile_id === p.id);
         const hasWarn = pDevs.some(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
         const hasOnline = pDevs.some(d => d.is_online);
-        const pUnread = pDevs.reduce((acc, d) => acc + Number((d.telemetry_summary || {}).total_unread || 0), 0);
         const dotHtml = hasWarn
           ? '<span class="dev-dot warn" title="Cảnh báo: Thiết bị bị out nick / checkpoint"></span>'
           : (hasOnline ? '<span class="dev-dot online" title="Đang có máy Content online"></span>' : '');
-        const unreadSbHtml = pUnread > 0
-          ? `<span style="font-size:10px;font-weight:700;padding:1px 5px;border-radius:999px;background:rgba(239,68,68,0.18);color:#fca5a5;border:1px solid rgba(239,68,68,0.35);flex-shrink:0;" title="${pUnread} thông báo & tin nhắn chưa đọc">🔔${pUnread}</span>`
-          : '';
-
-        const sortedSbChs = _sortChannelsLogical(channels.filter(c => c.active !== false), shopPosts);
-        const visibleSbChs = sortedSbChs.slice(0, 10);
-        const hiddenSbCnt = Math.max(0, sortedSbChs.length - visibleSbChs.length);
-        const branchesHtml = isOpen ? `
-          <div class="sb-tree-branch">
-            ${visibleSbChs.map(ch => {
-              const chCnt = _countPostsForChannel(ch, shopPosts, sortedSbChs);
-              const isChAct = isShopActive && SHOP_SUBTAB === 'plan' && ACTIVE_CHANNEL_ID === ch.id;
-              const shortLabel = _compactChannelName(ch.name, 22);
-              return `
-                <div class="sb-tree-subitem ${isChAct ? 'active' : ''}" title="[${(PLAT_SHORT[ch.platform] || ch.platform)}] ${esc(ch.name)}" onclick="selectShopChannelFromSidebar('${esc(p.id)}', '${esc(ch.id)}')">
-                  <span style="flex-shrink:0;">${PLAT_ICO[ch.platform] || '📱'}</span>
-                  <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${PLAT_SHORT[ch.platform] || ch.platform}: ${esc(shortLabel)}</span>
-                  ${chCnt ? `<span class="sb-cnt-badge">${chCnt}</span>` : ''}
-                </div>
-              `;
-            }).join('')}
-            ${hiddenSbCnt > 0 ? `
-              <div class="sb-tree-subitem" style="color:#93c5fd;" onclick="selectShopPage('${esc(p.id)}')">
-                <span>➕</span><span>Xem thêm ${hiddenSbCnt} kênh khác...</span>
-              </div>
-            ` : ''}
-            <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'mod_fb' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'mod_fb')">
-              <span>📘</span><span>Module Facebook</span>
-            </div>
-            <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'mod_threads' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'mod_threads')">
-              <span>🧵</span><span style="flex:1;">Module Threads Live</span>
-              ${((STATE.threads_inbox?.by_profile || {})[p.id]?.pending > 0) ? `<span class="mod-live-badge">${(STATE.threads_inbox.by_profile[p.id]).pending}</span>` : ''}
-            </div>
-            <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'mod_tiktok' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'mod_tiktok')">
-              <span>🎬</span><span>Module TikTok & Video</span>
-            </div>
-            <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'channel_metrics' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'channel_metrics')">
-              <span>📈</span><span>Chỉ số & Tăng trưởng Page</span>
-            </div>
-            <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'brand_voice' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'brand_voice')">
-              <span>🎙️</span><span>Brand Voice & Kênh (${sortedSbChs.length})</span>
-            </div>
-            <div class="sb-tree-subitem ${isShopActive && SHOP_SUBTAB === 'shop_notes' ? 'active' : ''}" onclick="selectShopSubtabFromSidebar('${esc(p.id)}', 'shop_notes')">
-              <span>📝</span><span>Ghi chú Dự án</span>
-            </div>
-          </div>
-        ` : '';
-
         const delBtnHtml = (isMgr && canContent)
           ? `<button type="button" class="sb-tree-del-btn" title="Bỏ dự án này" onclick="deleteShopProfile('${esc(p.id)}', event)">🗑️</button>`
           : '';
 
         return `
-          <div>
-            <div class="sb-tree-item ${isShopActive && SHOP_SUBTAB === 'plan' && !ACTIVE_CHANNEL_ID ? 'active' : ''}" onclick="selectShopPage('${esc(p.id)}')">
-              <span class="sb-tree-caret" onclick="toggleSidebarShopTree('${esc(p.id)}', event)">${isOpen ? '▾' : '▸'}</span>
-              <span style="flex-shrink:0;">📁</span>
-              <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</span>
-              ${unreadSbHtml}
-              ${dotHtml}
-              ${delBtnHtml}
-              <span class="sb-cnt-badge">${shopPosts.length}</span>
-            </div>
-            ${branchesHtml}
+          <div class="sb-tree-item ${isShopActive ? 'active' : ''}" onclick="selectShopPage('${esc(p.id)}')">
+            <span style="flex-shrink:0;">📁</span>
+            <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</span>
+            ${dotHtml}
+            ${delBtnHtml}
+            <span class="sb-cnt-badge">${shopPosts.length}</span>
           </div>
         `;
       }).join('');
@@ -837,7 +782,12 @@ const $ = id => document.getElementById(id);
 
     window.selectShopPage = pid => {
       CURRENT_PAGE = pid;
-      SHOP_SUBTAB = 'plan';
+      const shop = (STATE.profiles || []).find(x => x.id === pid);
+      const actChs = (shop?.channels || []).filter(c => c.active !== false);
+      if (actChs.some(c => c.platform === 'fb')) SHOP_SUBTAB = 'mod_fb';
+      else if (actChs.some(c => c.platform === 'threads')) SHOP_SUBTAB = 'mod_threads';
+      else if (actChs.some(c => c.platform === 'tiktok')) SHOP_SUBTAB = 'mod_tiktok';
+      else SHOP_SUBTAB = 'plan';
       ACTIVE_CHANNEL_ID = '';
       ACTIVE_PLATFORM_GROUP = '';
       CHANNEL_BAR_SEARCH = '';
@@ -901,10 +851,22 @@ const $ = id => document.getElementById(id);
     function renderCurrentPage() {
       const all = STATE.all_posts || STATE.posts || [];
       let posts = all;
-      const isShop = !['home', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
+      const isShop = !['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
 
       $('shopSubTabsWrap').style.display = isShop ? 'flex' : 'none';
       if (isShop) {
+        const curShop = (STATE.profiles || []).find(x => x.id === CURRENT_PAGE);
+        const shopChs = (curShop?.channels || []).filter(c => c.active !== false);
+        const fbCnt = shopChs.filter(c => c.platform === 'fb').length;
+        const tkCnt = shopChs.filter(c => c.platform === 'tiktok').length;
+        if ($('shopTabCnt_fb')) {
+          $('shopTabCnt_fb').textContent = `${fbCnt} Page`;
+          $('shopTabCnt_fb').style.display = fbCnt > 0 ? 'inline-flex' : 'none';
+        }
+        if ($('shopTabCnt_tiktok')) {
+          $('shopTabCnt_tiktok').textContent = `${tkCnt} Kênh`;
+          $('shopTabCnt_tiktok').style.display = tkCnt > 0 ? 'inline-flex' : 'none';
+        }
         document.querySelectorAll('.shop-nav-tab').forEach(t => t.classList.toggle('active', t.dataset.subtab === SHOP_SUBTAB));
         const thBadge = $('threadsLiveTabBadge');
         if (thBadge) {
@@ -917,7 +879,15 @@ const $ = id => document.getElementById(id);
       if ($('projectTopNavBar')) $('projectTopNavBar').style.display = 'none';
       if ($('antiPlanCommandBar')) $('antiPlanCommandBar').style.display = 'none';
 
-      if (CURRENT_PAGE === 'it_home') {
+      if (CURRENT_PAGE === 'analytics_overview') {
+        $('breadcrumbCurrent').textContent = 'Chỉ số Tổng quan';
+        $('pageHeaderIcon').innerHTML = '📊';
+        $('pageHeaderTitle').textContent = 'Chỉ Số Tổng Quan & Hiệu Suất Kênh';
+        $('pageHeaderDesc').textContent = 'Theo dõi tổng Followers, tăng trưởng 7 ngày, độ phủ bài viết theo từng Dự án & Nền tảng.';
+        $('planControlsMount').style.display = 'none';
+        renderWorkspaceAnalyticsOverview();
+        return;
+      } else if (CURRENT_PAGE === 'it_home') {
         $('breadcrumbCurrent').textContent = 'Tổng quan IT & Hệ thống';
         $('pageHeaderIcon').innerHTML = '🛠️';
         $('pageHeaderTitle').textContent = 'Trung Tâm Kỹ Thuật, Phần Mềm & Hạ Tầng IT';
@@ -1237,15 +1207,109 @@ const $ = id => document.getElementById(id);
           ${isMgr ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="openAssignOwnersModal('${esc(shop.id)}', event)">✏️ Phân công</button>` : ''}
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#ddd6fe;border-color:rgba(139,92,246,0.42);background:rgba(139,92,246,0.13);" onclick="openSpawnClusterModal('${esc(shop.id)}')" title="Từ 1 chủ đề hạt giống, tự sinh chùm bài rải đều cho mọi Page kèm cấu trúc native từng nền tảng">
-            🧬 Sinh chùm đa kênh
-          </button>
-          ${approvedCnt > 0 ? `
-            <button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="batchPushApprovedToChrome('${esc(shop.id)}')" title="Định tuyến tự động từng bài Đã duyệt sang đúng Chrome Profile của từng Page">
-              ⚡ Đổ loạt Đã duyệt sang Chrome (${approvedCnt})
-            </button>
-          ` : ''}
           ${isMgr ? `<button type="button" class="btn-notion danger" style="padding:4px 10px;font-size:11.5px;" onclick="deleteShopProfile('${esc(shop.id)}', event)"><i data-lucide="trash-2" style="width:12px;height:12px;"></i> Bỏ dự án</button>` : ''}
+        </div>
+      `;
+      refreshIcons();
+    }
+
+    function renderWorkspaceAnalyticsOverview() {
+      const mount = $('dbViewMount');
+      if (!mount) return;
+      const profiles = STATE.profiles || [];
+      const all = STATE.all_posts || STATE.posts || [];
+      const devs = STATE.devices || [];
+      const allMetrics = (STATE.channel_metrics && Array.isArray(STATE.channel_metrics.channels))
+        ? STATE.channel_metrics.channels : [];
+      const todayStr = getLocalDateStr();
+
+      const totalFollowers = allMetrics.reduce((s, c) => s + Number(c.followers || 0), 0);
+      const folDelta7d = allMetrics.reduce((s, c) => s + Number((c.delta_7d || {}).followers || 0), 0);
+      const totalViews = allMetrics.reduce((s, c) => s + Number(c.views || 0), 0);
+      const todayPostsCnt = all.filter(p => p.scheduled_date === todayStr).length;
+      const postedCnt = all.filter(p => p.status === 'posted').length;
+      const approvedCnt = all.filter(p => p.status === 'approved').length;
+      const reviewCnt = all.filter(p => p.status === 'review').length;
+
+      const projRowsHtml = profiles.map(pr => {
+        const chs = (pr.channels || []).filter(c => c.active !== false);
+        const prMetrics = allMetrics.filter(m => m.profile_id === pr.id);
+        const prFols = prMetrics.reduce((s, x) => s + Number(x.followers || 0), 0);
+        const prPosts = all.filter(p => p.profile_id === pr.id);
+        const prPosted = prPosts.filter(p => p.status === 'posted').length;
+        const prToday = prPosts.filter(p => p.scheduled_date === todayStr).length;
+        const fbCnt = chs.filter(c => c.platform === 'fb').length;
+        const thCnt = chs.filter(c => c.platform === 'threads').length;
+        const tkCnt = chs.filter(c => c.platform === 'tiktok').length;
+        return `
+          <tr>
+            <td>
+              <div style="cursor:pointer;" onclick="selectShopPage('${esc(pr.id)}')">
+                <strong style="color:var(--text);font-size:13px;">📁 ${esc(pr.name)}</strong>
+                <div style="font-size:11px;color:var(--text-dim);">${fbCnt} Facebook · ${thCnt} Threads · ${tkCnt} TikTok</div>
+              </div>
+            </td>
+            <td style="text-align:right;font-weight:700;color:#60a5fa;">${_fmtMetricNum(prFols)}</td>
+            <td style="text-align:center;"><b>${prToday}</b> bài</td>
+            <td style="text-align:center;color:#6ee7b7;"><b>${prPosted}</b>/${prPosts.length}</td>
+            <td style="text-align:right;white-space:nowrap;">
+              <div style="display:inline-flex;gap:5px;">
+                ${fbCnt ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(pr.id)}','mod_fb')">📘 Facebook</button>` : ''}
+                ${thCnt ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(pr.id)}','mod_threads')">🧵 Threads</button>` : ''}
+                <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(pr.id)}','channel_metrics')">📈 Chi tiết</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('') || `<tr><td colspan="5" style="text-align:center;padding:24px;color:var(--text-dim);">Chưa có dự án nào.</td></tr>`;
+
+      mount.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
+            <div class="home-kpi-card">
+              <div class="home-kpi-label">👥 Tổng Followers Toàn Hệ Thống</div>
+              <div class="home-kpi-value" style="color:#60a5fa;">${_fmtMetricNum(totalFollowers)}</div>
+              <div style="font-size:11px;color:${folDelta7d >= 0 ? '#6ee7b7' : '#fca5a5'};">${folDelta7d >= 0 ? '+' : ''}${_fmtMetricNum(folDelta7d)} (7 ngày)</div>
+            </div>
+            <div class="home-kpi-card">
+              <div class="home-kpi-label">👀 Tổng Lượt Tiếp Cận</div>
+              <div class="home-kpi-value" style="color:#c4b5fd;">${_fmtMetricNum(totalViews)}</div>
+              <div style="font-size:11px;color:var(--text-dim);">${allMetrics.length} kênh đang theo dõi</div>
+            </div>
+            <div class="home-kpi-card">
+              <div class="home-kpi-label">📅 Lịch Đăng Hôm Nay (${todayStr.slice(5)})</div>
+              <div class="home-kpi-value" style="color:#fbbf24;">${todayPostsCnt} bài</div>
+              <div style="font-size:11px;color:var(--text-dim);">${reviewCnt} chờ duyệt · ${approvedCnt} sẵn sàng</div>
+            </div>
+            <div class="home-kpi-card">
+              <div class="home-kpi-label">✅ Tổng Đã Lên Sóng</div>
+              <div class="home-kpi-value" style="color:#6ee7b7;">${postedCnt} bài</div>
+              <div style="font-size:11px;color:var(--text-dim);">${devs.filter(d => d.is_online).length}/${devs.length} Chrome đang online</div>
+            </div>
+          </div>
+
+          <div class="brand-voice-card" style="padding:14px 16px;gap:10px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:14px;color:var(--text);">📈 Chỉ Số Theo Từng Dự Án &amp; Lối Tắt Vận Hành</strong>
+              <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="selectWorkspaceView('home')">📂 Mở Catalogue Dự án</button>
+            </div>
+            <div class="notion-table-wrap" style="overflow-x:auto;">
+              <table class="notion-table">
+                <thead>
+                  <tr>
+                    <th>Dự án</th>
+                    <th style="text-align:right;">Tổng Followers</th>
+                    <th style="text-align:center;">Lịch hôm nay</th>
+                    <th style="text-align:center;">Đã đăng / Tổng</th>
+                    <th style="text-align:right;">Mở nhanh nền tảng</th>
+                  </tr>
+                </thead>
+                <tbody>${projRowsHtml}</tbody>
+              </table>
+            </div>
+          </div>
+
+          ${buildWeeklyCoverageMatrixHtml(profiles, all)}
         </div>
       `;
       refreshIcons();
@@ -2490,6 +2554,9 @@ const $ = id => document.getElementById(id);
     let FB_MOD_CHANNEL_FILTER = '';
     let FB_MOD_STATUS_FILTER = '';
     let FB_MOD_SLOT_DATE = '';
+    let FB_MOD_VIEW = 'table'; // 'table' | 'calendar'
+    let TK_MOD_CHANNEL_FILTER = '';
+    let TK_MOD_VIEW = 'list'; // 'list' | 'calendar'
     let THREADS_COMMENTS_CACHE = [];
     let THREADS_COMMENT_FILTER = 'pending'; // 'pending' | 'replied' | 'all'
     let THREADS_LOADING_PID = '';
@@ -2677,13 +2744,12 @@ const $ = id => document.getElementById(id);
             <td style="text-align:right;white-space:nowrap;">
               <div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
                 <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="openFbFeedPreviewModal('${esc(p.id)}', event)" title="Xem trước giao diện Feed &amp; điểm cắt Xem thêm 125 ký tự">👁️</button>
-                ${fbChannels.length > 1 ? `<button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;color:#c4b5fd;" onclick="openFbCloneModal('${esc(p.id)}', event)" title="Nhân bản bài này sang các Fanpage khác trong cùng dự án">📋 Nhân bản</button>` : ''}
+                ${fbChannels.length > 1 ? `<button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;color:#c4b5fd;" onclick="openFbCloneModal('${esc(p.id)}', event)" title="Nhân bản bài này sang các Fanpage khác trong cùng dự án">📋</button>` : ''}
                 ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt</button>` : ''}
                 ${p.status !== 'posted' ? `
-                  <button type="button" class="btn-notion primary" style="padding:3px 9px;font-size:11px;" onclick="publishFacebookPostSmart('${esc(p.id)}', false, event)" title="${hasApi ? 'Đăng ngầm qua Meta Graph API + Tự bắn First Comment' : 'Đổ bài sang Chrome Profile + Copy sẵn First Comment'}">
-                    ${hasApi ? '🚀 Đăng API' : '💻 Đổ Chrome'}
+                  <button type="button" class="btn-notion primary" style="padding:3px 9px;font-size:11px;background:#2563eb;" onclick="publishFacebookPostSmart('${esc(p.id)}', false, event)" title="${hasApi ? 'Đăng lên Facebook qua Graph API + First Comment' : 'Đăng lên Facebook qua Chrome Profile'}">
+                    📘 Đăng Facebook
                   </button>
-                  <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="publishFacebookPostSmart('${esc(p.id)}', true, event)" title="Hẹn giờ cứng trên Meta Graph API (hoặc Chrome)">📅 Hẹn giờ</button>
                 ` : (p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" class="btn-notion" style="padding:3px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem bài ↗</a>` : '')}
               </div>
             </td>
@@ -2722,24 +2788,31 @@ const $ = id => document.getElementById(id);
               <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'posted' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('posted')">Đã đăng (${stCounts.posted})</button>
               ${stCounts.link_warn > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#fca5a5;border-color:rgba(239,68,68,0.4);" onclick="setFbStatusFilter('link_warn')">⚠️ Bị kẹt Link (${stCounts.link_warn})</button>` : ''}
             </div>
-            <span style="font-size:11.5px;color:var(--text-dim);">Mẹo: Bấm thẳng vào tiêu đề bài viết để mở Trình Soạn Thảo + Xem Trước Mobile Feed 125 ký tự.</span>
+            <div class="db-tabs-capsule" style="margin:0;">
+              <div class="db-tab ${FB_MOD_VIEW === 'table' ? 'active' : ''}" onclick="FB_MOD_VIEW='table';renderFacebookModuleView()">📋 Danh sách</div>
+              <div class="db-tab ${FB_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="FB_MOD_VIEW='calendar';renderFacebookModuleView()">📅 Lịch đăng</div>
+            </div>
           </div>
 
-          <div class="notion-table-wrap" style="overflow-x:auto;">
-            <table class="notion-table">
-              <thead>
-                <tr>
-                  <th style="width:88px;">Số hiệu</th>
-                  <th>Bài viết &amp; Kiểm tra chống bóp Reach</th>
-                  <th>Fanpage đích</th>
-                  <th>First Comment (Link)</th>
-                  <th>Lịch đăng</th>
-                  <th>Trạng thái</th>
-                  <th style="text-align:right;">Thao tác / Đăng</th>
-                </tr>
-              </thead>
-              <tbody>${rowsHtml}</tbody>
-            </table>
+          <div id="fbPostsViewBody">
+            ${FB_MOD_VIEW === 'table' ? `
+              <div class="notion-table-wrap" style="overflow-x:auto;">
+                <table class="notion-table">
+                  <thead>
+                    <tr>
+                      <th style="width:88px;">Số hiệu</th>
+                      <th>Bài viết &amp; Kiểm tra chống bóp Reach</th>
+                      <th>Fanpage đích</th>
+                      <th>First Comment (Link)</th>
+                      <th>Lịch đăng</th>
+                      <th>Trạng thái</th>
+                      <th style="text-align:right;">Duyệt &amp; Đăng</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rowsHtml}</tbody>
+                </table>
+              </div>
+            ` : `<div id="fbCalendarMount"></div>`}
           </div>
 
           ${tokenizedCnt > 0 ? `
@@ -2756,6 +2829,9 @@ const $ = id => document.getElementById(id);
           ` : ''}
         </div>
       `;
+      if (FB_MOD_VIEW === 'calendar' && $('fbCalendarMount')) {
+        renderCalendarView($('fbCalendarMount'), allFbPosts, { [shop.id]: shop });
+      }
       if (tokenizedCnt > 0) {
         if (FB_COMMENTS_PID === shop.id) _paintFbCommentsSection(shop.id);
         loadFbCommentsForShop(shop.id, true);
@@ -3340,9 +3416,28 @@ const $ = id => document.getElementById(id);
       if (!shop) return;
       const mount = $('dbViewMount');
       const tkChannels = (shop.channels || []).filter(c => c.platform === 'tiktok' && c.active !== false);
-      const primaryTk = tkChannels[0] || null;
+      if (TK_MOD_CHANNEL_FILTER && !tkChannels.some(c => c.id === TK_MOD_CHANNEL_FILTER)) {
+        TK_MOD_CHANNEL_FILTER = '';
+      }
+      const primaryTk = tkChannels.find(c => c.id === TK_MOD_CHANNEL_FILTER) || tkChannels[0] || null;
       const tkPosts = (STATE.all_posts || STATE.posts || [])
-        .filter(p => p.profile_id === shop.id && p.platform === 'tiktok');
+        .filter(p => p.profile_id === shop.id && p.platform === 'tiktok')
+        .filter(p => !TK_MOD_CHANNEL_FILTER || p.channel_id === TK_MOD_CHANNEL_FILTER || (tkChannels.length <= 1 && !p.channel_id));
+
+      const chBarHtml = tkChannels.length ? `
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          <button type="button" class="btn-notion ${!TK_MOD_CHANNEL_FILTER ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="TK_MOD_CHANNEL_FILTER='';renderTiktokModuleView()">Tất cả kênh TikTok (${tkChannels.length})</button>
+          ${tkChannels.map(ch => `
+            <button type="button" class="btn-notion ${TK_MOD_CHANNEL_FILTER === ch.id ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="TK_MOD_CHANNEL_FILTER=(TK_MOD_CHANNEL_FILTER==='${esc(ch.id)}'?'':'${esc(ch.id)}');renderTiktokModuleView()">
+              🎬 ${esc(_compactChannelName(ch.name, 26))}
+            </button>
+          `).join('')}
+          <div class="db-tabs-capsule" style="margin:0 0 0 auto;">
+            <div class="db-tab ${TK_MOD_VIEW === 'list' ? 'active' : ''}" onclick="TK_MOD_VIEW='list';renderTiktokModuleView()">📋 Danh sách clip</div>
+            <div class="db-tab ${TK_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="TK_MOD_VIEW='calendar';renderTiktokModuleView()">📅 Lịch đăng</div>
+          </div>
+        </div>
+      ` : '';
 
       const cardsHtml = tkPosts.map(p => {
         const refTxt = _formatPostRef(p, shop);
@@ -3381,17 +3476,16 @@ const $ = id => document.getElementById(id);
               </div>
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:6px;min-width:168px;">
-              ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="justify-content:center;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt Video</button>` : ''}
-              <button type="button" class="btn-notion primary" style="justify-content:center;" onclick="pushSinglePostToChromeQuick('${esc(p.id)}', event)">⚡ Đổ TikTok Studio</button>
-              <button type="button" class="btn-notion" style="justify-content:center;color:#c4b5fd;border-color:rgba(139,92,246,0.4);" onclick="openCrosspostReelsModal('${esc(p.id)}')" title="Tận dụng đúng Video Eagle này bắn chéo sang các Fanpage Facebook thành Reels">♻️ Bắn chéo FB Reels</button>
-              <button type="button" class="btn-notion" style="justify-content:center;" onclick="openSidePeek('${esc(p.id)}')">🎬 Mở xem Clip &amp; Sửa</button>
+            <div style="display:flex;flex-direction:column;gap:6px;min-width:154px;">
+              ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="justify-content:center;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt</button>` : ''}
+              ${p.status !== 'posted' ? `<button type="button" class="btn-notion primary" style="justify-content:center;" onclick="pushSinglePostToChromeQuick('${esc(p.id)}', event)">🎬 Đăng TikTok</button>` : ''}
+              <button type="button" class="btn-notion" style="justify-content:center;color:#c4b5fd;border-color:rgba(139,92,246,0.4);" onclick="openCrosspostReelsModal('${esc(p.id)}')" title="Tận dụng đúng Video Eagle này bắn chéo sang các Fanpage Facebook thành Reels">♻️ FB Reels</button>
             </div>
           </div>
         `;
       }).join('') || `
         <div class="brand-voice-card" style="padding:36px;text-align:center;color:var(--text-muted);">
-          Chưa có bài TikTok / Short Video nào. Bấm <b>+ Tạo Kịch bản &amp; Video TikTok</b> rồi gắn file từ <b>🦅 Kho Eagle</b> trên máy Content!
+          Chưa có bài TikTok / Short Video nào cho kênh này. Bấm <b>+ Tạo Kịch bản &amp; Video TikTok</b> rồi gắn file từ <b>🦅 Kho Eagle</b>!
         </div>
       `;
 
@@ -3401,16 +3495,20 @@ const $ = id => document.getElementById(id);
             <div>
               <strong style="font-size:14.5px;color:var(--text);">🎬 Module TikTok &amp; Short Video (${tkPosts.length} clip · Eagle Local-First)</strong>
               <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
-                File <code>.mp4</code> nặng giữ nguyên tại ổ cứng Eagle máy Content (<code>127.0.0.1:8897</code>). Duyệt kịch bản xong 1 chạm đổ lên TikTok Studio và bắn chéo thành <b>Facebook Reels</b> cho 5 Fanpage.
+                File <code>.mp4</code> nặng giữ nguyên tại ổ cứng Eagle máy Content (<code>127.0.0.1:8897</code>). Duyệt kịch bản xong 1 chạm đổ lên TikTok Studio.
               </div>
             </div>
             <button type="button" class="btn-notion primary" onclick="createNewPostForShop('${esc(shop.id)}', 'tiktok', '${esc(primaryTk ? primaryTk.id : '')}')">
               + Tạo Kịch bản &amp; Video TikTok
             </button>
           </div>
-          ${cardsHtml}
+          ${chBarHtml}
+          ${TK_MOD_VIEW === 'calendar' ? `<div id="tkCalendarMount"></div>` : cardsHtml}
         </div>
       `;
+      if (TK_MOD_VIEW === 'calendar' && $('tkCalendarMount')) {
+        renderCalendarView($('tkCalendarMount'), tkPosts, { [shop.id]: shop });
+      }
       refreshIcons();
     }
 
@@ -4691,9 +4789,28 @@ const $ = id => document.getElementById(id);
       if ($('btnNeedFixDocTop')) {
         $('btnNeedFixDocTop').style.display = ['review', 'approved'].includes(st) ? 'inline-flex' : 'none';
       }
-      if ($('btnPublishFbApiTop')) {
-        const showFbApi = plat === 'fb' && st !== 'posted' && Boolean(ch && ch.has_token && ch.page_id);
-        $('btnPublishFbApiTop').style.display = showFbApi ? 'inline-flex' : 'none';
+      const pubTopBtn = $('btnPlatformPublishTop');
+      if (pubTopBtn) {
+        if (st === 'posted') {
+          pubTopBtn.style.display = 'none';
+        } else {
+          pubTopBtn.style.display = 'inline-flex';
+          if (plat === 'threads') {
+            pubTopBtn.textContent = '🧵 Đăng Threads';
+            pubTopBtn.title = 'Đăng bài chuỗi lên Threads ngay qua Chrome Online';
+          } else if (plat === 'fb') {
+            pubTopBtn.textContent = '📘 Đăng Facebook';
+            pubTopBtn.title = 'Đăng bài lên Fanpage Facebook (Graph API + First Comment hoặc Chrome)';
+          } else if (plat === 'tiktok') {
+            pubTopBtn.textContent = '🎬 Đăng TikTok';
+            pubTopBtn.title = 'Đổ kịch bản & Video sang TikTok Studio';
+          } else if (plat === 'ig') {
+            pubTopBtn.textContent = '📸 Đăng Instagram';
+            pubTopBtn.title = 'Đổ bài sang Instagram';
+          } else {
+            pubTopBtn.textContent = '🚀 Đăng bài';
+          }
+        }
       }
 
       if (bar) {
@@ -4915,11 +5032,6 @@ const $ = id => document.getElementById(id);
           <div class="native-block-card" style="padding:10px 12px;">
             <div class="native-block-head">
               <span>📱 XEM TRƯỚC TRÊN FACEBOOK FEED (GIỚI HẠN 125 KÝ TỰ TRƯỚC "XEM THÊM")</span>
-              <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                ${fbChs.length > 1 && ACTIVE_DOC_ID ? `<button type="button" class="btn-notion" style="padding:2px 8px;font-size:10.5px;color:#c4b5fd;" onclick="openFbCloneModal('${esc(ACTIVE_DOC_ID)}', event)">📋 Nhân bản Page khác</button>` : ''}
-                ${ACTIVE_DOC_ID ? `<button type="button" class="btn-notion" style="padding:2px 8px;font-size:10.5px;" onclick="publishFacebookPostSmart('${esc(ACTIVE_DOC_ID)}', true, event)">📅 Hẹn giờ cứng</button>` : ''}
-                ${ACTIVE_DOC_ID ? `<button type="button" class="btn-notion primary" style="padding:2px 8px;font-size:10.5px;" onclick="publishCurrentDocFbApi()">${hasApi ? '🚀 Đăng API' : '💻 Đổ Chrome'}</button>` : ''}
-              </div>
             </div>
             <div id="fbSidePeekFeedPreview" style="margin-top:6px;"></div>
           </div>
@@ -6937,6 +7049,23 @@ const $ = id => document.getElementById(id);
         const refreshed = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
         if (refreshed) populateSidePeek(refreshed);
       } catch (e) { toast(e.message); }
+    };
+
+    window.publishCurrentDocByPlatform = async () => {
+      if (!ACTIVE_DOC_ID) return;
+      await autoSaveDoc();
+      const plat = $('docPlatform')?.value || 'fb';
+      if (plat === 'fb') {
+        await publishFacebookPostSmart(ACTIVE_DOC_ID, false);
+        return;
+      }
+      if (plat === 'threads' && typeof window.publishThreadsPostNow === 'function') {
+        await window.publishThreadsPostNow(ACTIVE_DOC_ID);
+        const refreshed = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
+        if (refreshed) populateSidePeek(refreshed);
+        return;
+      }
+      await dispatchAntiPushChrome();
     };
 
     window.deleteShopProfile = async (pid, ev = null) => {
