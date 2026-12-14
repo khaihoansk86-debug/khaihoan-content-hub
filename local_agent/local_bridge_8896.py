@@ -154,31 +154,38 @@ def prematch_eagle_via_vision_mcp(brief: str, media_type: str = "image", limit: 
     except Exception:
         replica.set_meta("vision_mcp_online", "0")
 
-    # 2. Fallback: local Eagle API / disk scan if Vision MCP returned fewer than 4 matches
-    if len(candidates) < 4:
-        try:
-            eagle_res = local_eagle_list(tag="", limit=40)
-            for it in (eagle_res.get("items") or []):
-                eid = str(it.get("id") or "")
-                if not eid or eid in seen_ids:
-                    continue
-                hay = f"{it.get('name', '')} {' '.join(it.get('tags') or [])}".lower()
-                if any(kw in hay for kw in keywords):
+    # 2. Fast native Eagle Desktop API keyword search (http://127.0.0.1:41595/api/item/list?keyword=...) -> 0.09s across 24k items!
+    photo_exts = {"jpg", "jpeg", "png", "webp", "heic"}
+    video_exts = {"mp4", "mov", "m4v", "webm"}
+    wanted_exts = video_exts if media_type == "video" else photo_exts
+    if len(candidates) < limit:
+        for kw in keywords[:4]:
+            if len(candidates) >= limit:
+                break
+            try:
+                qs = urllib.parse.urlencode({"keyword": kw, "limit": 20})
+                data = _eagle_local_req(f"/api/item/list?{qs}")
+                for it in (data.get("data") or []):
+                    eid = str(it.get("id") or "")
+                    ext = str(it.get("ext") or "").lower().lstrip(".")
+                    if not eid or eid in seen_ids or (wanted_exts and ext and ext not in wanted_exts):
+                        continue
                     seen_ids.add(eid)
                     candidates.append({
                         "eagle_id": eid,
                         "name": str(it.get("name") or ""),
+                        "ext": ext,
                         "tags": it.get("tags") or [],
                         "star": it.get("star") or 0,
-                        "matched_keyword": "local_eagle",
-                        "source": "local_eagle_api",
+                        "matched_keyword": kw,
+                        "source": "eagle_desktop_api",
                         "thumb_url": f"http://127.0.0.1:8897/_local/eagle/thumb?id={eid}",
                         "file_url": f"http://127.0.0.1:8897/_local/eagle/file?id={eid}",
                     })
                     if len(candidates) >= limit:
                         break
-        except Exception:
-            pass
+            except Exception:
+                pass
     return candidates[:limit]
 
 
@@ -818,6 +825,13 @@ async def handle_client(
                 elif parsed.path == "/_local/open-profile":
                     pdir = (qs.get("dir") or [""])[0]
                     client_writer.write(build_http_json(open_chrome_profile(pdir)))
+                elif parsed.path == "/_local/eagle/search":
+                    kw = (qs.get("keyword") or [""])[0]
+                    kind_q = (qs.get("kind") or ["photo"])[0]
+                    lim = int((qs.get("limit") or ["12"])[0] or 12)
+                    mtype = "video" if kind_q == "video" else "image"
+                    cands = await asyncio.to_thread(prematch_eagle_via_vision_mcp, kw, mtype, lim)
+                    client_writer.write(build_http_json({"ok": True, "keyword": kw, "items": cands}))
                 elif parsed.path == "/_local/eagle/list":
                     tag = (qs.get("tag") or [""])[0]
                     lim = int((qs.get("limit") or ["40"])[0] or 40)
@@ -1141,6 +1155,13 @@ async def handle_local_api(
                         break
                 await stream_local_binary(client_writer, cpath, range_hdr)
                 return
+            elif parsed.path == "/_local/eagle/search":
+                kw = (qs.get("keyword") or [""])[0]
+                kind_q = (qs.get("kind") or ["photo"])[0]
+                lim = int((qs.get("limit") or ["12"])[0] or 12)
+                mtype = "video" if kind_q == "video" else "image"
+                cands = await asyncio.to_thread(prematch_eagle_via_vision_mcp, kw, mtype, lim)
+                client_writer.write(build_http_json({"ok": True, "keyword": kw, "items": cands}))
             elif parsed.path == "/_local/eagle/list":
                 tag = (qs.get("tag") or [""])[0]
                 lim = int((qs.get("limit") or ["40"])[0] or 40)
