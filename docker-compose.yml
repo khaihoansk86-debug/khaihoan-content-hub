@@ -40,3 +40,28 @@ services:
     environment:
       - TZ=Asia/Ho_Chi_Minh
       - CLOUDFLARE_TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
+
+  chrome-sandbox:
+    build:
+      context: .
+      dockerfile: deploy/chrome-sandbox/Dockerfile
+    container_name: khaihoan-chrome-sandbox
+    restart: unless-stopped
+    depends_on:
+      - content-hub
+    shm_size: "2gb"
+    ports:
+      - "${SANDBOX_NOVNC_PORT:-6080}:6080"
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Ho_Chi_Minh
+      - SANDBOX_HUB_URL=http://content-hub:8896
+      - SANDBOX_DEVICE_ID=${SANDBOX_DEVICE_ID:-xeon_worker_1}
+      - SANDBOX_AUTH_TOKEN=${SANDBOX_AUTH_TOKEN:-ch_sess_DRg5JrQmZy1fePIi1gJYhBuTT9xKqB4u97QB2Vq9KJ0}
+      - SANDBOX_PROFILE_ID=${SANDBOX_PROFILE_ID:-khai_hoan}
+      - SANDBOX_START_URL=${SANDBOX_START_URL:-https://www.threads.com/}
+      - SANDBOX_VNC_PASSWORD=${SANDBOX_VNC_PASSWORD:-}
+    volumes:
+      - ./data/chrome_sandbox_profile:/data/chrome-profile
+      - ./chrome_sidepanel:/app/chrome_sidepanel:ro
