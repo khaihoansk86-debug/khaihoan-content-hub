@@ -105,9 +105,11 @@ VALID_NOTE_CATEGORIES = ("note", "structure", "checklist", "sop")
 @contextlib.contextmanager
 def get_db(db_path: Path = DB_PATH):
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=30.0)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=15000")
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS profiles (
@@ -1329,6 +1331,10 @@ def list_posts(
     profile_id: str = "",
     status: str = "",
     include_deleted: bool = False,
+    start_date: str = "",
+    end_date: str = "",
+    include_active_unfinished: bool = False,
+    limit: int | None = None,
     db_path: Path = DB_PATH,
 ) -> list[dict[str, Any]]:
     clauses, params = [], []
@@ -1337,6 +1343,21 @@ def list_posts(
     if date_str:
         clauses.append("scheduled_date = ?")
         params.append(date_str)
+    elif start_date or end_date:
+        win_parts = []
+        if start_date and end_date:
+            win_parts.append("(scheduled_date >= ? AND scheduled_date <= ?)")
+            params.extend([start_date, end_date])
+        elif start_date:
+            win_parts.append("scheduled_date >= ?")
+            params.append(start_date)
+        elif end_date:
+            win_parts.append("scheduled_date <= ?")
+            params.append(end_date)
+        if include_active_unfinished:
+            win_parts.append("status IN ('idea', 'draft', 'review', 'approved', 'filled')")
+        if win_parts:
+            clauses.append("(" + " OR ".join(win_parts) + ")")
     if profile_id:
         with get_db(db_path) as _db:
             profile_id = _resolve_profile_id(_db, profile_id)
@@ -1346,8 +1367,12 @@ def list_posts(
         clauses.append("status = ?")
         params.append(status)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    lim_sql = ""
+    if limit is not None and int(limit) > 0:
+        lim_sql = " LIMIT ?"
+        params.append(int(limit))
     with get_db(db_path) as db:
-        rows = db.execute(f"SELECT * FROM posts {where} ORDER BY scheduled_date, scheduled_time, updated_at DESC", params).fetchall()
+        rows = db.execute(f"SELECT * FROM posts {where} ORDER BY scheduled_date, scheduled_time, updated_at DESC{lim_sql}", params).fetchall()
     return [_hydrate_post(r) for r in rows]
 
 
@@ -1732,6 +1757,30 @@ def backup_database(db_path: Path = DB_PATH, keep: int = 14) -> dict[str, Any]:
         except OSError:
             pass
     return {"backup_file": str(dest), "size_bytes": dest.stat().st_size, "total_backups": min(len(backups), keep)}
+
+
+def run_daily_housekeeping(db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Run 24/7 maintenance: daily DB backup + prune stale notifications (>30d) & old unpicked Hot Threads (>48h)."""
+    today_name = f"content_hub_{dt.date.today().isoformat()}.sqlite"
+    backup_dest = db_path.parent / "backups" / today_name
+    backed_up = False
+    if not backup_dest.exists():
+        backup_database(db_path=db_path, keep=14)
+        backed_up = True
+
+    cutoff_read = (dt.datetime.now() - dt.timedelta(days=30)).isoformat(timespec="seconds")
+    cutoff_unread = (dt.datetime.now() - dt.timedelta(days=45)).isoformat(timespec="seconds")
+    cutoff_hot = (dt.datetime.now() - dt.timedelta(hours=48)).isoformat(timespec="seconds")
+    with get_db(db_path) as db:
+        del_notifs = db.execute(
+            "DELETE FROM hub_notifications WHERE (is_read = 1 AND created_at < ?) OR created_at < ?",
+            (cutoff_read, cutoff_unread),
+        ).rowcount
+        del_hots = db.execute(
+            "DELETE FROM threads_hot_feed WHERE status = 'new' AND COALESCE(scraped_at, '') != '' AND scraped_at < ?",
+            (cutoff_hot,),
+        ).rowcount
+    return {"ok": True, "backed_up": backed_up, "pruned_notifications": del_notifs, "pruned_hot_threads": del_hots}
 
 
 # ---------------------------------------------------------------------------
@@ -4868,6 +4917,8 @@ def set_channel_credentials(
             if clear_token:
                 ch["access_token"] = ""
                 ch["token_kind"] = ""
+                ch["token_health"] = ""
+                ch["token_error"] = ""
                 if page_id is not None:
                     ch["page_id"] = eff_pid
                     if eff_pid:
@@ -4889,6 +4940,8 @@ def set_channel_credentials(
                     if resolved.get("token_kind"):
                         ch["token_kind"] = resolved["token_kind"]
                 ch["access_token"] = raw_tok
+                ch["token_health"] = "ok"
+                ch["token_error"] = ""
                 if eff_pid or page_id is not None:
                     ch["page_id"] = eff_pid
                     if eff_pid:
@@ -4914,6 +4967,51 @@ def set_channel_credentials(
             (json.dumps(chs, ensure_ascii=False), _now(), pid),
         )
     return get_profile(pid, db_path=db_path)
+
+
+def is_meta_token_auth_error(err_str: str) -> bool:
+    low = (err_str or "").lower()
+    return any(k in low for k in (
+        "error validating access token",
+        "session has expired",
+        "invalid oauth access token",
+        "error validating application",
+        "(#190)",
+        "code\": 190",
+        "code\":190",
+        "subcode\": 463",
+        "subcode\": 458",
+        "permissions error",
+    ))
+
+
+def mark_channel_token_health(
+    profile_id: str,
+    channel_id: str,
+    token_health: str,
+    token_error: str = "",
+    db_path: Path = DB_PATH,
+) -> None:
+    if not profile_id or not channel_id:
+        return
+    try:
+        pid, _, chs = _get_raw_profile_channels(profile_id, db_path=db_path)
+    except Exception:
+        return
+    changed = False
+    for ch in chs:
+        if str(ch.get("id") or "") == str(channel_id).strip():
+            if ch.get("token_health") != token_health or ch.get("token_error") != (token_error or "")[:200]:
+                ch["token_health"] = token_health
+                ch["token_error"] = (token_error or "")[:200]
+                changed = True
+            break
+    if changed:
+        with get_db(db_path) as db:
+            db.execute(
+                "UPDATE profiles SET channels_json=?, updated_at=? WHERE id=?",
+                (json.dumps(chs, ensure_ascii=False), _now(), pid),
+            )
 
 
 def _graph_api_request(
@@ -6003,68 +6101,90 @@ def get_threads_inbox_summary(profile_id: str = "", db_path: Path = DB_PATH) -> 
 def sync_facebook_comments_via_graph_api(
     profile_id: str = "",
     posts_per_page: int = 8,
+    max_pages: int = 20,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     """
     Pull recent customer comments from all tokenized Facebook Fanpages on Server Xeon (0 Chrome needed!),
-    ignore self-comments by the Page, classify buying/medical risk, and pre-draft Pharmacist replies.
+    using a rotating batch window (default 20 pages/cycle) so 100 Fanpages don't trigger Meta rate limits.
     """
     profs = [get_profile(profile_id, db_path=db_path)] if (profile_id or "").strip() else list_profiles(db_path=db_path)
+    targets: list[tuple[str, dict[str, Any], str, str]] = []
+    for pr in profs:
+        pid = pr["id"]
+        _, _, raw_chs = _get_raw_profile_channels(pid, db_path=db_path)
+        for ch in raw_chs:
+            if ch.get("platform") != "fb" or ch.get("active") is False:
+                continue
+            if ch.get("token_health") == "expired":
+                continue
+            tok = str(ch.get("access_token") or "").strip()
+            page_id = _extract_fb_page_id_from_channel(ch)
+            if tok and page_id:
+                targets.append((pid, ch, tok, page_id))
+
+    if not (profile_id or "").strip() and len(targets) > max_pages > 0:
+        with get_db(db_path) as db:
+            row = db.execute("SELECT value FROM settings WHERE key='fb_cmt_sync_cursor'").fetchone()
+            cursor = int(row["value"]) if row and str(row["value"]).isdigit() else 0
+            cursor = cursor % len(targets)
+            rotated = targets[cursor:] + targets[:cursor]
+            targets = rotated[:max_pages]
+            next_cursor = (cursor + max_pages) % (len(rotated))
+            db.execute(
+                "INSERT INTO settings(key, value) VALUES('fb_cmt_sync_cursor', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(next_cursor),),
+            )
+
     total_fetched = 0
     total_new = 0
     pages_synced = 0
     errors: list[dict[str, str]] = []
     limit_n = max(1, min(int(posts_per_page or 8), 20))
+    by_proj_items: dict[str, list[dict[str, Any]]] = {}
 
-    for pr in profs:
-        pid = pr["id"]
-        _, _, raw_chs = _get_raw_profile_channels(pid, db_path=db_path)
-        items_for_proj: list[dict[str, Any]] = []
-        for ch in raw_chs:
-            if ch.get("platform") != "fb" or ch.get("active") is False:
-                continue
-            tok = str(ch.get("access_token") or "").strip()
-            page_id = _extract_fb_page_id_from_channel(ch)
-            if not tok or not page_id:
-                continue
-            pages_synced += 1
-            try:
-                resp = _graph_api_request(
-                    f"https://graph.facebook.com/v21.0/{page_id}/posts",
-                    method="GET",
-                    form_fields={
-                        "fields": f"id,permalink_url,comments.limit(12){{id,from,message,created_time}}",
-                        "limit": str(limit_n),
-                        "access_token": tok,
-                    },
-                )
-                for p_obj in (resp.get("data") if isinstance(resp.get("data"), list) else []):
-                    plink = str(p_obj.get("permalink_url") or f"https://www.facebook.com/{p_obj.get('id', '')}").strip()
-                    cmts_data = (p_obj.get("comments") or {}).get("data") if isinstance(p_obj.get("comments"), dict) else []
-                    for c_obj in (cmts_data or []):
-                        if not isinstance(c_obj, dict):
-                            continue
-                        msg = str(c_obj.get("message") or "").strip()
-                        if len(msg) < 2:
-                            continue
-                        from_obj = c_obj.get("from") if isinstance(c_obj.get("from"), dict) else {}
-                        from_id = str(from_obj.get("id") or "").strip()
-                        # Never ingest the Page's own replies / First Comments into inbox!
-                        if from_id and from_id == page_id:
-                            continue
-                        total_fetched += 1
-                        items_for_proj.append({
-                            "platform": "fb",
-                            "channel_id": ch["id"],
-                            "channel_name": ch.get("name") or page_id,
-                            "thread_url": plink,
-                            "external_comment_id": str(c_obj.get("id") or "").strip(),
-                            "author_handle": str(from_obj.get("name") or "Khách Fanpage").strip(),
-                            "comment_text": msg,
-                        })
-            except Exception as exc:
-                errors.append({"channel": ch.get("name") or page_id, "error": str(exc)[:180]})
+    for pid, ch, tok, page_id in targets:
+        pages_synced += 1
+        try:
+            resp = _graph_api_request(
+                f"https://graph.facebook.com/v21.0/{page_id}/posts",
+                method="GET",
+                form_fields={
+                    "fields": f"id,permalink_url,comments.limit(12){{id,from,message,created_time}}",
+                    "limit": str(limit_n),
+                    "access_token": tok,
+                },
+            )
+            for p_obj in (resp.get("data") if isinstance(resp.get("data"), list) else []):
+                plink = str(p_obj.get("permalink_url") or f"https://www.facebook.com/{p_obj.get('id', '')}").strip()
+                cmts_data = (p_obj.get("comments") or {}).get("data") if isinstance(p_obj.get("comments"), dict) else []
+                for c_obj in (cmts_data or []):
+                    if not isinstance(c_obj, dict):
+                        continue
+                    msg = str(c_obj.get("message") or "").strip()
+                    if len(msg) < 2:
+                        continue
+                    from_obj = c_obj.get("from") if isinstance(c_obj.get("from"), dict) else {}
+                    from_id = str(from_obj.get("id") or "").strip()
+                    if from_id and from_id == page_id:
+                        continue
+                    total_fetched += 1
+                    by_proj_items.setdefault(pid, []).append({
+                        "platform": "fb",
+                        "channel_id": ch["id"],
+                        "channel_name": ch.get("name") or page_id,
+                        "thread_url": plink,
+                        "external_comment_id": str(c_obj.get("id") or "").strip(),
+                        "author_handle": str(from_obj.get("name") or "Khách Fanpage").strip(),
+                        "comment_text": msg,
+                    })
+        except Exception as exc:
+            err_msg = str(exc)[:180]
+            if is_meta_token_auth_error(err_msg):
+                mark_channel_token_health(pid, str(ch.get("id") or ""), "expired", err_msg, db_path=db_path)
+            errors.append({"channel": ch.get("name") or page_id, "error": err_msg})
 
+    for pid, items_for_proj in by_proj_items.items():
         if items_for_proj:
             with get_db(db_path) as db:
                 created = _ingest_comments_on_conn(db, pid, items_for_proj, platform_default="fb")
@@ -8836,11 +8956,13 @@ def claim_due_scheduled_posts(
     max_batch: int = 3,
     lookback_days: int | None = None,
     max_attempts: int = 2,
+    graph_max_batch: int | None = None,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     """
     Scan posts with status='approved' whose scheduled_date + scheduled_time has arrived.
-    Enforces per-account quota, checkpoint circuit breaker, and strict online channel-device ownership.
+    Claims Graph API posts in a dedicated larger lane (`graph_max_batch`) so slow Chrome Extension tasks
+    never starve 100-page Facebook Graph API publishing.
     """
     now_dt = dt.datetime.now()
     now_slot = now_dt.strftime("%Y-%m-%d %H:%M")
@@ -8852,6 +8974,9 @@ def claim_due_scheduled_posts(
 
     claimed: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
+    ext_claimed = 0
+    graph_claimed = 0
+    g_cap = graph_max_batch if graph_max_batch is not None else max_batch
 
     with get_db(db_path) as db:
         active_cmd_rows = db.execute(
@@ -8875,13 +9000,13 @@ def claim_due_scheduled_posts(
               AND (scheduled_date || ' ' || substr(COALESCE(NULLIF(scheduled_time, ''), '09:00'), 1, 5)) <= ?
               AND COALESCE(auto_attempt_count, 0) < ?
             ORDER BY scheduled_date ASC, scheduled_time ASC, updated_at ASC
-            LIMIT 25
+            LIMIT 60
             """,
             (min_date, now_slot, max_attempts),
         ).fetchall()
 
         for r in rows:
-            if len(claimed) >= max_batch:
+            if ext_claimed >= max_batch and graph_claimed >= g_cap:
                 break
             post = _hydrate_post(r)
             pid = post["id"]
@@ -8893,15 +9018,21 @@ def claim_due_scheduled_posts(
                 skipped.append({"post_id": pid, "reason": "missing_profile"})
                 continue
 
-            # Check if Facebook channel has direct Meta Graph API token
+            # Check if Facebook channel has valid Meta Graph API token
             _, _, raw_chs = _get_raw_profile_channels(post["profile_id"], db_path=db_path)
             ch_raw = next((c for c in raw_chs if c.get("id") == post.get("channel_id")), None)
+            tok_expired = bool(ch_raw and ch_raw.get("token_health") == "expired")
             has_fb_api = bool(
                 post["platform"] == "fb"
                 and ch_raw
+                and not tok_expired
                 and str(ch_raw.get("access_token") or "").strip()
                 and _extract_fb_page_id_from_channel(ch_raw)
             )
+            if has_fb_api and graph_claimed >= g_cap:
+                continue
+            if not has_fb_api and ext_claimed >= max_batch:
+                continue
 
             target_dev, chk_dev = resolve_owning_device_for_channel(post, all_devs, prof)
             if chk_dev and not has_fb_api:
@@ -8922,7 +9053,6 @@ def claim_due_scheduled_posts(
 
             eff_dev_id = target_dev["device_id"] if target_dev else ""
             if not has_fb_api and not eff_dev_id:
-                # Alert Content once per hour if a scheduled post is >= 10 min overdue because Mac Chrome is offline!
                 try:
                     t_part = (post.get("scheduled_time") or "09:00").strip()[:5]
                     due_dt = dt.datetime.fromisoformat(f"{post['scheduled_date']}T{t_part}:00")
@@ -8965,6 +9095,10 @@ def claim_due_scheduled_posts(
                 "UPDATE posts SET auto_attempt_count = COALESCE(auto_attempt_count, 0) + 1, last_auto_attempt_at = ?, updated_at = ? WHERE id = ?",
                 (now_iso, now_iso, pid),
             )
+            if has_fb_api:
+                graph_claimed += 1
+            else:
+                ext_claimed += 1
             claimed.append({
                 "post": post,
                 "engine": "graph_api" if has_fb_api else "chrome_extension",

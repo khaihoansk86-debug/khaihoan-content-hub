@@ -159,6 +159,7 @@ def init_auth_tables(conn: sqlite3.Connection) -> None:
     for alter_sql in (
         "ALTER TABLE users ADD COLUMN allowed_tabs_json TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN zalo_phone TEXT DEFAULT ''",
+        "ALTER TABLE users ADD COLUMN allowed_channels_json TEXT DEFAULT '[]'",
     ):
         try:
             conn.execute(alter_sql)
@@ -213,6 +214,10 @@ def _row_to_user(row: sqlite3.Row | None) -> dict[str, Any] | None:
         d["allowed_profiles"] = json.loads(d.pop("allowed_profiles_json", "[]") or "[]")
     except Exception:
         d["allowed_profiles"] = []
+    try:
+        d["allowed_channels"] = json.loads(d.pop("allowed_channels_json", "[]") or "[]")
+    except Exception:
+        d["allowed_channels"] = []
     raw_tabs = d.pop("allowed_tabs_json", "") or ""
     role = d.get("role", "content")
     if raw_tabs:
@@ -286,6 +291,7 @@ def create_user(
     password: str,
     role: str = "content",
     allowed_profiles: list[str] | None = None,
+    allowed_channels: list[str] | None = None,
     allowed_tabs: list[str] | None = None,
     zalo_phone: str = "",
 ) -> dict[str, Any]:
@@ -308,8 +314,8 @@ def create_user(
     now = _now()
     conn.execute(
         """
-        INSERT INTO users(id, username, display_name, password_hash, role, allowed_profiles_json, allowed_tabs_json, zalo_phone, is_active, created_at, updated_at)
-        VALUES(?,?,?,?,?,?,?,?,1,?,?)
+        INSERT INTO users(id, username, display_name, password_hash, role, allowed_profiles_json, allowed_channels_json, allowed_tabs_json, zalo_phone, is_active, created_at, updated_at)
+        VALUES(?,?,?,?,?,?,?,?,?,1,?,?)
         """,
         (
             uid,
@@ -318,6 +324,7 @@ def create_user(
             hash_password(password),
             role,
             json.dumps(allowed_profiles or [], ensure_ascii=False),
+            json.dumps(allowed_channels or [], ensure_ascii=False),
             json.dumps(tabs, ensure_ascii=False),
             str(zalo_phone or "").strip(),
             now,
@@ -345,6 +352,8 @@ def update_user(
         updates["role"] = fields["role"]
     if "allowed_profiles" in fields:
         updates["allowed_profiles_json"] = json.dumps(fields["allowed_profiles"] or [], ensure_ascii=False)
+    if "allowed_channels" in fields:
+        updates["allowed_channels_json"] = json.dumps(fields["allowed_channels"] or [], ensure_ascii=False)
     if "allowed_tabs" in fields and isinstance(fields["allowed_tabs"], list):
         tabs = [t for t in fields["allowed_tabs"] if t in VALID_TABS]
         eff_role = updates.get("role", row["role"])
@@ -419,9 +428,36 @@ def can_access_profile(user: dict[str, Any], profile_id: str) -> bool:
     if user["role"] in ("admin", "manager"):
         return True
     allowed = user.get("allowed_profiles") or []
+    if "*" in allowed:
+        return True
     if not allowed:
-        return True  # Empty list = access all shops
+        return False
     return profile_id in allowed
+
+
+def can_access_channel(user: dict[str, Any], profile_id: str, channel_id: str = "") -> bool:
+    if not can_access_profile(user, profile_id):
+        return False
+    if user["role"] in ("admin", "manager"):
+        return True
+    ch_allowed = user.get("allowed_channels") or []
+    if not ch_allowed or "*" in ch_allowed:
+        return True
+    if not channel_id:
+        return True
+    return channel_id in ch_allowed
+
+
+def filter_profile_channels_for_user(user: dict[str, Any], prof: dict[str, Any]) -> dict[str, Any]:
+    if user["role"] in ("admin", "manager"):
+        return prof
+    ch_allowed = user.get("allowed_channels") or []
+    if not ch_allowed or "*" in ch_allowed:
+        return prof
+    allowed_set = set(ch_allowed)
+    cloned = dict(prof)
+    cloned["channels"] = [c for c in (prof.get("channels") or []) if c.get("id") in allowed_set]
+    return cloned
 
 
 def can_approve_posts(user: dict[str, Any]) -> bool:

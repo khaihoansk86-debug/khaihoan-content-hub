@@ -2685,6 +2685,7 @@ const $ = id => document.getElementById(id);
         const isAct = FB_MOD_CHANNEL_FILTER === ch.id;
         const pCnt = _countPostsForChannel(ch, (STATE.all_posts || []).filter(x => x.profile_id === shop.id), fbChannels);
         const hasApi = Boolean(ch.has_token && ch.page_id);
+        const tokExpired = ch.token_health === 'expired';
         return `
           <div class="fb-page-engine-card ${isAct ? 'active-filter' : ''}" onclick="toggleFbModulePageFilter('${esc(ch.id)}')" style="cursor:pointer;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -2695,8 +2696,8 @@ const $ = id => document.getElementById(id);
               🎭 ${esc(ch.persona || 'Chưa đặt vai diễn riêng')}
             </div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
-              <span class="pill" style="font-size:10.5px;background:${hasApi ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.14)'};color:${hasApi ? '#6ee7b7' : '#fcd34d'};" title="${hasApi ? `Page ID: ${esc(ch.page_id)} — Server Xeon tự đăng ngầm 24/7 qua Graph API` : 'Chưa gắn Token — bấm Nạp User Access Token để Server Xeon tự đăng'}">
-                ${hasApi ? `⚡ Server Đăng API${ch.token_kind === 'page_never_expire' ? ' ♾️' : ''}` : '🟡 Chrome Fallback'}
+              <span class="pill" style="font-size:10.5px;background:${tokExpired ? 'rgba(239,68,68,0.2)' : (hasApi ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.14)')};color:${tokExpired ? '#fca5a5' : (hasApi ? '#6ee7b7' : '#fcd34d')};" title="${tokExpired ? `Token lỗi: ${esc(ch.token_error || 'Hết hạn / mất quyền')}` : (hasApi ? `Page ID: ${esc(ch.page_id)} — Server Xeon tự đăng ngầm 24/7 qua Graph API` : 'Chưa gắn Token — bấm Nạp User Access Token để Server Xeon tự đăng')}">
+                ${tokExpired ? '🔴 Token hết hạn' : (hasApi ? `⚡ Server Đăng API${ch.token_kind === 'page_never_expire' ? ' ♾️' : ''}` : '🟡 Chrome Fallback')}
               </span>
               <div style="display:flex;gap:4px;" onclick="event.stopPropagation()">
                 ${isMgr ? `<button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="openChannelTokenModal('${esc(shop.id)}', '${esc(ch.id)}')" title="Gắn User Access Token hoặc Page Token cho Fanpage này">🔑 Token</button>` : ''}

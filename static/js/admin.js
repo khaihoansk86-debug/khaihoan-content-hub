@@ -49,15 +49,34 @@
                 </div>
               </div>
               <div style="display:flex;flex-direction:column;gap:8px;">
-                <div style="font-size:11.5px;font-weight:600;color:var(--text-muted);">2. Phạm vi Tiệm trong Content Hub (bỏ trống = xem tất cả Tiệm):</div>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;">
-                  <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                    ${allShops.map(p => `
-                      <label class="perm-chip">
-                        <input type="checkbox" class="adm-new-shop-cb" value="${esc(p.id)}">
-                        <span>${esc(p.name)}</span>
-                      </label>
-                    `).join('')}
+                <div style="font-size:11.5px;font-weight:600;color:var(--text-muted);">2. Phạm vi Dự án &amp; Kênh/Fanpage được phép xem (chưa tick = chưa thấy dự án nào):</div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;">
+                  <div style="display:flex;flex-direction:column;gap:6px;flex:1;min-width:260px;max-height:200px;overflow-y:auto;">
+                    <label class="perm-chip" style="border-color:rgba(59,130,246,0.4);color:#93c5fd;">
+                      <input type="checkbox" class="adm-new-shop-cb" value="*">
+                      <span>⭐ Tất cả Dự án (*)</span>
+                    </label>
+                    ${allShops.map(p => {
+                      const chs = (p.channels || []).filter(c => c.active !== false);
+                      return `
+                        <div style="background:#0f121c;border:1px solid var(--border-subtle);border-radius:7px;padding:6px 8px;display:flex;flex-direction:column;gap:5px;">
+                          <label class="perm-chip" style="font-weight:600;">
+                            <input type="checkbox" class="adm-new-shop-cb" value="${esc(p.id)}">
+                            <span>📁 ${esc(p.name)}</span>
+                          </label>
+                          ${chs.length > 1 ? `
+                            <div style="display:flex;gap:5px;flex-wrap:wrap;padding-left:14px;">
+                              ${chs.map(c => `
+                                <label class="perm-chip" style="font-size:10.5px;padding:2px 6px;">
+                                  <input type="checkbox" class="adm-new-ch-cb" value="${esc(c.id)}">
+                                  <span>${c.platform === 'threads' ? '🧵' : (c.platform === 'tiktok' ? '🎬' : '📘')} ${esc(String(c.name || c.id).slice(0, 26))}</span>
+                                </label>
+                              `).join('')}
+                            </div>
+                          ` : ''}
+                        </div>
+                      `;
+                    }).join('')}
                   </div>
                   <button class="btn-notion primary" onclick="createStaffUserFull()">
                     <i data-lucide="user-plus"></i> Tạo tài khoản
@@ -82,8 +101,9 @@
                   ${ADMIN_USERS_CACHE.map(u => {
                     const tabsHtml = (u.allowed_tabs || []).map(t => `<span class="pill ${TAB_META[t]?.cls || ''}" style="font-size:10.5px;">${TAB_META[t]?.label || t}</span>`).join(' ');
                     const shopsTxt = (u.allowed_profiles && u.allowed_profiles.length)
-                      ? u.allowed_profiles.map(id => pMap[id] || id).join(', ')
-                      : 'Tất cả Tiệm';
+                      ? (u.allowed_profiles.includes('*') ? '⭐ Tất cả Dự án' : u.allowed_profiles.map(id => pMap[id] || id).join(', '))
+                      : (['admin', 'manager'].includes(u.role) ? 'Toàn quyền' : '⚠️ Chưa gán Dự án');
+                    const chCnt = (u.allowed_channels || []).length;
                     return `
                       <tr>
                         <td>
@@ -92,7 +112,7 @@
                         </td>
                         <td><span class="role-badge role-${u.role}">${esc(u.role)}</span></td>
                         <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${tabsHtml || '<span style="color:var(--text-dim);">Không có</span>'}</div></td>
-                        <td style="font-size:12px;color:var(--text-muted);">${esc(shopsTxt)}</td>
+                        <td style="font-size:12px;color:var(--text-muted);">${esc(shopsTxt)}${chCnt ? ` <span class="pill" style="font-size:10px;color:#93c5fd;">${chCnt} Page riêng</span>` : ''}</td>
                         <td>${u.is_active ? '<span class="pill status-approved">Đang hoạt động</span>' : '<span class="pill prio-high">Đã khóa</span>'}</td>
                         <td style="text-align:right;">
                           <div style="display:inline-flex;gap:5px;">
@@ -130,10 +150,11 @@
       const role = $('admNewRole').value;
       const allowed_tabs = [...document.querySelectorAll('.adm-new-tab-cb:checked')].map(el => el.value);
       const allowed_profiles = [...document.querySelectorAll('.adm-new-shop-cb:checked')].map(el => el.value);
+      const allowed_channels = [...document.querySelectorAll('.adm-new-ch-cb:checked')].map(el => el.value);
       try {
         await req('/api/users', {
           method: 'POST',
-          body: JSON.stringify({ username, display_name, password, role, allowed_tabs, allowed_profiles }),
+          body: JSON.stringify({ username, display_name, password, role, allowed_tabs, allowed_profiles, allowed_channels }),
         });
         toast(`✅ Đã tạo nhân viên @${username}!`);
         await renderAdminUsersPage();
@@ -155,12 +176,35 @@
           <span>${m.label}</span>
         </label>
       `).join('');
-      $('editPermShopsBox').innerHTML = allShops.map(p => `
-        <label class="perm-chip">
-          <input type="checkbox" class="edit-perm-shop-cb" value="${esc(p.id)}" ${(u.allowed_profiles || []).includes(p.id) ? 'checked' : ''}>
-          <span>${esc(p.name)}</span>
-        </label>
-      `).join('');
+      $('editPermShopsBox').innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:7px;width:100%;max-height:250px;overflow-y:auto;">
+          <label class="perm-chip" style="border-color:rgba(59,130,246,0.4);color:#93c5fd;">
+            <input type="checkbox" class="edit-perm-shop-cb" value="*" ${(u.allowed_profiles || []).includes('*') ? 'checked' : ''}>
+            <span>⭐ Tất cả Dự án (*)</span>
+          </label>
+          ${allShops.map(p => {
+            const chs = (p.channels || []).filter(c => c.active !== false);
+            return `
+              <div style="background:#0f121c;border:1px solid var(--border-subtle);border-radius:7px;padding:7px 9px;display:flex;flex-direction:column;gap:5px;">
+                <label class="perm-chip" style="font-weight:600;">
+                  <input type="checkbox" class="edit-perm-shop-cb" value="${esc(p.id)}" ${(u.allowed_profiles || []).includes(p.id) ? 'checked' : ''}>
+                  <span>📁 ${esc(p.name)}</span>
+                </label>
+                ${chs.length > 1 ? `
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;padding-left:14px;">
+                    ${chs.map(c => `
+                      <label class="perm-chip" style="font-size:10.5px;padding:2px 6px;">
+                        <input type="checkbox" class="edit-perm-ch-cb" value="${esc(c.id)}" ${(u.allowed_channels || []).includes(c.id) ? 'checked' : ''}>
+                        <span>${c.platform === 'threads' ? '🧵' : (c.platform === 'tiktok' ? '🎬' : '📘')} ${esc(String(c.name || c.id).slice(0, 28))}</span>
+                      </label>
+                    `).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
       $('editPermModalBackdrop').style.display = 'flex';
       refreshIcons();
     };
@@ -173,10 +217,11 @@
       const zalo_phone = ($('editPermZaloPhone')?.value || '').trim();
       const allowed_tabs = [...document.querySelectorAll('.edit-perm-tab-cb:checked')].map(el => el.value);
       const allowed_profiles = [...document.querySelectorAll('.edit-perm-shop-cb:checked')].map(el => el.value);
+      const allowed_channels = [...document.querySelectorAll('.edit-perm-ch-cb:checked')].map(el => el.value);
       try {
         await req(`/api/users/${uid}`, {
           method: 'PATCH',
-          body: JSON.stringify({ role, zalo_phone, allowed_tabs, allowed_profiles }),
+          body: JSON.stringify({ role, zalo_phone, allowed_tabs, allowed_profiles, allowed_channels }),
         });
         closeEditPermModal();
         toast('✅ Đã cập nhật phân quyền Tab & Tiệm!');

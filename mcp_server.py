@@ -1827,6 +1827,7 @@ async def api_users_create(request):
                 password=body.get("password", ""),
                 role=body.get("role", "content"),
                 allowed_profiles=body.get("allowed_profiles") or [],
+                allowed_channels=body.get("allowed_channels") or [],
                 allowed_tabs=body.get("allowed_tabs"),
                 zalo_phone=body.get("zalo_phone", ""),
             )
@@ -1914,12 +1915,28 @@ async def api_state(request):
     has_private = auth.can_access_tab(user, "private_notes")
 
     all_profiles = hub.list_profiles()
-    visible_profiles = [p for p in all_profiles if auth.can_access_profile(user, p["id"])] if has_content else []
+    visible_profiles = [
+        auth.filter_profile_channels_for_user(user, p)
+        for p in all_profiles
+        if auth.can_access_profile(user, p["id"])
+    ] if has_content else []
     visible_pids = {p["id"] for p in visible_profiles}
 
-    posts_day = [p for p in hub.list_posts(date_str=date_str) if p["profile_id"] in visible_pids] if has_content else []
-    all_posts = [p for p in hub.list_posts() if p["profile_id"] in visible_pids] if has_content else []
-    trashed = [p for p in hub.list_trashed_posts() if p["profile_id"] in visible_pids] if has_content else []
+    today_d = hub.dt.date.today()
+    win_start = (today_d - hub.dt.timedelta(days=30)).isoformat()
+    win_end = (today_d + hub.dt.timedelta(days=60)).isoformat()
+    posts_day = [
+        p for p in hub.list_posts(date_str=date_str)
+        if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""))
+    ] if has_content else []
+    all_posts = [
+        p for p in hub.list_posts(start_date=win_start, end_date=win_end, include_active_unfinished=True, limit=1500)
+        if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""))
+    ] if has_content else []
+    trashed = [
+        p for p in hub.list_trashed_posts()
+        if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""))
+    ] if has_content else []
     dev_tasks = hub.list_dev_tasks() if has_dev else []
     personal_notes = hub.list_notes(scope="personal", owner_user_id=user["id"]) if has_private else []
     devices = (
@@ -2260,8 +2277,8 @@ async def api_post_patch(request):
     try:
         post_id = request.path_params["post_id"]
         existing = hub.get_post(post_id)
-        if not auth.can_access_profile(user, existing["profile_id"]):
-            return JSONResponse({"error": "Bạn không có quyền sửa bài của Tiệm này."}, status_code=403)
+        if not auth.can_access_channel(user, existing["profile_id"], existing.get("channel_id", "")):
+            return JSONResponse({"error": "Bạn không có quyền sửa bài của Kênh / Dự án này."}, status_code=403)
         body = await request.json()
         if "status" in body and body["status"] != existing["status"]:
             if not auth.can_edit_post_status(user, body["status"]):
@@ -4629,16 +4646,23 @@ async def _execute_scheduled_or_instant_post(
             return {"ok": True, "submitted": True, "engine": "graph_api", "post_id": pid, "post": pub.get("post")}
         except Exception as exc:
             err_str = str(exc)
+            is_tok_dead = hub.is_meta_token_auth_error(err_str)
+            if is_tok_dead:
+                hub.mark_channel_token_health(post["profile_id"], post.get("channel_id", ""), "expired", err_str)
             hub.update_post(pid, {"auto_publish_error": err_str[:300]})
             hub.create_hub_notification(
-                category="auto_post_fail",
-                severity="error",
-                title=f"❌ Lỗi tự đăng bài #{ref} ({plat} Graph API)",
+                category="token_expired" if is_tok_dead else "auto_post_fail",
+                severity="critical" if is_tok_dead else "error",
+                title=(
+                    f"🔑 Token Fanpage hết hạn/mất quyền (#{ref})"
+                    if is_tok_dead
+                    else f"❌ Lỗi tự đăng bài #{ref} ({plat} Graph API)"
+                ),
                 body=f"{title_disp} — {err_str[:180]}",
                 profile_id=post["profile_id"],
-                meta={"post_id": pid, "ref_code": ref, "error": err_str[:200]},
+                meta={"post_id": pid, "ref_code": ref, "channel_id": post.get("channel_id", ""), "error": err_str[:200]},
             )
-            await broadcast_event("posts_updated", {"id": pid, "error": err_str})
+            await broadcast_event("posts_updated", {"id": pid, "error": err_str, "token_expired": is_tok_dead})
             return {"ok": False, "submitted": False, "engine": "graph_api", "post_id": pid, "error": err_str}
 
     # Chrome Extension auto-submit path:
@@ -4713,10 +4737,30 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
         _SCHEDULER_RUNTIME["last_tick_at"] = hub._now()
         _SCHEDULER_RUNTIME["ticks_count"] = int(_SCHEDULER_RUNTIME.get("ticks_count", 0)) + 1
 
-        # 1. Auto-publish due Wall Posts (`status='approved'`)
-        scan = await asyncio.to_thread(hub.claim_due_scheduled_posts, 3, lookback_days)
+        # 1. Auto-publish due Wall Posts (`status='approved'`) with decoupled Graph API (parallel) vs Chrome Extension lane
+        scan = await asyncio.to_thread(hub.claim_due_scheduled_posts, 3, lookback_days, 2, 20)
+        claimed_all = scan.get("claimed") or []
+        graph_items = [it for it in claimed_all if it.get("engine") == "graph_api"]
+        ext_items = [it for it in claimed_all if it.get("engine") != "graph_api"]
         results: list[dict[str, Any]] = []
-        for item in scan.get("claimed") or []:
+
+        if graph_items:
+            sem = asyncio.Semaphore(5)
+
+            async def _run_graph_item(item: dict[str, Any]) -> dict[str, Any]:
+                async with sem:
+                    return await _execute_scheduled_or_instant_post(
+                        post=item["post"],
+                        engine="graph_api",
+                        device_id=item["device_id"],
+                        actor_name="auto_scheduler",
+                        wait_seconds=wait_seconds,
+                    )
+
+            g_outs = await asyncio.gather(*(_run_graph_item(it) for it in graph_items))
+            results.extend(g_outs)
+
+        for item in ext_items:
             out = await _execute_scheduled_or_instant_post(
                 post=item["post"],
                 engine=item["engine"],
@@ -4724,11 +4768,13 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
                 actor_name="auto_scheduler",
                 wait_seconds=wait_seconds,
             )
+            results.append(out)
+
+        for out in results:
             if out.get("submitted"):
                 _SCHEDULER_RUNTIME["published_count"] = int(_SCHEDULER_RUNTIME.get("published_count", 0)) + 1
             else:
                 _SCHEDULER_RUNTIME["failed_count"] = int(_SCHEDULER_RUNTIME.get("failed_count", 0)) + 1
-            results.append(out)
 
         # 2. Auto-drip approved Hot Thread replies (`status='drip_queued'`, spaced 3-5 min apart per account)
         drip_scan = await asyncio.to_thread(hub.claim_due_drip_replies, 2)
@@ -4752,6 +4798,13 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
                     await broadcast_event("fb_comments_updated", fb_cmt_sync)
             except Exception as fc_exc:
                 fb_cmt_sync = {"ok": False, "error": str(fc_exc)}
+
+        # 5. Hourly housekeeping check: daily DB backup + prune stale read notifications & >48h unpicked hot threads
+        if int(_SCHEDULER_RUNTIME.get("ticks_count", 0)) % 60 == 2:
+            try:
+                await asyncio.to_thread(hub.run_daily_housekeeping)
+            except Exception:
+                pass
 
         summary = {
             "tick_at": _SCHEDULER_RUNTIME["last_tick_at"],
@@ -5358,6 +5411,11 @@ async def api_threads_ai_config(request):
     return JSONResponse({"ok": True, "config": saved})
 
 
+async def api_local_stub(request):
+    """Quietly answer Extension local-agent probe when running against Xeon server (:8896) so docker logs stay clean."""
+    return JSONResponse({"ok": False, "found": False, "profiles": [], "local_agent": False})
+
+
 routes = [
     Route("/", ui_index, methods=["GET"]),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
@@ -5404,6 +5462,8 @@ routes = [
     Route("/api/fb/clone-pages", api_fb_clone_pages, methods=["POST"]),
     Route("/api/fb/audit", api_fb_audit_post, methods=["POST"]),
     Route("/api/fb/production-queue", api_fb_production_queue, methods=["GET"]),
+    Route("/_local/chrome-profile", api_local_stub, methods=["GET"]),
+    Route("/_local/chrome-profiles", api_local_stub, methods=["GET"]),
     Route("/api/ext/summary", api_ext_summary, methods=["GET"]),
     Route("/api/threads/comments", api_threads_comments_list, methods=["GET"]),
     Route("/api/threads/comments/ingest", api_threads_comments_ingest, methods=["POST"]),
