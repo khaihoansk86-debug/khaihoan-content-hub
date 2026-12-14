@@ -8,11 +8,13 @@ Mirrors Content Hub's core content tables 1-to-1 so work continues smoothly offl
 """
 import datetime as dt
 import hashlib
+import io
 import json
 import mimetypes
 import os
 import shutil
 import sqlite3
+import struct
 import urllib.error
 import urllib.request
 import uuid
@@ -450,17 +452,154 @@ def _rewrite_media_token_in_local_state(local_token: str, cache_preview_url: str
             db.execute("UPDATE posts SET media_json=?, raw_json=? WHERE id=?", (mj, rj, pr["id"]))
 
 
+_SAN_IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif"}
+
+
+def _strip_png_chunks_local(content: bytes) -> tuple[bytes, bool]:
+    sig = b"\x89PNG\r\n\x1a\n"
+    if not content.startswith(sig):
+        return content, False
+    keep = {b"IHDR", b"PLTE", b"tRNS", b"IDAT", b"IEND", b"sRGB", b"gAMA", b"cHRM", b"bKGD"}
+    out = bytearray(sig)
+    pos, n, stripped = 8, len(content), False
+    while pos + 12 <= n:
+        length, ctype = struct.unpack(">I4s", content[pos:pos + 8])
+        end = pos + 12 + length
+        if end > n:
+            return content, False
+        if ctype in keep:
+            out.extend(content[pos:end])
+        else:
+            stripped = True
+        pos = end
+        if ctype == b"IEND":
+            break
+    return (bytes(out), True) if stripped and len(out) > 32 else (content, False)
+
+
+def _strip_jpeg_segments_local(content: bytes) -> tuple[bytes, bool]:
+    if not content.startswith(b"\xff\xd8"):
+        return content, False
+    out = bytearray(b"\xff\xd8")
+    pos, n, stripped = 2, len(content), False
+    while pos + 2 <= n:
+        if content[pos] != 0xFF:
+            return content, False
+        while pos < n and content[pos] == 0xFF:
+            pos += 1
+        if pos >= n:
+            break
+        marker = content[pos]
+        pos += 1
+        if marker == 0xD9:
+            out.extend(b"\xff\xd9")
+            break
+        if marker == 0x01 or (0xD0 <= marker <= 0xD7):
+            out.extend(bytes([0xFF, marker]))
+            continue
+        if marker == 0xDA:
+            out.extend(b"\xff\xda")
+            out.extend(content[pos:])
+            break
+        if pos + 2 > n:
+            return content, False
+        seg_len = struct.unpack(">H", content[pos:pos + 2])[0]
+        if seg_len < 2 or pos + seg_len > n:
+            return content, False
+        seg_payload = content[pos + 2:pos + seg_len]
+        drop = marker in (0xE1, 0xEB, 0xEC, 0xED, 0xFE)
+        if marker == 0xE2 and (b"jumb" in seg_payload[:64].lower() or b"c2pa" in seg_payload[:64].lower()):
+            drop = True
+        if drop:
+            stripped = True
+        else:
+            out.extend(bytes([0xFF, marker]))
+            out.extend(content[pos:pos + seg_len])
+        pos += seg_len
+    return (bytes(out), True) if stripped and len(out) > 64 else (content, False)
+
+
+def sanitize_image_to_clean_web(file_path: str, max_dim: int = 2048, jpeg_quality: int = 92) -> tuple[bytes, str, dict]:
+    """
+    Decode pure pixels via Pillow into a fresh Image (stripping 100% of C2PA/caBX, IPTC, XMP, EXIF, GPS metadata)
+    and re-encode crisp web JPEG (or clean PNG if truly transparent). Leaves original Eagle file untouched.
+    """
+    ext = os.path.splitext(file_path)[1].lower()
+    raw = open(file_path, "rb").read()
+    orig_size = len(raw)
+    if ext not in _SAN_IMAGE_EXTS:
+        return raw, ext, {"sanitized": False, "method": "passthrough"}
+
+    try:
+        try:
+            import pillow_heif  # type: ignore
+            pillow_heif.register_heif_opener()
+        except Exception:
+            pass
+        from PIL import Image, ImageOps  # type: ignore
+
+        with Image.open(io.BytesIO(raw)) as im:
+            im = ImageOps.exif_transpose(im)
+            if max_dim and max(im.size) > max_dim:
+                im.thumbnail((max_dim, max_dim), Image.Resampling.LANCZOS)
+            has_real_alpha = False
+            rgba = None
+            if im.mode in ("RGBA", "LA") or ("transparency" in im.info):
+                rgba = im.convert("RGBA")
+                a_min, _ = rgba.getchannel("A").getextrema()
+                has_real_alpha = a_min < 250
+            out = io.BytesIO()
+            if has_real_alpha and rgba is not None:
+                clean_im = Image.frombytes("RGBA", rgba.size, rgba.tobytes())
+                clean_im.save(out, format="PNG", optimize=True)
+                new_ext = ".png"
+            else:
+                rgb = im.convert("RGB")
+                clean_im = Image.frombytes("RGB", rgb.size, rgb.tobytes())
+                clean_im.save(out, format="JPEG", quality=jpeg_quality, subsampling=0, optimize=True)
+                new_ext = ".jpg"
+            clean_bytes = out.getvalue()
+            if clean_bytes:
+                return clean_bytes, new_ext, {
+                    "sanitized": True,
+                    "method": "pillow_pixel_reencode",
+                    "orig_size": orig_size,
+                    "new_size": len(clean_bytes),
+                }
+    except Exception:
+        pass
+
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        cleaned, did = _strip_png_chunks_local(raw)
+        return cleaned, ".png", {"sanitized": did, "method": "pure_png_chunk_strip", "orig_size": orig_size, "new_size": len(cleaned)}
+    if raw.startswith(b"\xff\xd8"):
+        cleaned, did = _strip_jpeg_segments_local(raw)
+        return cleaned, ".jpg", {"sanitized": did, "method": "pure_jpeg_segment_strip", "orig_size": orig_size, "new_size": len(cleaned)}
+    return raw, ext, {"sanitized": False, "method": "passthrough"}
+
+
 def stage_local_media_file(file_path: str, post_id: str = "", eagle_id: str = "", clean_name: str = "") -> dict:
-    """Copy a local Eagle image/video into ~/.contenthub_bridge/media_cache/ and register a durable media_outbox item."""
+    """Copy/sanitize a local Eagle image/video into ~/.contenthub_bridge/media_cache/ and register a durable media_outbox item."""
     if not file_path or not os.path.isfile(file_path):
         raise FileNotFoundError(f"Không tìm thấy file media cục bộ: {file_path}")
     orig_base = os.path.basename(file_path)
-    ext = os.path.splitext(orig_base)[1] or ".jpg"
+    orig_ext = os.path.splitext(orig_base)[1].lower() or ".jpg"
     safe_stem = "".join(c if (c.isalnum() or c in "-_") else "-" for c in (clean_name or os.path.splitext(orig_base)[0])).strip("-")[:48] or "media"
     tok = f"localmedia_{uuid.uuid4().hex[:12]}"
-    cached_filename = f"{tok}_{safe_stem}{ext}"
-    cache_path = os.path.join(MEDIA_CACHE_DIR, cached_filename)
-    shutil.copy2(file_path, cache_path)
+
+    san_info = {"sanitized": False, "method": "copy"}
+    if orig_ext in _SAN_IMAGE_EXTS:
+        clean_bytes, final_ext, san_info = sanitize_image_to_clean_web(file_path)
+        cached_filename = f"{tok}_{safe_stem}{final_ext}"
+        cache_path = os.path.join(MEDIA_CACHE_DIR, cached_filename)
+        with open(cache_path, "wb") as f:
+            f.write(clean_bytes)
+    else:
+        final_ext = orig_ext
+        cached_filename = f"{tok}_{safe_stem}{final_ext}"
+        cache_path = os.path.join(MEDIA_CACHE_DIR, cached_filename)
+        shutil.copy2(file_path, cache_path)
+
     mime_type = mimetypes.guess_type(cached_filename)[0] or "image/jpeg"
     now = _now()
     with get_db() as db:
@@ -469,18 +608,20 @@ def stage_local_media_file(file_path: str, post_id: str = "", eagle_id: str = ""
             INSERT INTO media_outbox(local_token, post_id, eagle_id, filename, cache_path, mime_type, uploaded_url, status, retries, last_error, created_at)
             VALUES(?,?,?,?,?,?,?,'pending',0,'',?)
             """,
-            (tok, post_id, eagle_id, f"{safe_stem}{ext}", cache_path, mime_type, "", now),
+            (tok, post_id, eagle_id, f"{safe_stem}{final_ext}", cache_path, mime_type, "", now),
         )
         mid = cur.lastrowid
     return {
         "id": mid,
         "local_token": tok,
-        "filename": f"{safe_stem}{ext}",
+        "filename": f"{safe_stem}{final_ext}",
         "cached_filename": cached_filename,
         "cache_path": cache_path,
         "preview_url": f"http://127.0.0.1:8897/_local/media/cache/{cached_filename}",
         "mime_type": mime_type,
         "kind": "video" if mime_type.startswith("video/") else "image",
+        "sanitized": bool(san_info.get("sanitized")),
+        "sanitize_info": san_info,
     }
 
 
@@ -719,6 +860,8 @@ def attach_media_to_post_local_first(
         "upload_error": upload_err,
         "pending_media_outbox": count_pending_media_outbox(),
         "pending_outbox": count_pending_outbox(),
+        "sanitized": staged.get("sanitized", False),
+        "sanitize_info": staged.get("sanitize_info", {}),
     }
 
 
