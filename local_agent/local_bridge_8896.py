@@ -165,7 +165,8 @@ def prematch_eagle_via_vision_mcp(brief: str, media_type: str = "image", limit: 
             try:
                 qs = urllib.parse.urlencode({"keyword": kw, "limit": 20})
                 data = _eagle_local_req(f"/api/item/list?{qs}")
-                for it in (data.get("data") or []):
+                rows = data if isinstance(data, list) else (data.get("data") or [] if isinstance(data, dict) else [])
+                for it in rows:
                     eid = str(it.get("id") or "")
                     ext = str(it.get("ext") or "").lower().lstrip(".")
                     if not eid or eid in seen_ids or (wanted_exts and ext and ext not in wanted_exts):
