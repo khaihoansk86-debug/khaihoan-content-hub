@@ -157,6 +157,24 @@ def get_db(db_path: Path = DB_PATH):
             created_at TEXT NOT NULL
         );
 
+        CREATE TABLE IF NOT EXISTS anti_tasks (
+            id TEXT PRIMARY KEY,
+            post_id TEXT DEFAULT '',
+            ref_code TEXT DEFAULT '',
+            profile_id TEXT DEFAULT '',
+            channel_id TEXT DEFAULT '',
+            requested_by TEXT DEFAULT 'gpt',
+            task_type TEXT DEFAULT 'attach_media',
+            brief TEXT DEFAULT '',
+            media_type TEXT DEFAULT 'image',
+            status TEXT NOT NULL DEFAULT 'pending',
+            result_json TEXT DEFAULT '{}',
+            reply_text TEXT DEFAULT '',
+            device_id TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS post_comments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             post_id TEXT NOT NULL,
@@ -7753,6 +7771,41 @@ def _normalize_hot_thread_url(raw_url: str) -> str:
     return u
 
 
+_MALAY_DERMA_SPAM_TERMS = (
+    "derma darah", "pusatdarah", "sumbangan", "tabung", "bantuan",
+    "mangsa", "banjir", "pertubuhan", "yayasan", "penderma",
+    "malaysia", "ringgit", "akaun bank", "kutipan", "kebajikan",
+    "sedekah", "wakaf", "berderma", "menderma", "infaq", "zakat",
+    "dermawan", "majlis", "kerajaan", "rakyat", "orang ramai",
+)
+_VIET_SKINCARE_HINTS = (
+    "da ", "mụn", "mun ", "nám", "nam ", "thâm", "tham ", "skincare",
+    "dược", "duoc", "kem ", "serum", "peel", "retinol", "bha", "aha",
+    "spa", "chống nắng", "chong nang", "sữa rửa mặt", "phục hồi",
+    "tretinoin", "niacinamide", "ceramide", "dưỡng ẩm", "da liễu",
+    "khải hoàn", "phan thiết", "treatment", "lỗ chân lông",
+)
+
+
+def _is_malay_derma_noise(content: str, author: str = "", keyword: str = "") -> bool:
+    """Detect non-Vietnamese Malay charity/blood-donation posts falsely matched on keyword 'derma'."""
+    low = f"{content or ''} {author or ''}".lower()
+    kw_low = (keyword or "").lower()
+    if any(h in low for h in _VIET_SKINCARE_HINTS):
+        return False
+    if any(term in low for term in _MALAY_DERMA_SPAM_TERMS):
+        return True
+    if "derma" in kw_low:
+        # Check strong Malay function words when matched only via 'derma' and lacking Vietnamese skincare terms
+        malay_hits = sum(
+            1 for w in (" yang ", " untuk ", " dengan ", " tidak ", " kepada ", " daripada ", " boleh ", " akan ", " ini ", " kita ", " kami ", " dalam ")
+            if w in f" {low} "
+        )
+        if malay_hits >= 2:
+            return True
+    return False
+
+
 def ingest_hot_threads(
     items: list[dict[str, Any]],
     profile_id: str = "",
@@ -7808,6 +7861,9 @@ def ingest_hot_threads(
             replies = max(0, int(raw.get("replies") or 0))
             reposts = max(0, int(raw.get("reposts") or 0))
             scraped_at = str(raw.get("scraped_at") or "").strip() or now
+
+            if _is_malay_derma_noise(content, author_h, kw_matched):
+                continue
 
             # Resolve target project (profile_id)
             item_pid = ""
@@ -7982,6 +8038,7 @@ def list_hot_threads(
             params.append(ch_h)
 
         where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        fetch_lim = min(lim * 4, 400) if st in ("", "new") else lim
         rows = db.execute(
             f"""
             SELECT * FROM threads_hot_feed
@@ -7992,8 +8049,18 @@ def list_hot_threads(
                 scraped_at DESC
             LIMIT ?
             """,
-            [*params, lim],
+            [*params, fetch_lim],
         ).fetchall()
+        filtered_items = []
+        skipped_noise = 0
+        for r in rows:
+            d = dict(r)
+            if st in ("", "new") and _is_malay_derma_noise(d.get("content", ""), d.get("author_handle", ""), d.get("keyword_matched", "")):
+                skipped_noise += 1
+                continue
+            filtered_items.append(d)
+            if len(filtered_items) >= lim:
+                break
 
         sum_clauses: list[str] = []
         sum_params: list[Any] = []
@@ -8019,7 +8086,8 @@ def list_hot_threads(
         "profile_id": resolved_pid,
         "status_filter": st or "all",
         "summary": counts,
-        "items": [dict(r) for r in rows],
+        "filtered_malay_noise": skipped_noise,
+        "items": filtered_items,
     }
 
 
@@ -10510,6 +10578,130 @@ def get_extension_live_summary(
         "recent_notifications": notifs,
         "next_scheduled_posts": next_posts,
     }
+
+
+VALID_ANTI_TASK_STATUSES = ("pending", "claimed", "done", "failed")
+
+
+def _anti_task_row_to_dict(row: Any) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["result"] = json.loads(d.pop("result_json", "{}") or "{}")
+    except Exception:
+        d["result"] = {}
+    return d
+
+
+def create_anti_task(
+    post_id: str = "",
+    brief: str = "",
+    media_type: str = "image",
+    task_type: str = "attach_media",
+    profile_id: str = "",
+    channel_id: str = "",
+    requested_by: str = "gpt",
+    device_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    now = _now()
+    ref_code = ""
+    eff_pid = (post_id or "").strip()
+    eff_prof = (profile_id or "").strip()
+    eff_ch = (channel_id or "").strip()
+    if eff_pid:
+        try:
+            p = get_post(eff_pid, db_path=db_path)
+            eff_pid = p["id"]
+            ref_code = p.get("ref_code") or ""
+            eff_prof = eff_prof or p.get("profile_id") or ""
+            eff_ch = eff_ch or p.get("channel_id") or ""
+        except Exception:
+            pass
+    tid = f"atask_{int(time.time() * 1000)}_{secrets.randbelow(900) + 100}"
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO anti_tasks(id, post_id, ref_code, profile_id, channel_id, requested_by, task_type, brief, media_type, status, result_json, reply_text, device_id, created_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,'pending','{}','',?,?,?)
+            """,
+            (
+                tid, eff_pid, ref_code, eff_prof, eff_ch,
+                (requested_by or "gpt").strip(),
+                (task_type or "attach_media").strip(),
+                (brief or "").strip(),
+                (media_type or "image").strip(),
+                (device_id or "").strip(),
+                now, now,
+            ),
+        )
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (tid,)).fetchone()
+    return _anti_task_row_to_dict(row)
+
+
+def get_anti_task(task_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    tid = (task_id or "").strip()
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (tid,)).fetchone()
+        if not row and tid:
+            row = db.execute(
+                "SELECT * FROM anti_tasks WHERE post_id=? OR UPPER(ref_code)=UPPER(?) ORDER BY created_at DESC LIMIT 1",
+                (tid, tid.lstrip("#")),
+            ).fetchone()
+        if not row:
+            raise KeyError(f"Không tìm thấy Anti task '{tid}'.")
+    return _anti_task_row_to_dict(row)
+
+
+def list_anti_tasks(status: str = "", limit: int = 30, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    lim = min(max(int(limit or 30), 1), 100)
+    st = (status or "").strip().lower()
+    with get_db(db_path) as db:
+        if st and st != "all":
+            rows = db.execute(
+                "SELECT * FROM anti_tasks WHERE status=? ORDER BY created_at DESC LIMIT ?",
+                (st, lim),
+            ).fetchall()
+        else:
+            rows = db.execute(
+                "SELECT * FROM anti_tasks ORDER BY created_at DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+    return [_anti_task_row_to_dict(r) for r in rows]
+
+
+def claim_anti_task(task_id: str, device_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    now = _now()
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (task_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Không tìm thấy Anti task '{task_id}'.")
+        db.execute(
+            "UPDATE anti_tasks SET status='claimed', device_id=COALESCE(NULLIF(?, ''), device_id), updated_at=? WHERE id=?",
+            ((device_id or "").strip(), now, task_id),
+        )
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (task_id,)).fetchone()
+    return _anti_task_row_to_dict(row)
+
+
+def complete_anti_task(
+    task_id: str,
+    status: str = "done",
+    result: dict[str, Any] | None = None,
+    reply_text: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    st = status if status in ("done", "failed") else "done"
+    now = _now()
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (task_id,)).fetchone()
+        if not row:
+            raise KeyError(f"Không tìm thấy Anti task '{task_id}'.")
+        db.execute(
+            "UPDATE anti_tasks SET status=?, result_json=?, reply_text=?, updated_at=? WHERE id=?",
+            (st, json.dumps(result or {}, ensure_ascii=False), (reply_text or "").strip(), now, task_id),
+        )
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (task_id,)).fetchone()
+    return _anti_task_row_to_dict(row)
 
 
 def self_test() -> None:

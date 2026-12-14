@@ -447,13 +447,32 @@ async function refreshLocalDbStatus() {
     const st = await r.json();
     const c = st.counts || {};
     const pending = Number(st.pending_outbox || 0);
+    const pendingMedia = Number(st.pending_media_outbox || 0);
+    const pendingAnti = Number(st.pending_anti_tasks || 0);
+    const conflicts = Number(st.conflicts_count || 0);
+    const totalPending = pending + pendingMedia;
     const badge = $("scrapeBadge");
-    if (pending > 0) {
-      badge.textContent = `📦 ${pending} chờ gửi`;
+    if (pendingAnti > 0) {
+      badge.textContent = `🔔 ${pendingAnti} việc Anti`;
+      badge.className = "badge warn";
+    } else if (totalPending > 0) {
+      badge.textContent = `📦 ${pending} bài · ${pendingMedia} ảnh chờ sync`;
       badge.className = "badge warn";
     } else if (c.posts || c.skills) {
-      badge.textContent = `💾 ${c.posts || 0} bài · ${c.skills || 0} skill`;
+      badge.textContent = `${st.sse_connected ? "⚡" : "💾"} ${c.posts || 0} bài · ${c.skills || 0} skill`;
       badge.className = "badge ok";
+    }
+    const tel = $("telemetryBox");
+    if (tel) {
+      const parts = [
+        st.server_online ? (st.sse_connected ? "🟢 Xeon SSE realtime" : "🟡 Xeon online") : "🟠 Offline (Local DB)",
+        st.vision_mcp_online ? "👁️ Eagle Vision :8898" : "📂 Eagle Local",
+      ];
+      if (totalPending > 0) parts.push(`📦 Chờ sync: ${pending} lệnh + ${pendingMedia} ảnh`);
+      if (pendingAnti > 0) parts.push(`🔔 Anti inbox: ${pendingAnti}`);
+      if (conflicts > 0) parts.push(`⚠️ ${conflicts} xung đột`);
+      if (st.last_pull_at) parts.push(`Sync: ${String(st.last_pull_at).slice(11, 16)}`);
+      tel.textContent = parts.join(" · ");
     }
   } catch (_) {}
 }

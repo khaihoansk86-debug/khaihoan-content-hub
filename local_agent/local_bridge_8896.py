@@ -23,11 +23,178 @@ import local_replica as replica
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 8896
 LOCAL_API_PORT = 8897
+VISION_MCP_URL = "http://127.0.0.1:8898/mcp"
 DEFAULT_TARGET_HOST = "192.168.1.102"
 DEFAULT_TARGET_PORT = 8896
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bridge_config.json")
 CHANNELS_CACHE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile_channels.json")
 PENDING_SCANS: dict = {}
+
+
+def fire_anti_beep(title: str = "Content Hub · BEEP Anti", body: str = "Gemini vừa gọi Anti chọn ảnh Eagle!") -> dict:
+    """Play an instant audible macOS Beep + Desktop Notification when Gemini hands off a task to Anti."""
+    now = replica._now()
+    replica.set_meta("last_beep_at", now)
+    sound_ok = False
+    notif_ok = False
+    try:
+        if sys.platform == "darwin":
+            if os.path.isfile("/System/Library/Sounds/Ping.aiff"):
+                subprocess.Popen(
+                    ["afplay", "/System/Library/Sounds/Ping.aiff"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+                sound_ok = True
+            safe_t = title.replace("\\", "").replace('"', "'")[:80]
+            safe_b = body.replace("\\", "").replace('"', "'")[:180]
+            subprocess.Popen(
+                ["osascript", "-e", f'display notification "{safe_b}" with title "{safe_t}"'],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            notif_ok = True
+    except Exception:
+        pass
+    print(f"[BEEP Anti @ {now}] {title} — {body}", flush=True)
+    return {"ok": True, "beeped_at": now, "sound_ok": sound_ok, "notif_ok": notif_ok}
+
+
+def _extract_visual_keywords(text: str) -> list[str]:
+    """Extract clean Vietnamese/English skincare visual keywords from a Gemini brief for Eagle Vision MCP search."""
+    raw = (text or "").lower()
+    priority_terms = [
+        "soi da", "dược sĩ", "lấy nhân mụn", "nặn mụn", "phục hồi", "b5", "ceramide",
+        "led", "mụn", "peel", "nám", "thâm", "kem chống nắng", "chống nắng", "retinol",
+        "bha", "serum", "rửa mặt", "dưỡng ẩm", "khải hoàn", "spa", "routine", "treatment",
+        "tư vấn", "cấp ẩm", "da nhạy cảm", "da dầu", "sẹo", "trị mụn", "skincare",
+    ]
+    found = [t for t in priority_terms if t in raw]
+    if not found:
+        words = [w for w in re.findall(r"[a-zA-ZÀ-ỹ0-9]{3,}", raw) if w not in ("ảnh", "hình", "chọn", "cho", "bài", "eagle", "anti", "gemini", "threads", "cần", "thật", "không")]
+        found = words[:4]
+    return found[:5] or ["skincare"]
+
+
+def prematch_eagle_via_vision_mcp(brief: str, media_type: str = "image", limit: int = 8) -> list[dict]:
+    """Query local gphotos-content-vision MCP (127.0.0.1:8898/mcp) to pre-match top Eagle candidates for Anti."""
+    kind = "video" if media_type == "video" else "photo"
+    keywords = _extract_visual_keywords(brief)
+    candidates: list[dict] = []
+    seen_ids: set[str] = set()
+
+    # 1. Try local gphotos-content-vision MCP (:8898)
+    try:
+        def _mcp_post(sid, method, params=None, req_id=1):
+            hdrs = {
+                "Content-Type": "application/json",
+                "Accept": "application/json, text/event-stream",
+            }
+            if sid:
+                hdrs["Mcp-Session-Id"] = sid
+            body = {"jsonrpc": "2.0", "method": method}
+            if req_id is not None:
+                body["id"] = req_id
+            if params is not None:
+                body["params"] = params
+            req = urllib.request.Request(VISION_MCP_URL, data=json.dumps(body).encode("utf-8"), headers=hdrs, method="POST")
+            with urllib.request.urlopen(req, timeout=5.0) as r:
+                out_sid = r.headers.get("Mcp-Session-Id") or r.headers.get("mcp-session-id") or sid
+                raw = r.read().decode("utf-8", errors="replace")
+                return out_sid, raw
+
+        sid, _ = _mcp_post(None, "initialize", {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "mac_companion_backend", "version": "3.7.0"},
+        }, req_id=1)
+        _mcp_post(sid, "notifications/initialized", {}, req_id=None)
+        replica.set_meta("vision_mcp_online", "1")
+
+        for idx, kw in enumerate(keywords[:3]):
+            if len(candidates) >= limit:
+                break
+            _, raw_res = _mcp_post(sid, "tools/call", {
+                "name": "search_eagle_items",
+                "arguments": {"keyword": kw, "kind": kind, "limit": limit},
+            }, req_id=2 + idx)
+            # Handle both JSON and SSE-wrapped JSON-RPC response
+            json_line = raw_res
+            if "data:" in raw_res:
+                for ln in raw_res.splitlines():
+                    if ln.startswith("data:"):
+                        json_line = ln[5:].strip()
+            obj = json.loads(json_line)
+            content_blocks = ((obj.get("result") or {}).get("content") or [])
+            for blk in content_blocks:
+                if blk.get("type") == "text":
+                    try:
+                        parsed = json.loads(blk["text"])
+                        items = parsed.get("items") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+                        for it in items or []:
+                            eid = str(it.get("id") or it.get("eagle_id") or "")
+                            if not eid or eid in seen_ids:
+                                continue
+                            seen_ids.add(eid)
+                            candidates.append({
+                                "eagle_id": eid,
+                                "name": str(it.get("name") or ""),
+                                "tags": it.get("tags") or [],
+                                "star": it.get("star") or 0,
+                                "folder": it.get("folder") or it.get("folders") or "",
+                                "matched_keyword": kw,
+                                "source": "vision_mcp_8898",
+                                "thumb_url": f"http://127.0.0.1:8897/_local/eagle/thumb?id={eid}",
+                                "file_url": f"http://127.0.0.1:8897/_local/eagle/file?id={eid}",
+                            })
+                            if len(candidates) >= limit:
+                                break
+                    except Exception:
+                        pass
+    except Exception:
+        replica.set_meta("vision_mcp_online", "0")
+
+    # 2. Fallback: local Eagle API / disk scan if Vision MCP returned fewer than 4 matches
+    if len(candidates) < 4:
+        try:
+            eagle_res = local_eagle_list(tag="", limit=40)
+            for it in (eagle_res.get("items") or []):
+                eid = str(it.get("id") or "")
+                if not eid or eid in seen_ids:
+                    continue
+                hay = f"{it.get('name', '')} {' '.join(it.get('tags') or [])}".lower()
+                if any(kw in hay for kw in keywords):
+                    seen_ids.add(eid)
+                    candidates.append({
+                        "eagle_id": eid,
+                        "name": str(it.get("name") or ""),
+                        "tags": it.get("tags") or [],
+                        "star": it.get("star") or 0,
+                        "matched_keyword": "local_eagle",
+                        "source": "local_eagle_api",
+                        "thumb_url": f"http://127.0.0.1:8897/_local/eagle/thumb?id={eid}",
+                        "file_url": f"http://127.0.0.1:8897/_local/eagle/file?id={eid}",
+                    })
+                    if len(candidates) >= limit:
+                        break
+        except Exception:
+            pass
+    return candidates[:limit]
+
+
+def process_new_anti_task_trigger(task_obj: dict) -> dict:
+    """Pre-match Eagle Vision candidates + fire audible macOS BEEP for a newly received Anti task."""
+    tid = str(task_obj.get("id") or "")
+    brief = str(task_obj.get("brief") or "").strip()
+    ref = str(task_obj.get("ref_code") or task_obj.get("post_id") or "")
+    mtype = str(task_obj.get("media_type") or "image")
+    cands = prematch_eagle_via_vision_mcp(brief, media_type=mtype, limit=8)
+    replica.mark_local_anti_task_beeped(tid, candidates=cands)
+    fire_anti_beep(
+        title=f"BEEP Anti · {ref}" if ref else "BEEP Anti · Có việc từ Gemini",
+        body=f"{brief[:120]} ({len(cands)} ứng viên Eagle sẵn sàng)" if brief else f"Có yêu cầu gắn ảnh Eagle mới ({len(cands)} ứng viên)",
+    )
+    return {"task_id": tid, "candidates_count": len(cands)}
 
 if os.name == "nt":
     CHROME_DIR = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "User Data")
@@ -683,6 +850,16 @@ async def handle_client(
             client_writer.close()
         return
 
+    # Passively capture fresh Content Hub session Bearer tokens passing through proxy
+    try:
+        if b"ch_sess_" in first_chunk:
+            m_tok = re.search(rb"Authorization:\s*Bearer\s+(ch_sess_[A-Za-z0-9_\-]+)", first_chunk, re.IGNORECASE)
+            if m_tok:
+                replica.save_auth_token(m_tok.group(1).decode("ascii", errors="ignore"))
+                replica.set_meta("auth_expired", "0")
+    except Exception:
+        pass
+
     # Standard raw TCP forward to Content Hub Windows Server (hot-reloads bridge_config.json)
     target_host, target_port = get_target()
     try:
@@ -852,6 +1029,118 @@ async def handle_local_api(
                     save_target(found_ip, tp)
                     replica.set_meta("server_online", "1")
                 client_writer.write(build_http_json({"ok": bool(found_ip), "found_host": found_ip, "port": tp}))
+            elif parsed.path == "/_local/hub/conflicts":
+                only_unres = (qs.get("all") or ["0"])[0] != "1"
+                client_writer.write(build_http_json({"items": replica.list_sync_conflicts(only_unres)}))
+            elif parsed.path == "/_local/anti/inbox":
+                st_f = (qs.get("status") or [""])[0]
+                lim = int((qs.get("limit") or ["30"])[0] or 30)
+                client_writer.write(build_http_json({
+                    "ok": True,
+                    "status": replica.get_local_status(),
+                    "items": replica.list_local_anti_tasks(status=st_f, limit=lim),
+                }))
+            elif parsed.path == "/_local/anti/beep" and method == "POST":
+                payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}")
+                res = await asyncio.to_thread(
+                    fire_anti_beep,
+                    str(payload.get("title") or "Content Hub · BEEP Anti"),
+                    str(payload.get("body") or "Kiểm tra tín hiệu bộ đàm Gemini <-> Anti"),
+                )
+                client_writer.write(build_http_json(res))
+            elif parsed.path.startswith("/_local/anti/tasks/") and parsed.path.endswith("/claim") and method == "POST":
+                tid = parsed.path.split("/")[4]
+                claimed = replica.claim_local_anti_task(tid)
+                if claimed and claimed.get("server_task_id"):
+                    th, tp = get_target()
+                    try:
+                        await asyncio.to_thread(
+                            replica._http_json,
+                            f"http://{th}:{tp}",
+                            "POST",
+                            f"/api/anti-tasks/{claimed['server_task_id']}/claim",
+                            replica.get_meta("auth_token", ""),
+                            {"device_id": "mac_profile_1"},
+                            5.0,
+                        )
+                    except Exception:
+                        pass
+                client_writer.write(build_http_json({"ok": bool(claimed), "task": claimed}))
+            elif parsed.path.startswith("/_local/anti/tasks/") and parsed.path.endswith("/complete") and method == "POST":
+                tid = parsed.path.split("/")[4]
+                payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}")
+                task_rec = replica.get_local_anti_task(tid) or {}
+                eff_post_id = str(payload.get("post_id") or task_rec.get("post_id") or "")
+                eid = str(payload.get("eagle_id") or "").strip()
+                fpath = str(payload.get("file_path") or "").strip()
+                if not fpath and eid:
+                    fpath = await asyncio.to_thread(local_eagle_get_path, eid, False)
+                th, tp = get_target()
+                base_url = f"http://{th}:{tp}"
+                if fpath and eff_post_id:
+                    res = await asyncio.to_thread(
+                        replica.attach_media_to_post_local_first,
+                        base_url,
+                        eff_post_id,
+                        fpath,
+                        eid,
+                        str(payload.get("clean_name") or ""),
+                        str(payload.get("status") or "review"),
+                        str(payload.get("next_actor") or "human"),
+                        str(payload.get("handoff_note") or ""),
+                        str(payload.get("reply_text") or ""),
+                        str(task_rec.get("server_task_id") or ""),
+                        tid,
+                        str(payload.get("auth_token") or ""),
+                        bool(payload.get("force_offline", False)),
+                    )
+                    client_writer.write(build_http_json(res))
+                else:
+                    done_t = replica.complete_local_anti_task(
+                        tid,
+                        status=str(payload.get("status") or "done"),
+                        reply_text=str(payload.get("reply_text") or ""),
+                        result=payload.get("result") or {},
+                    )
+                    client_writer.write(build_http_json({"ok": bool(done_t), "task": done_t}))
+            elif parsed.path == "/_local/media/attach" and method == "POST":
+                payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}")
+                eff_post_id = str(payload.get("post_id") or "").strip()
+                eid = str(payload.get("eagle_id") or "").strip()
+                fpath = str(payload.get("file_path") or "").strip()
+                if not fpath and eid:
+                    fpath = await asyncio.to_thread(local_eagle_get_path, eid, False)
+                if not eff_post_id or not fpath:
+                    client_writer.write(build_http_json({"ok": False, "error": "Cần post_id và eagle_id (hoặc file_path)"}, "400 Bad Request"))
+                else:
+                    th, tp = get_target()
+                    res = await asyncio.to_thread(
+                        replica.attach_media_to_post_local_first,
+                        f"http://{th}:{tp}",
+                        eff_post_id,
+                        fpath,
+                        eid,
+                        str(payload.get("clean_name") or ""),
+                        str(payload.get("status") or "review"),
+                        str(payload.get("next_actor") or "human"),
+                        str(payload.get("handoff_note") or ""),
+                        str(payload.get("reply_text") or ""),
+                        str(payload.get("server_task_id") or ""),
+                        str(payload.get("local_task_id") or ""),
+                        str(payload.get("auth_token") or ""),
+                        bool(payload.get("force_offline", False)),
+                    )
+                    client_writer.write(build_http_json(res))
+            elif parsed.path.startswith("/_local/media/cache/"):
+                fname = os.path.basename(urllib.parse.unquote(parsed.path[len("/_local/media/cache/"):]))
+                cpath = os.path.join(replica.MEDIA_CACHE_DIR, fname) if fname else ""
+                range_hdr = ""
+                for hln in lines[1:]:
+                    if hln.lower().startswith("range:"):
+                        range_hdr = hln.split(":", 1)[1].strip()
+                        break
+                await stream_local_binary(client_writer, cpath, range_hdr)
+                return
             elif parsed.path == "/_local/eagle/list":
                 tag = (qs.get("tag") or [""])[0]
                 lim = int((qs.get("limit") or ["40"])[0] or 40)
@@ -889,8 +1178,131 @@ async def handle_local_api(
             pass
 
 
+async def xeon_sse_listener_loop(stop: asyncio.Event) -> None:
+    """Persistent realtime SSE client connected to Xeon /api/events (<100ms wakeup when Gemini hands off to Anti)."""
+    while not stop.is_set():
+        th, tp = get_target()
+        writer = None
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(th, tp), timeout=5.0)
+            req_bytes = (
+                f"GET /api/events HTTP/1.1\r\n"
+                f"Host: {th}:{tp}\r\n"
+                f"Accept: text/event-stream\r\n"
+                f"Cache-Control: no-cache\r\n"
+                f"Connection: keep-alive\r\n\r\n"
+            ).encode("ascii")
+            writer.write(req_bytes)
+            await writer.drain()
+
+            # Read HTTP status & headers
+            status_line = await asyncio.wait_for(reader.readline(), timeout=8.0)
+            if b"200" not in status_line:
+                raise RuntimeError(f"SSE HTTP status: {status_line!r}")
+            while True:
+                hline = await asyncio.wait_for(reader.readline(), timeout=8.0)
+                if not hline or hline in (b"\r\n", b"\n"):
+                    break
+
+            replica.set_meta("sse_connected", "1")
+            replica.set_meta("server_online", "1")
+            print(f"[SSE Companion] Connected realtime to http://{th}:{tp}/api/events", flush=True)
+
+            cur_event = ""
+            cur_data_lines: list[str] = []
+            while not stop.is_set():
+                try:
+                    raw_line = await asyncio.wait_for(reader.readline(), timeout=35.0)
+                except asyncio.TimeoutError:
+                    # Heartbeat is 18s; 35s silence means stale socket -> reconnect
+                    break
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="ignore").rstrip("\r\n")
+                # Skip HTTP chunked-encoding hex size lines if present
+                if re.fullmatch(r"[0-9a-fA-F]+", line):
+                    continue
+                if line.startswith(":"):
+                    continue
+                if line.startswith("event:"):
+                    cur_event = line[6:].strip()
+                elif line.startswith("data:"):
+                    cur_data_lines.append(line[5:].strip())
+                elif line == "":
+                    if cur_data_lines:
+                        raw_payload = "\n".join(cur_data_lines)
+                        ev_name = cur_event or "message"
+                        cur_event = ""
+                        cur_data_lines = []
+                        try:
+                            data = json.loads(raw_payload)
+                        except Exception:
+                            data = None
+                        if isinstance(data, dict):
+                            if ev_name == "anti_task_created":
+                                t_obj, is_new = replica.upsert_local_anti_task(
+                                    post_id=str(data.get("post_id") or ""),
+                                    brief=str(data.get("brief") or ""),
+                                    ref_code=str(data.get("ref_code") or ""),
+                                    profile_id=str(data.get("profile_id") or ""),
+                                    channel_id=str(data.get("channel_id") or ""),
+                                    media_type=str(data.get("media_type") or "image"),
+                                    source="sse_task",
+                                    server_task_id=str(data.get("id") or ""),
+                                    trigger_sig=f"xeon_task:{data.get('id')}",
+                                )
+                                if is_new:
+                                    asyncio.create_task(asyncio.to_thread(process_new_anti_task_trigger, t_obj))
+                            elif ev_name == "posts_updated":
+                                replica.upsert_local_post_mirror(data, sync_state="synced")
+                                if (
+                                    str(data.get("next_actor") or "").lower() == "anti"
+                                    and str(data.get("status") or "").lower() in ("draft", "review")
+                                    and not (data.get("media") or data.get("image_path"))
+                                ):
+                                    pmeta = data.get("platform_meta") or {}
+                                    brief = str(data.get("handoff_note") or pmeta.get("photo_brief") or data.get("title") or "").strip()
+                                    sig = f"post:{data.get('id')}:{data.get('updated_at') or ''}"
+                                    t_obj, is_new = replica.upsert_local_anti_task(
+                                        post_id=str(data.get("id") or ""),
+                                        brief=brief,
+                                        ref_code=str(data.get("ref_code") or ""),
+                                        profile_id=str(data.get("profile_id") or ""),
+                                        channel_id=str(data.get("channel_id") or ""),
+                                        media_type="video" if data.get("post_format") == "video" else "image",
+                                        source="sse_post",
+                                        trigger_sig=sig,
+                                    )
+                                    if is_new:
+                                        asyncio.create_task(asyncio.to_thread(process_new_anti_task_trigger, t_obj))
+                            elif ev_name == "message_created":
+                                if str(data.get("recipient") or "").lower() == "anti" and str(data.get("post_id") or "").strip():
+                                    sig = f"msg:{data.get('id') or data.get('created_at')}:{data.get('post_id')}"
+                                    t_obj, is_new = replica.upsert_local_anti_task(
+                                        post_id=str(data.get("post_id") or ""),
+                                        brief=str(data.get("content") or ""),
+                                        source="sse_message",
+                                        trigger_sig=sig,
+                                    )
+                                    if is_new:
+                                        asyncio.create_task(asyncio.to_thread(process_new_anti_task_trigger, t_obj))
+        except Exception:
+            pass
+        finally:
+            replica.set_meta("sse_connected", "0")
+            if writer:
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=5.0)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def background_sync_loop(stop: asyncio.Event) -> None:
-    """Every 30s: check Server -> if unreachable 2 ticks in a row, auto-discover new LAN IP -> flush outbox -> pull latest snapshot."""
+    """Every 12s: check Server -> auto-discover LAN IP if down -> flush media_outbox + outbox_queue -> pull latest snapshot + BEEP any new Anti tasks."""
     tick = 0
     offline_streak = 0
     while not stop.is_set():
@@ -921,7 +1333,9 @@ async def background_sync_loop(stop: asyncio.Event) -> None:
                 replica.set_meta("server_online", "1")
                 replica.flush_outbox(base_url)
                 if do_pull:
-                    replica.pull_server_snapshot(base_url)
+                    pulled = replica.pull_server_snapshot(base_url)
+                    for nt in ((pulled.get("counts") or {}).get("new_anti_tasks") or []):
+                        process_new_anti_task_trigger(nt)
                 return True
 
             is_up = await asyncio.to_thread(_check_and_sync, tick % 2 == 0, offline_streak >= 1)
@@ -930,7 +1344,7 @@ async def background_sync_loop(stop: asyncio.Event) -> None:
         except Exception:
             pass
         try:
-            await asyncio.wait_for(stop.wait(), timeout=30.0)
+            await asyncio.wait_for(stop.wait(), timeout=12.0)
         except asyncio.TimeoutError:
             pass
 
@@ -944,7 +1358,7 @@ async def main() -> None:
     )
     th, tp = get_target()
     print(
-        f"Bridge listening on {LISTEN_HOST}:{LISTEN_PORT} -> {th}:{tp} | Local API + Shadow DB on {LISTEN_HOST}:{LOCAL_API_PORT}",
+        f"Bridge listening on {LISTEN_HOST}:{LISTEN_PORT} -> {th}:{tp} | Mac Companion Backend + Shadow DB on {LISTEN_HOST}:{LOCAL_API_PORT}",
         flush=True,
     )
     stop = asyncio.Event()
@@ -952,9 +1366,11 @@ async def main() -> None:
     for sig in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(sig, stop.set)
     sync_task = asyncio.create_task(background_sync_loop(stop))
+    sse_task = asyncio.create_task(xeon_sse_listener_loop(stop))
     async with server, local_server:
         await stop.wait()
     sync_task.cancel()
+    sse_task.cancel()
 
 
 if __name__ == "__main__":

@@ -1192,13 +1192,17 @@ async function openGeminiForThreadsChannel(cfg, opts = {}) {
     `- Kênh Threads: ${targetLabel}${channelId ? ` (channel_id: ${channelId})` : ""}`,
     `- Chrome thực thi (device_id): ${deviceId} (${chromeProfLabel})`,
     "",
-    "QUY TẮC LÀM VIỆC PHIÊN NÀY:",
-    `1. Gọi ngay hub_list_skills (platform="threads"), hub_list_posts (hôm nay) và hub_list_hot_threads của dự án "${profileId}" để nắm đúng giọng văn, lịch bài và Thread nóng mới nhất.`,
-    '2. KHÔNG gọi hub_eagle_fetch_images (tránh lỗi kết nối trên Server) và KHÔNG dùng công cụ vẽ ảnh nội bộ của Gemini. Nếu bài cần ảnh/clip thật từ kho Eagle -> lưu bài với status="review", next_actor="anti", và ghi rõ yêu cầu ảnh/clip vào handoff_note để Anti máy Mac tự soi Eagle gắn ảnh hoàn thiện. Nếu bài chỉ cần chữ (text_only) -> đặt status="approved" cho Xeon tự đăng luôn.',
+    "QUY TẮC LÀM VIỆC PHIÊN NÀY (BẮT BUỘC):",
+    `1. Gọi ngay hub_list_skills (platform="threads"), hub_list_posts (hôm nay) và hub_list_hot_threads của dự án "${profileId}" để nắm đúng giọng văn, lịch bài và Thread nóng mới nhất (bỏ qua bài tiếng Mã Lai nếu còn sót).`,
+    '2. KHÔNG gọi hub_eagle_fetch_images và KHÔNG dùng công cụ vẽ ảnh nội bộ của Gemini. MẶC ĐỊNH MỌI BÀI ĐỀU CẦN ẢNH/CLIP THẬT TỪ KHO EAGLE MÁY MAC:',
+    '   - Khi tôi yêu cầu lên bài (kể cả nói ngắn "lên bài hôm nay"), TUYỆT ĐỐI KHÔNG tự ý đặt publish_now=true khi chưa có ảnh! Thay vào đó:',
+    '     (a) Lưu bài qua hub_one_shot_threads_post với publish_now=false, status="review" (kèm caption Tầng 1, topic_tag, thread_parts Tầng 2–3).',
+    '     (b) Gọi ngay hub_call_anti (nếu có trong danh sách tool) HOẶC gọi hub_handoff_work(post_id=..., next_actor="anti", status="review", handoff_note="📸 [Cần ảnh Eagle]: <mô tả chi tiết ảnh cần chọn>") + agent_post_message(sender="gpt", recipient="anti", topic="media_request", post_id=..., content="<mô tả ảnh>") để BEEP gọi Anti máy Mac tự dùng bộ skill đọc ảnh Eagle (:8898) chọn ảnh thật & gắn vào bài.',
+    '   - CHỈ được đặt publish_now=true (post_format="text_only") khi tôi nói rõ chữ "đăng chỉ chữ / không cần ảnh".',
     '3. Mỗi tầng Threads < 480 ký tự, KHÔNG lặp câu Tầng 1 vào thread_parts[0], chỉ gắn đúng 1 topic_tag không có dấu "#".',
-    '4. Lên nhiều bài hẹn giờ -> gọi 1 lần hub_batch_create_posts. Đăng gấp 1 bài chữ -> gọi hub_one_shot_threads_post (publish_now=true). Trả lời nhiều Hot Threads -> gọi hub_batch_save_hot_thread_replies.',
+    '4. Khi tôi hỏi "Anti gắn ảnh xong chưa?" hoặc muốn kiểm tra bài -> gọi hub_check_anti_task hoặc hub_get_post_context để báo ảnh Anti vừa gắn; chỉ bắn publish_now=true sau khi bài đã có media và tôi chốt đăng.',
     "",
-    `Hãy tóm tắt ngắn tình trạng hôm nay của ${targetLabel} (bài đang chờ + 3 Hot Thread mới nhất nếu có) rồi chờ tôi chọn chủ đề triển khai!`,
+    `Hãy tóm tắt ngắn tình trạng hôm nay của ${targetLabel} (bài đang chờ + 3 Hot Thread skincare tiếng Việt mới nhất nếu có) rồi chờ tôi chọn chủ đề triển khai!`,
   ].join("\n");
 
   // 4. Open brand-new Gemini Web chat (?hl=en so Custom MCP @Content Hub Mac is always active!)

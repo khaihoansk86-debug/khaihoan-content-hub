@@ -7,14 +7,20 @@ Mirrors Content Hub's core content tables 1-to-1 so work continues smoothly offl
   - sync_meta (tracks last_pull_at, last_push_at, server_online)
 """
 import datetime as dt
+import hashlib
 import json
+import mimetypes
 import os
+import shutil
 import sqlite3
 import urllib.error
 import urllib.request
+import uuid
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "local_hub.db")
+MEDIA_CACHE_DIR = os.path.join(BASE_DIR, "media_cache")
+os.makedirs(MEDIA_CACHE_DIR, exist_ok=True)
 
 
 def _now() -> str:
@@ -144,8 +150,79 @@ def init_local_db() -> None:
                 snapshot_json TEXT DEFAULT '{}',
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS anti_tasks (
+                id TEXT PRIMARY KEY,
+                server_task_id TEXT DEFAULT '',
+                post_id TEXT DEFAULT '',
+                ref_code TEXT DEFAULT '',
+                profile_id TEXT DEFAULT '',
+                channel_id TEXT DEFAULT '',
+                source TEXT DEFAULT 'xeon',
+                brief TEXT DEFAULT '',
+                media_type TEXT DEFAULT 'image',
+                candidates_json TEXT DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'pending',
+                result_json TEXT DEFAULT '{}',
+                reply_text TEXT DEFAULT '',
+                beeped INTEGER NOT NULL DEFAULT 0,
+                trigger_sig TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS media_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                local_token TEXT UNIQUE NOT NULL,
+                post_id TEXT DEFAULT '',
+                eagle_id TEXT DEFAULT '',
+                filename TEXT NOT NULL,
+                cache_path TEXT NOT NULL,
+                mime_type TEXT DEFAULT 'image/jpeg',
+                uploaded_url TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'pending',
+                retries INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hot_threads (
+                id TEXT PRIMARY KEY,
+                profile_id TEXT DEFAULT '',
+                status TEXT DEFAULT 'new',
+                author_handle TEXT DEFAULT '',
+                content TEXT DEFAULT '',
+                post_url TEXT DEFAULT '',
+                raw_json TEXT DEFAULT '{}',
+                updated_at TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS agent_messages (
+                id TEXT PRIMARY KEY,
+                sender TEXT DEFAULT '',
+                recipient TEXT DEFAULT '',
+                topic TEXT DEFAULT '',
+                post_id TEXT DEFAULT '',
+                content TEXT DEFAULT '',
+                raw_json TEXT DEFAULT '{}',
+                created_at TEXT DEFAULT ''
+            );
+
+            CREATE TABLE IF NOT EXISTS sync_conflicts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                post_id TEXT NOT NULL,
+                reason TEXT DEFAULT '',
+                local_json TEXT DEFAULT '{}',
+                server_json TEXT DEFAULT '{}',
+                resolved INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             """
         )
+        # Safe schema migration for existing local_hub.db
+        cols = {r["name"] for r in db.execute("PRAGMA table_info(posts)").fetchall()}
+        if "base_updated_at" not in cols:
+            db.execute("ALTER TABLE posts ADD COLUMN base_updated_at TEXT DEFAULT ''")
 
 
 DEFAULT_SELECTORS = {
@@ -322,8 +399,507 @@ def _http_json(base_url: str, method: str, path: str, token: str = "", body: dic
         return resp.status, (json.loads(raw) if raw.strip() else {})
 
 
+def _http_multipart_upload(base_url: str, file_path: str, filename: str, token: str = "", timeout: float = 25.0) -> tuple[int, dict]:
+    """Upload a local media binary to Xeon POST /api/media/upload using pure stdlib multipart/form-data."""
+    boundary = f"----ContentHubBoundary{uuid.uuid4().hex}"
+    mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    with open(file_path, "rb") as f:
+        file_bytes = f.read()
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="files"; filename="{filename}"\r\n'
+        f"Content-Type: {mime_type}\r\n\r\n"
+    ).encode("utf-8") + file_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    headers = {
+        "Content-Type": f"multipart/form-data; boundary={boundary}",
+        "Content-Length": str(len(body)),
+        "User-Agent": "ContentHub-MacCompanion/3.7",
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(
+        f"{base_url.rstrip('/')}/api/media/upload",
+        data=body,
+        headers=headers,
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return resp.status, (json.loads(raw) if raw.strip() else {})
+
+
+def count_pending_media_outbox() -> int:
+    with get_db() as db:
+        row = db.execute("SELECT COUNT(*) AS c FROM media_outbox WHERE status='pending'").fetchone()
+        return int(row["c"]) if row else 0
+
+
+def _rewrite_media_token_in_local_state(local_token: str, cache_preview_url: str, real_url: str) -> None:
+    """After uploading a queued offline binary to Xeon, replace its placeholder token & cache URL in outbox_queue and local posts."""
+    with get_db() as db:
+        qrows = db.execute("SELECT id, payload_json FROM outbox_queue WHERE status='pending'").fetchall()
+        for qr in qrows:
+            raw = qr["payload_json"] or ""
+            if local_token in raw or cache_preview_url in raw:
+                updated = raw.replace(local_token, real_url).replace(cache_preview_url, real_url)
+                db.execute("UPDATE outbox_queue SET payload_json=? WHERE id=?", (updated, qr["id"]))
+        prows = db.execute("SELECT id, media_json, raw_json FROM posts WHERE media_json LIKE ? OR raw_json LIKE ?", (f"%{local_token}%", f"%{cache_preview_url}%")).fetchall()
+        for pr in prows:
+            mj = (pr["media_json"] or "").replace(local_token, real_url).replace(cache_preview_url, real_url)
+            rj = (pr["raw_json"] or "").replace(local_token, real_url).replace(cache_preview_url, real_url)
+            db.execute("UPDATE posts SET media_json=?, raw_json=? WHERE id=?", (mj, rj, pr["id"]))
+
+
+def stage_local_media_file(file_path: str, post_id: str = "", eagle_id: str = "", clean_name: str = "") -> dict:
+    """Copy a local Eagle image/video into ~/.contenthub_bridge/media_cache/ and register a durable media_outbox item."""
+    if not file_path or not os.path.isfile(file_path):
+        raise FileNotFoundError(f"Không tìm thấy file media cục bộ: {file_path}")
+    orig_base = os.path.basename(file_path)
+    ext = os.path.splitext(orig_base)[1] or ".jpg"
+    safe_stem = "".join(c if (c.isalnum() or c in "-_") else "-" for c in (clean_name or os.path.splitext(orig_base)[0])).strip("-")[:48] or "media"
+    tok = f"localmedia_{uuid.uuid4().hex[:12]}"
+    cached_filename = f"{tok}_{safe_stem}{ext}"
+    cache_path = os.path.join(MEDIA_CACHE_DIR, cached_filename)
+    shutil.copy2(file_path, cache_path)
+    mime_type = mimetypes.guess_type(cached_filename)[0] or "image/jpeg"
+    now = _now()
+    with get_db() as db:
+        cur = db.execute(
+            """
+            INSERT INTO media_outbox(local_token, post_id, eagle_id, filename, cache_path, mime_type, uploaded_url, status, retries, last_error, created_at)
+            VALUES(?,?,?,?,?,?,?,'pending',0,'',?)
+            """,
+            (tok, post_id, eagle_id, f"{safe_stem}{ext}", cache_path, mime_type, "", now),
+        )
+        mid = cur.lastrowid
+    return {
+        "id": mid,
+        "local_token": tok,
+        "filename": f"{safe_stem}{ext}",
+        "cached_filename": cached_filename,
+        "cache_path": cache_path,
+        "preview_url": f"http://127.0.0.1:8897/_local/media/cache/{cached_filename}",
+        "mime_type": mime_type,
+        "kind": "video" if mime_type.startswith("video/") else "image",
+    }
+
+
+def flush_media_outbox(base_url: str, token: str = "") -> dict:
+    """Upload all pending cached media binaries to Xeon FIRST, then rewrite queued outbox payloads with canonical /api/media/... URLs."""
+    tok = token or get_meta("auth_token", "")
+    uploaded = 0
+    failed = 0
+    with get_db() as db:
+        rows = db.execute("SELECT * FROM media_outbox WHERE status='pending' ORDER BY id ASC LIMIT 25").fetchall()
+    for row in rows:
+        cpath = row["cache_path"]
+        if not cpath or not os.path.isfile(cpath):
+            with get_db() as db:
+                db.execute("UPDATE media_outbox SET status='failed', last_error='missing_cache_file' WHERE id=?", (row["id"],))
+            continue
+        try:
+            st, res = _http_multipart_upload(base_url, cpath, row["filename"], token=tok, timeout=30.0)
+            items = res.get("items") or []
+            if 200 <= st < 300 and items:
+                real_url = str(items[0].get("url") or "")
+                cached_fn = os.path.basename(cpath)
+                preview_url = f"http://127.0.0.1:8897/_local/media/cache/{cached_fn}"
+                with get_db() as db:
+                    db.execute(
+                        "UPDATE media_outbox SET status='uploaded', uploaded_url=?, last_error='' WHERE id=?",
+                        (real_url, row["id"]),
+                    )
+                if real_url:
+                    _rewrite_media_token_in_local_state(row["local_token"], preview_url, real_url)
+                uploaded += 1
+            else:
+                failed += 1
+                break
+        except Exception as exc:
+            with get_db() as db:
+                db.execute(
+                    "UPDATE media_outbox SET retries=retries+1, last_error=? WHERE id=?",
+                    (str(exc)[:200], row["id"]),
+                )
+            failed += 1
+            break
+    if uploaded:
+        set_meta("last_push_at", _now())
+    return {"uploaded": uploaded, "failed": failed, "pending_media_count": count_pending_media_outbox()}
+
+
+def _find_local_post_row(post_id_or_ref: str):
+    q = (post_id_or_ref or "").strip()
+    if not q:
+        return None
+    with get_db() as db:
+        row = db.execute("SELECT * FROM posts WHERE id=?", (q,)).fetchone()
+        if row:
+            return row
+        clean_ref = q.lstrip("#").upper()
+        for r in db.execute("SELECT * FROM posts ORDER BY updated_at DESC LIMIT 200").fetchall():
+            try:
+                raw = json.loads(r["raw_json"] or "{}")
+                if str(raw.get("ref_code") or "").upper() == clean_ref:
+                    return r
+            except Exception:
+                pass
+    return None
+
+
+def attach_media_to_post_local_first(
+    base_url: str,
+    post_id: str,
+    file_path: str,
+    eagle_id: str = "",
+    clean_name: str = "",
+    status: str = "review",
+    next_actor: str = "human",
+    handoff_note: str = "",
+    reply_text: str = "",
+    server_task_id: str = "",
+    local_task_id: str = "",
+    token: str = "",
+    force_offline: bool = False,
+) -> dict:
+    """
+    LOCAL-FIRST MEDIA ATTACH (Works BOTH Online & Offline):
+      1) Copies Eagle binary into ~/.contenthub_bridge/media_cache/ and registers media_outbox.
+      2) If Xeon is online (and not force_offline): uploads binary immediately -> gets canonical /api/media/... URL ->
+         PATCHes post on Xeon + posts reply message to Gemini + completes Xeon anti_task + updates local_hub.db as synced!
+      3) If Xeon is offline (or upload fails): writes local cache preview URL into local_hub.db immediately
+         (sync_state='pending') and queues PATCH + message + anti_task completion in outbox_queue;
+         the moment Xeon returns, flush_media_outbox() uploads binary FIRST, rewrites URLs, and flushes outbox_queue!
+    """
+    tok = token or get_meta("auth_token", "")
+    local_row = _find_local_post_row(post_id)
+    eff_post_id = local_row["id"] if local_row else post_id
+    staged = stage_local_media_file(file_path, post_id=eff_post_id, eagle_id=eagle_id, clean_name=clean_name)
+    now = _now()
+    note_txt = handoff_note.strip() or f"📸 Anti đã chọn & gắn ảnh Eagle ({eagle_id or staged['filename']}) — sẵn sàng duyệt đăng."
+    reply_msg = reply_text.strip() or note_txt
+
+    uploaded_url = ""
+    synced_online = False
+    upload_err = ""
+
+    if not force_offline and base_url:
+        try:
+            st, up_res = _http_multipart_upload(base_url, staged["cache_path"], staged["filename"], token=tok, timeout=25.0)
+            up_items = up_res.get("items") or []
+            if 200 <= st < 300 and up_items:
+                uploaded_url = str(up_items[0].get("url") or "")
+                with get_db() as db:
+                    db.execute("UPDATE media_outbox SET status='uploaded', uploaded_url=?, last_error='' WHERE id=?", (uploaded_url, staged["id"]))
+        except Exception as exc:
+            upload_err = str(exc)[:200]
+
+    media_url_final = uploaded_url or staged["preview_url"]
+    media_item = {
+        "kind": staged["kind"],
+        "url": media_url_final,
+        "name": staged["filename"],
+        "eagle_id": eagle_id,
+        "local_token": staged["local_token"] if not uploaded_url else "",
+    }
+    patch_payload = {
+        "media": [media_item],
+        "image_path": media_url_final,
+        "eagle_id": eagle_id,
+        "status": status,
+        "next_actor": next_actor,
+        "handoff_note": note_txt,
+    }
+    msg_payload = {
+        "sender": "anti",
+        "recipient": "gpt",
+        "topic": "media_attached",
+        "post_id": eff_post_id,
+        "content": f"[Anti OK] Đã gắn ảnh Eagle ({eagle_id or staged['filename']}) cho bài {eff_post_id}: {reply_msg} | URL: {media_url_final}",
+    }
+
+    if uploaded_url and not force_offline:
+        try:
+            st_p, updated_post = _http_json(base_url, "PATCH", f"/api/posts/{eff_post_id}", token=tok, body=patch_payload, timeout=12.0)
+            if 200 <= st_p < 300:
+                synced_online = True
+                try:
+                    _http_json(base_url, "POST", "/api/messages", token=tok, body=msg_payload, timeout=8.0)
+                except Exception:
+                    pass
+                if server_task_id:
+                    try:
+                        _http_json(
+                            base_url,
+                            "POST",
+                            f"/api/anti-tasks/{server_task_id}/complete",
+                            token=tok,
+                            body={
+                                "status": "done",
+                                "reply_text": reply_msg,
+                                "result": {"eagle_id": eagle_id, "media_url": uploaded_url, "filename": staged["filename"]},
+                            },
+                            timeout=8.0,
+                        )
+                    except Exception:
+                        pass
+                # Mirror canonical updated post into local_hub.db immediately
+                if isinstance(updated_post, dict) and updated_post.get("id"):
+                    upsert_local_post_mirror(updated_post, sync_state="synced")
+                set_meta("last_push_at", now)
+        except Exception as exc:
+            upload_err = str(exc)[:200]
+            synced_online = False
+
+    if not synced_online:
+        # Offline fallback: save immediately to local_hub.db & durable outbox_queue!
+        outbox_patch = json.loads(json.dumps(patch_payload, ensure_ascii=False))
+        if not uploaded_url:
+            # Store local_token inside outbox payload so flush_media_outbox rewrites it cleanly before flush_outbox runs
+            outbox_patch["media"][0]["url"] = staged["local_token"]
+            outbox_patch["image_path"] = staged["local_token"]
+        enqueue_outbox("PATCH", f"/api/posts/{eff_post_id}", outbox_patch, auth_token=tok, note=f"ATTACH_MEDIA:{eff_post_id}")
+        outbox_msg = dict(msg_payload)
+        if not uploaded_url:
+            outbox_msg["content"] = outbox_msg["content"].replace(media_url_final, staged["local_token"])
+        enqueue_outbox("POST", "/api/messages", outbox_msg, auth_token=tok, note=f"ANTI_REPLY:{eff_post_id}")
+        if server_task_id:
+            enqueue_outbox(
+                "POST",
+                f"/api/anti-tasks/{server_task_id}/complete",
+                {
+                    "status": "done",
+                    "reply_text": reply_msg,
+                    "result": {"eagle_id": eagle_id, "media_url": uploaded_url or staged["local_token"], "filename": staged["filename"]},
+                },
+                auth_token=tok,
+                note=f"ANTI_TASK_DONE:{server_task_id}",
+            )
+        # Update local posts row immediately so local Hub & Extension reflect the attached image offline!
+        with get_db() as db:
+            cur_r = db.execute("SELECT raw_json FROM posts WHERE id=?", (eff_post_id,)).fetchone()
+            raw_obj = json.loads(cur_r["raw_json"] or "{}") if cur_r else {"id": eff_post_id}
+            raw_obj.update({
+                "media": [media_item],
+                "image_path": media_url_final,
+                "eagle_id": eagle_id,
+                "status": status,
+                "next_actor": next_actor,
+                "handoff_note": note_txt,
+                "updated_at": now,
+            })
+            if cur_r:
+                db.execute(
+                    "UPDATE posts SET status=?, media_json=?, raw_json=?, sync_state='pending', updated_at=? WHERE id=?",
+                    (status, json.dumps([media_item], ensure_ascii=False), json.dumps(raw_obj, ensure_ascii=False), now, eff_post_id),
+                )
+            else:
+                db.execute(
+                    "INSERT INTO posts(id, status, media_json, raw_json, sync_state, updated_at, base_updated_at) VALUES(?,?,?,?,'pending',?,?)",
+                    (eff_post_id, status, json.dumps([media_item], ensure_ascii=False), json.dumps(raw_obj, ensure_ascii=False), now, now),
+                )
+
+    if local_task_id:
+        complete_local_anti_task(
+            local_task_id,
+            status="done",
+            reply_text=reply_msg,
+            result={"eagle_id": eagle_id, "media_url": media_url_final, "synced_online": synced_online, "filename": staged["filename"]},
+        )
+
+    return {
+        "ok": True,
+        "post_id": eff_post_id,
+        "eagle_id": eagle_id,
+        "media_url": media_url_final,
+        "preview_url": staged["preview_url"],
+        "local_token": staged["local_token"],
+        "synced_online": synced_online,
+        "queued_offline": not synced_online,
+        "upload_error": upload_err,
+        "pending_media_outbox": count_pending_media_outbox(),
+        "pending_outbox": count_pending_outbox(),
+    }
+
+
+def upsert_local_post_mirror(post: dict, sync_state: str = "synced") -> bool:
+    """Mirror a single post from Xeon (via SSE or pull) into local_hub.db with conflict protection."""
+    pid = str(post.get("id") or "")
+    if not pid:
+        return False
+    now = _now()
+    srv_upd = str(post.get("updated_at") or now)
+    with get_db() as db:
+        cur_row = db.execute("SELECT sync_state, base_updated_at, raw_json FROM posts WHERE id=?", (pid,)).fetchone()
+        if cur_row and cur_row["sync_state"] == "pending":
+            # Protect unsynced local edits; log conflict if server also diverged from base_updated_at
+            if cur_row["base_updated_at"] and srv_upd != cur_row["base_updated_at"]:
+                exists_c = db.execute(
+                    "SELECT 1 FROM sync_conflicts WHERE post_id=? AND resolved=0 AND server_json=?",
+                    (pid, json.dumps(post, ensure_ascii=False)),
+                ).fetchone()
+                if not exists_c:
+                    db.execute(
+                        "INSERT INTO sync_conflicts(post_id, reason, local_json, server_json, resolved, created_at) VALUES(?,?,?,?,0,?)",
+                        (pid, "concurrent_edit_while_offline", cur_row["raw_json"] or "{}", json.dumps(post, ensure_ascii=False), now),
+                    )
+            return False
+        db.execute(
+            """
+            INSERT INTO posts(id, profile_id, platform, title, caption, status, scheduled_date, scheduled_time, media_json, post_url, raw_json, sync_state, updated_at, base_updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                profile_id=excluded.profile_id, platform=excluded.platform, title=excluded.title,
+                caption=excluded.caption, status=excluded.status, scheduled_date=excluded.scheduled_date,
+                scheduled_time=excluded.scheduled_time, media_json=excluded.media_json,
+                post_url=excluded.post_url, raw_json=excluded.raw_json, sync_state=excluded.sync_state,
+                updated_at=excluded.updated_at, base_updated_at=excluded.base_updated_at
+            """,
+            (
+                pid,
+                str(post.get("profile_id") or ""),
+                str(post.get("platform") or ""),
+                str(post.get("title") or ""),
+                str(post.get("caption") or ""),
+                str(post.get("status") or "draft"),
+                str(post.get("scheduled_date") or ""),
+                str(post.get("scheduled_time") or ""),
+                json.dumps(post.get("media") or [], ensure_ascii=False),
+                str(post.get("post_url") or ""),
+                json.dumps(post, ensure_ascii=False),
+                sync_state,
+                srv_upd,
+                srv_upd,
+            ),
+        )
+    return True
+
+
+def upsert_local_anti_task(
+    post_id: str,
+    brief: str,
+    ref_code: str = "",
+    profile_id: str = "",
+    channel_id: str = "",
+    media_type: str = "image",
+    source: str = "xeon",
+    server_task_id: str = "",
+    trigger_sig: str = "",
+    candidates: list | None = None,
+) -> tuple[dict, bool]:
+    """Register or update an Anti inbox task in local_hub.db; returns (task_dict, is_new_for_beep)."""
+    now = _now()
+    sig = trigger_sig or hashlib.sha1(f"{server_task_id}|{post_id}|{brief[:120]}".encode("utf-8")).hexdigest()[:16]
+    tid = server_task_id or f"latask_{sig}"
+    with get_db() as db:
+        existing = db.execute(
+            "SELECT * FROM anti_tasks WHERE id=? OR (trigger_sig=? AND trigger_sig != '')",
+            (tid, sig),
+        ).fetchone()
+        if existing:
+            if candidates is not None:
+                db.execute(
+                    "UPDATE anti_tasks SET candidates_json=?, updated_at=? WHERE id=?",
+                    (json.dumps(candidates, ensure_ascii=False), now, existing["id"]),
+                )
+            row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (existing["id"],)).fetchone()
+            return _local_anti_task_dict(row), False
+        db.execute(
+            """
+            INSERT INTO anti_tasks(id, server_task_id, post_id, ref_code, profile_id, channel_id, source, brief, media_type, candidates_json, status, result_json, reply_text, beeped, trigger_sig, created_at, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,'pending','{}','',0,?,?,?)
+            """,
+            (
+                tid, server_task_id, post_id, ref_code, profile_id, channel_id, source,
+                brief, media_type, json.dumps(candidates or [], ensure_ascii=False), sig, now, now,
+            ),
+        )
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (tid,)).fetchone()
+    return _local_anti_task_dict(row), True
+
+
+def _local_anti_task_dict(row) -> dict:
+    d = dict(row)
+    try:
+        d["candidates"] = json.loads(d.pop("candidates_json", "[]") or "[]")
+    except Exception:
+        d["candidates"] = []
+    try:
+        d["result"] = json.loads(d.pop("result_json", "{}") or "{}")
+    except Exception:
+        d["result"] = {}
+    return d
+
+
+def mark_local_anti_task_beeped(task_id: str, candidates: list | None = None) -> None:
+    now = _now()
+    with get_db() as db:
+        if candidates is not None:
+            db.execute(
+                "UPDATE anti_tasks SET beeped=1, candidates_json=?, updated_at=? WHERE id=?",
+                (json.dumps(candidates, ensure_ascii=False), now, task_id),
+            )
+        else:
+            db.execute("UPDATE anti_tasks SET beeped=1, updated_at=? WHERE id=?", (now, task_id))
+
+
+def list_local_anti_tasks(status: str = "", limit: int = 30) -> list[dict]:
+    lim = min(max(int(limit or 30), 1), 100)
+    with get_db() as db:
+        if status and status != "all":
+            rows = db.execute("SELECT * FROM anti_tasks WHERE status=? ORDER BY created_at DESC LIMIT ?", (status, lim)).fetchall()
+        else:
+            rows = db.execute("SELECT * FROM anti_tasks ORDER BY created_at DESC LIMIT ?", (lim,)).fetchall()
+    return [_local_anti_task_dict(r) for r in rows]
+
+
+def get_local_anti_task(task_id: str) -> dict | None:
+    with get_db() as db:
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=? OR server_task_id=? OR post_id=? ORDER BY created_at DESC LIMIT 1", (task_id, task_id, task_id)).fetchone()
+    return _local_anti_task_dict(row) if row else None
+
+
+def claim_local_anti_task(task_id: str) -> dict | None:
+    now = _now()
+    with get_db() as db:
+        db.execute("UPDATE anti_tasks SET status='claimed', updated_at=? WHERE id=?", (now, task_id))
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (task_id,)).fetchone()
+    return _local_anti_task_dict(row) if row else None
+
+
+def complete_local_anti_task(task_id: str, status: str = "done", reply_text: str = "", result: dict | None = None) -> dict | None:
+    st = status if status in ("done", "failed") else "done"
+    now = _now()
+    with get_db() as db:
+        db.execute(
+            "UPDATE anti_tasks SET status=?, reply_text=?, result_json=?, updated_at=? WHERE id=?",
+            (st, reply_text, json.dumps(result or {}, ensure_ascii=False), now, task_id),
+        )
+        row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (task_id,)).fetchone()
+    return _local_anti_task_dict(row) if row else None
+
+
+def list_sync_conflicts(only_unresolved: bool = True) -> list[dict]:
+    with get_db() as db:
+        if only_unresolved:
+            rows = db.execute("SELECT * FROM sync_conflicts WHERE resolved=0 ORDER BY id DESC LIMIT 50").fetchall()
+        else:
+            rows = db.execute("SELECT * FROM sync_conflicts ORDER BY id DESC LIMIT 50").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        try:
+            d["local"] = json.loads(d.pop("local_json", "{}") or "{}")
+            d["server"] = json.loads(d.pop("server_json", "{}") or "{}")
+        except Exception:
+            pass
+        out.append(d)
+    return out
+
+
 def flush_outbox(base_url: str) -> dict:
-    """Push all pending offline writes to the central Content Hub Server in FIFO order."""
+    """Push all pending offline writes to the central Content Hub Server in FIFO order (uploading queued media FIRST!)."""
+    media_res = flush_media_outbox(base_url)
     fallback_token = get_meta("auth_token", "")
     flushed = 0
     failed = 0
@@ -334,12 +910,21 @@ def flush_outbox(base_url: str) -> dict:
 
     for row in rows:
         token = row["auth_token"] or fallback_token
+        raw_payload_txt = row["payload_json"] or "{}"
+        # Do not flush a post PATCH that still references an un-uploaded localmedia_ token!
+        if "localmedia_" in raw_payload_txt:
+            failed += 1
+            break
         try:
-            payload = json.loads(row["payload_json"] or "{}")
+            payload = json.loads(raw_payload_txt)
             status, _ = _http_json(base_url, row["method"], row["path"], token=token, body=payload, timeout=8.0)
             if 200 <= status < 300:
                 with get_db() as db:
                     db.execute("DELETE FROM outbox_queue WHERE id=?", (row["id"],))
+                    # Mark corresponding local post as synced once PATCH/POST succeeds
+                    if row["path"].startswith("/api/posts/"):
+                        pid = row["path"].split("/")[3]
+                        db.execute("UPDATE posts SET sync_state='synced' WHERE id=?", (pid,))
                 flushed += 1
             else:
                 failed += 1
@@ -371,7 +956,12 @@ def flush_outbox(base_url: str) -> dict:
 
     if flushed:
         set_meta("last_push_at", _now())
-    return {"flushed": flushed, "failed": failed, "pending_count": count_pending_outbox()}
+    return {
+        "flushed": flushed,
+        "failed": failed,
+        "pending_count": count_pending_outbox(),
+        "media": media_res,
+    }
 
 
 def pull_server_snapshot(base_url: str, token: str = "") -> dict:
@@ -414,40 +1004,45 @@ def pull_server_snapshot(base_url: str, token: str = "") -> dict:
             counts["profiles"] = len(st.get("profiles") or [])
 
             posts = st.get("all_posts") or st.get("posts") or []
-            for post in posts:
-                pid = str(post.get("id") or "")
-                if not pid:
-                    continue
-                # Don't overwrite a locally modified post waiting to flush
-                cur_row = db.execute("SELECT sync_state FROM posts WHERE id=?", (pid,)).fetchone()
-                if cur_row and cur_row["sync_state"] == "pending":
+            counts["posts"] = len(posts)
+            counts["new_anti_tasks"] = []
+            # Mirror messages from /api/state too
+            for m in (st.get("messages") or [])[:60]:
+                mid = str(m.get("id") or "")
+                if not mid:
                     continue
                 db.execute(
-                    """
-                    INSERT INTO posts(id, profile_id, platform, title, caption, status, scheduled_date, scheduled_time, media_json, post_url, raw_json, sync_state, updated_at)
-                    VALUES(?,?,?,?,?,?,?,?,?,?,?,'synced',?)
-                    ON CONFLICT(id) DO UPDATE SET
-                        profile_id=excluded.profile_id, platform=excluded.platform, title=excluded.title,
-                        caption=excluded.caption, status=excluded.status, scheduled_date=excluded.scheduled_date,
-                        scheduled_time=excluded.scheduled_time, media_json=excluded.media_json,
-                        post_url=excluded.post_url, raw_json=excluded.raw_json, sync_state='synced', updated_at=excluded.updated_at
-                    """,
-                    (
-                        pid,
-                        str(post.get("profile_id") or ""),
-                        str(post.get("platform") or ""),
-                        str(post.get("title") or ""),
-                        str(post.get("caption") or ""),
-                        str(post.get("status") or "draft"),
-                        str(post.get("scheduled_date") or ""),
-                        str(post.get("scheduled_time") or ""),
-                        json.dumps(post.get("media") or [], ensure_ascii=False),
-                        str(post.get("post_url") or ""),
-                        json.dumps(post, ensure_ascii=False),
-                        str(post.get("updated_at") or now),
-                    ),
+                    "INSERT INTO agent_messages(id, sender, recipient, topic, post_id, content, raw_json, created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+                    (mid, str(m.get("sender") or ""), str(m.get("recipient") or ""), str(m.get("topic") or ""), str(m.get("post_id") or ""), str(m.get("content") or ""), json.dumps(m, ensure_ascii=False), str(m.get("created_at") or now)),
                 )
-            counts["posts"] = len(posts)
+        for post in posts:
+            upsert_local_post_mirror(post, sync_state="synced")
+            # Auto-detect posts handed off to Anti (works immediately even before Xeon deploys /api/anti-tasks!)
+            if (
+                str(post.get("next_actor") or "").lower() == "anti"
+                and str(post.get("status") or "").lower() in ("draft", "review")
+                and not (post.get("media") or post.get("image_path"))
+            ):
+                pmeta = post.get("platform_meta") or {}
+                brief = str(post.get("handoff_note") or pmeta.get("photo_brief") or post.get("title") or "").strip()
+                sig = f"post:{post.get('id')}:{post.get('updated_at') or ''}"
+                t_obj, is_new = upsert_local_anti_task(
+                    post_id=str(post.get("id") or ""),
+                    brief=brief,
+                    ref_code=str(post.get("ref_code") or ""),
+                    profile_id=str(post.get("profile_id") or ""),
+                    channel_id=str(post.get("channel_id") or ""),
+                    media_type="video" if post.get("post_format") == "video" else "image",
+                    source="poll_post",
+                    trigger_sig=sig,
+                )
+                if is_new:
+                    counts["new_anti_tasks"].append(t_obj)
+        set_meta("auth_expired", "0")
+    except urllib.error.HTTPError as e:
+        if e.code == 401:
+            set_meta("auth_expired", "1")
+        return {"ok": False, "error": f"HTTP {e.code}"}
     except Exception as e:
         return {"ok": False, "error": str(e)}
 
@@ -565,6 +1160,49 @@ def pull_server_snapshot(base_url: str, token: str = "") -> dict:
     except Exception:
         pass
 
+    # 6. /api/threads/hot-feed (mirror top 40 hot threads for offline inspection)
+    try:
+        _, ht_data = _http_json(base_url, "GET", "/api/threads/hot-feed?limit=40", token=tok, timeout=6.0)
+        ht_items = ht_data.get("items") if isinstance(ht_data, dict) else []
+        with get_db() as db:
+            for h in ht_items or []:
+                hid = str(h.get("id") or "")
+                if not hid:
+                    continue
+                db.execute(
+                    """
+                    INSERT INTO hot_threads(id, profile_id, status, author_handle, content, post_url, raw_json, updated_at)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        status=excluded.status, raw_json=excluded.raw_json, updated_at=excluded.updated_at
+                    """,
+                    (hid, str(h.get("profile_id") or ""), str(h.get("status") or "new"), str(h.get("author_handle") or ""), str(h.get("content") or ""), str(h.get("post_url") or ""), json.dumps(h, ensure_ascii=False), str(h.get("scraped_at") or now)),
+                )
+        counts["hot_threads"] = len(ht_items or [])
+    except Exception:
+        pass
+
+    # 7. /api/anti-tasks (pull dedicated Anti tasks when Xeon has upgraded)
+    try:
+        _, at_data = _http_json(base_url, "GET", "/api/anti-tasks?status=pending&limit=20", token=tok, timeout=5.0)
+        at_items = at_data.get("items") if isinstance(at_data, dict) else []
+        for at in at_items or []:
+            t_obj, is_new = upsert_local_anti_task(
+                post_id=str(at.get("post_id") or ""),
+                brief=str(at.get("brief") or ""),
+                ref_code=str(at.get("ref_code") or ""),
+                profile_id=str(at.get("profile_id") or ""),
+                channel_id=str(at.get("channel_id") or ""),
+                media_type=str(at.get("media_type") or "image"),
+                source="xeon_task",
+                server_task_id=str(at.get("id") or ""),
+                trigger_sig=f"xeon_task:{at.get('id')}",
+            )
+            if is_new:
+                counts.setdefault("new_anti_tasks", []).append(t_obj)
+    except Exception:
+        pass
+
     set_meta("last_pull_at", now)
     set_meta("server_online", "1")
     return {"ok": True, "pulled_at": now, "counts": counts}
@@ -572,20 +1210,31 @@ def pull_server_snapshot(base_url: str, token: str = "") -> dict:
 
 def get_local_status() -> dict:
     with get_db() as db:
-        def cnt(tbl: str) -> int:
-            return int(db.execute(f"SELECT COUNT(*) AS c FROM {tbl}").fetchone()["c"])
+        def cnt(tbl: str, where: str = "") -> int:
+            q = f"SELECT COUNT(*) AS c FROM {tbl}" + (f" WHERE {where}" if where else "")
+            return int(db.execute(q).fetchone()["c"])
         return {
             "db_path": DB_PATH,
+            "media_cache_dir": MEDIA_CACHE_DIR,
             "server_online": get_meta("server_online", "0") == "1",
+            "sse_connected": get_meta("sse_connected", "0") == "1",
+            "auth_expired": get_meta("auth_expired", "0") == "1",
+            "vision_mcp_online": get_meta("vision_mcp_online", "0") == "1",
             "last_pull_at": get_meta("last_pull_at", ""),
             "last_push_at": get_meta("last_push_at", ""),
+            "last_beep_at": get_meta("last_beep_at", ""),
             "pending_outbox": count_pending_outbox(),
+            "pending_media_outbox": count_pending_media_outbox(),
+            "pending_anti_tasks": cnt("anti_tasks", "status IN ('pending','claimed')"),
+            "conflicts_count": cnt("sync_conflicts", "resolved=0"),
             "counts": {
                 "profiles": cnt("profiles"),
                 "posts": cnt("posts"),
                 "skills": cnt("platform_skills"),
                 "knowledge": cnt("knowledge_items"),
                 "notes": cnt("workspace_notes"),
+                "hot_threads": cnt("hot_threads"),
+                "anti_tasks": cnt("anti_tasks"),
             },
         }
 

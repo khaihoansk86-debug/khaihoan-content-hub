@@ -871,8 +871,15 @@ TOOLS: list[types.Tool] = [
                 },
                 "scheduled_date": {"type": "string", "description": "YYYY-MM-DD (mặc định hôm nay)"},
                 "scheduled_time": {"type": "string", "description": "HH:MM (vd: '08:30', '12:30', '20:30')"},
-                "status": {"type": "string", "enum": ["draft", "review", "approved"], "description": "Mặc định 'approved' nếu publish_now=true, ngược lại 'review'"},
-                "publish_now": {"type": "boolean", "description": "Đặt true để bắn lệnh đăng thật ngay lập tức lên Chrome máy Mac đang online!"},
+                "post_format": {
+                    "type": "string",
+                    "enum": ["single_image", "carousel", "video", "text_only"],
+                    "description": "Định dạng bài (mặc định 'single_image' — sẽ chặn publish_now nếu chưa có ảnh để bàn giao Anti máy Mac gắn ảnh Eagle; CHỈ đặt 'text_only' khi người dùng yêu cầu rõ đăng chỉ chữ không cần ảnh)",
+                },
+                "photo_brief": {"type": "string", "description": "Mô tả chi tiết ảnh/clip thật cần Anti máy Mac tìm trong kho Eagle (vd: 'ảnh soi da với dược sĩ hoặc chai B5 phục hồi')"},
+                "handoff_note": {"type": "string", "description": "Ghi chú bàn giao ngắn cho Anti hoặc người duyệt"},
+                "status": {"type": "string", "enum": ["draft", "review", "approved"], "description": "Mặc định 'review' nếu cần ảnh Eagle, 'approved' chỉ khi đã có ảnh hoặc text_only"},
+                "publish_now": {"type": "boolean", "description": "CHỈ đặt true khi bài đã có ảnh sẵn HOẶC người dùng yêu cầu rõ chỉ đăng chữ (post_format='text_only')! Nếu bài chưa có ảnh mà publish_now=true, hệ thống sẽ tự khóa ở review và BEEP gọi Anti máy Mac gắn ảnh Eagle."},
                 "auto_submit": {"type": "boolean", "description": "Khi publish_now=true: mặc định true = tự bấm nút Post hoàn tất; đặt false nếu chỉ muốn điền sẵn lên ô Threads chờ người bấm"},
                 "device_id": {"type": "string", "description": "Tùy chọn: chỉ định device_id máy Mac (để trống = Server tự chọn Chrome online)"},
             },
@@ -965,6 +972,38 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_call_anti",
+        description=(
+            "BỘ ĐÀM BEEP GỌI ANTI MÁY MAC (Gemini Web <-> Mac Companion Backend <-> Eagle Vision 8898): "
+            "Gửi yêu cầu trực tiếp tới Anti trên máy Mac (tìm/soi ảnh thật từ kho Eagle DAM bằng mắt Vision, gắn ảnh vào bài viết và đồng bộ lên Hub). "
+            "Hệ thống bắn tín hiệu SSE realtime + phát tiếng Beep trên máy Mac, và có thể chờ đồng bộ tới `wait_seconds` giây để trả kết quả ảnh ngay trong cùng lượt chat Gemini!"
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "Mã bài cần Anti xử lý (vd: 'KH-015' hoặc post_...)"},
+                "brief": {"type": "string", "description": "Mô tả chi tiết ảnh/clip hoặc yêu cầu cần Anti chọn từ kho Eagle DAM"},
+                "media_type": {"type": "string", "enum": ["image", "video", "carousel"], "description": "Loại media cần tìm (mặc định 'image')"},
+                "task_type": {"type": "string", "description": "Loại việc (mặc định 'attach_media', hoặc 'review_post', 'custom')"},
+                "wait_seconds": {"type": "integer", "description": "Số giây chờ Anti trả kết quả trực tiếp (0-60, mặc định 35; đặt 0 nếu chỉ muốn giao việc không chờ)"},
+            },
+            "required": ["post_id", "brief"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_check_anti_task",
+        description="READ-ONLY: Kiểm tra trạng thái và kết quả ảnh/trả lời của 1 lệnh `hub_call_anti` (theo task_id hoặc mã bài KH-...).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string", "description": "ID task (atask_...) hoặc mã bài (KH-...)"},
+            },
+            "required": ["task_id"],
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 # Attach standard MCP ToolAnnotations to every tool so Gemini Web / Claude / ChatGPT:
@@ -991,6 +1030,7 @@ _READ_ONLY_MCP_TOOLS = {
     "hub_daily_performance_summary",
     "hub_list_hot_threads",
     "hub_get_fb_production_queue",
+    "hub_check_anti_task",
 }
 _DESTRUCTIVE_MCP_TOOLS = {"hub_rollback_skill"}
 
@@ -1375,11 +1415,21 @@ async def _dispatch_async(name: str, args: dict) -> object:
         prof_id = str(args.get("profile_id") or "khai_hoan").strip() or "khai_hoan"
         publish_now = bool(args.get("publish_now", False))
         auto_submit = bool(args.get("auto_submit", True))
+        req_format = str(args.get("post_format") or "").strip().lower()
+        req_photo_brief = str(args.get("photo_brief") or "").strip()
+        req_handoff_note = str(args.get("handoff_note") or "").strip()
 
         if pid_in and not args.get("caption") and not args.get("title") and not args.get("thread_parts") and not args.get("topic_tag"):
             post = hub.get_post(pid_in)
+            upd = {}
             if args.get("status"):
-                post = hub.update_post(post["id"], {"status": args["status"]})
+                upd["status"] = args["status"]
+            if req_format:
+                upd["post_format"] = req_format
+            if req_handoff_note:
+                upd["handoff_note"] = req_handoff_note
+            if upd:
+                post = hub.update_post(post["id"], upd)
         else:
             existing = hub.get_post(pid_in) if pid_in else None
             prof = hub.get_profile(existing["profile_id"] if existing else prof_id)
@@ -1393,26 +1443,89 @@ async def _dispatch_async(name: str, args: dict) -> object:
                 prev_pm["topic_tag"] = str(args.get("topic_tag") or "").strip().lstrip("#")
             if isinstance(args.get("thread_parts"), list):
                 prev_pm["thread_parts"] = [str(x) for x in args["thread_parts"] if str(x).strip()]
+            if req_photo_brief:
+                prev_pm["photo_brief"] = req_photo_brief
             eff_caption = str(args.get("caption") if args.get("caption") is not None else ((existing or {}).get("caption") or "")).strip()
             eff_title = str(args.get("title") if args.get("title") is not None else ((existing or {}).get("title") or eff_caption[:65] or "Bài Threads")).strip()
-            eff_status = str(args.get("status") or ("approved" if publish_now else ((existing or {}).get("status") or "review")))
+            eff_format = req_format or str((existing or {}).get("post_format") or "single_image").strip().lower()
+            has_existing_media = bool((existing or {}).get("media") or (existing or {}).get("image_path"))
+            needs_media = (eff_format != "text_only") and not has_existing_media
+            eff_status = str(args.get("status") or ("approved" if (publish_now and not needs_media) else ((existing or {}).get("status") or "review")))
+            eff_next_actor = "anti" if needs_media else ("human" if eff_status == "review" else "")
+            eff_handoff = req_handoff_note or (f"📸 [Cần ảnh Eagle]: {req_photo_brief}" if req_photo_brief else (f"📸 [Cần ảnh Eagle]: Chọn ảnh thật khớp chủ đề '{eff_title}'" if needs_media else ""))
             post = hub.upsert_post(
                 profile_id=prof["id"],
                 platform_name="threads",
                 channel_id=ch_id,
                 title=eff_title,
                 caption=eff_caption,
+                post_format=eff_format,
                 scheduled_date=str(args.get("scheduled_date") or ((existing or {}).get("scheduled_date") or "")),
                 scheduled_time=str(args.get("scheduled_time") or ((existing or {}).get("scheduled_time") or "09:00")),
-                status=eff_status,
+                status="review" if needs_media else eff_status,
                 owner_agent="gpt",
+                next_actor=eff_next_actor,
+                handoff_note=eff_handoff,
                 platform_meta=prev_pm,
                 post_id=existing["id"] if existing else "",
             )
             await broadcast_event("posts_updated", post)
 
+        # HARD MEDIA SAFETY GUARD: block bare-text auto-publish unless post_format == 'text_only' or media already attached!
+        post_fmt = str(post.get("post_format") or "single_image").strip().lower()
+        has_media = bool(post.get("media") or post.get("image_path"))
+        if publish_now and post_fmt != "text_only" and not has_media:
+            brief_txt = req_photo_brief or req_handoff_note or str((post.get("platform_meta") or {}).get("photo_brief") or "").strip() or f"Chọn ảnh Eagle phù hợp cho bài '{post.get('title')}'"
+            post = hub.update_post(post["id"], {
+                "status": "review",
+                "next_actor": "anti",
+                "handoff_note": f"📸 [Tự khóa chờ Anti gắn ảnh Eagle]: {brief_txt}",
+            })
+            task = hub.create_anti_task(
+                post_id=post["id"],
+                brief=brief_txt,
+                media_type="video" if post_fmt == "video" else ("carousel" if post_fmt == "carousel" else "image"),
+                task_type="attach_media",
+                profile_id=post["profile_id"],
+                channel_id=post.get("channel_id", ""),
+                requested_by="gpt",
+            )
+            msg = hub.post_agent_message(
+                sender="gpt",
+                recipient="anti",
+                topic="media_request",
+                post_id=post["id"],
+                content=f"[BEEP Anti] Bài {post.get('ref_code') or post['id']} cần gắn ảnh Eagle trước khi đăng: {brief_txt}",
+            )
+            await broadcast_event("posts_updated", post)
+            await broadcast_event("anti_task_created", task)
+            await broadcast_event("message_created", msg)
+            return {
+                "ok": True,
+                "published": False,
+                "blocked_no_media": True,
+                "reason": "ĐÃ KHÓA ĐĂNG TRỤI KHÔNG ẢNH: Bài đang ở định dạng cần ảnh nhưng chưa có media. Hệ thống đã chuyển status='review', next_actor='anti' và BEEP gọi Anti máy Mac chọn ảnh Eagle.",
+                "ref_code": post.get("ref_code"),
+                "anti_task": task,
+                "post": post,
+            }
+
         if not publish_now:
-            return {"ok": True, "published": False, "ref_code": post.get("ref_code"), "post": post}
+            # If created for Anti review with no media yet, automatically fire an anti_task beep!
+            created_task = None
+            if post.get("next_actor") == "anti" and not has_media:
+                brief_txt = req_photo_brief or req_handoff_note or post.get("handoff_note") or f"Chọn ảnh Eagle cho bài '{post.get('title')}'"
+                created_task = hub.create_anti_task(
+                    post_id=post["id"],
+                    brief=brief_txt,
+                    media_type="video" if post_fmt == "video" else ("carousel" if post_fmt == "carousel" else "image"),
+                    task_type="attach_media",
+                    profile_id=post["profile_id"],
+                    channel_id=post.get("channel_id", ""),
+                    requested_by="gpt",
+                )
+                await broadcast_event("anti_task_created", created_task)
+            return {"ok": True, "published": False, "ref_code": post.get("ref_code"), "anti_task": created_task, "post": post}
 
         prof = hub.get_profile(post["profile_id"])
         all_devs = hub.list_device_bindings()
@@ -1616,6 +1729,70 @@ async def _dispatch_async(name: str, args: dict) -> object:
             limit=int(args.get("limit") or 25),
         )
 
+    if name == "hub_call_anti":
+        pid_in = str(args.get("post_id") or "").strip()
+        brief = str(args.get("brief") or "").strip()
+        media_type = str(args.get("media_type") or "image").strip().lower()
+        task_type = str(args.get("task_type") or "attach_media").strip()
+        wait_s = min(max(int(args.get("wait_seconds", 35)), 0), 60)
+
+        post = hub.get_post(pid_in)
+        post = hub.update_post(post["id"], {
+            "status": "review" if post.get("status") != "posted" else post["status"],
+            "next_actor": "anti",
+            "handoff_note": f"📸 [Gemini gọi Anti]: {brief}",
+        })
+        task = hub.create_anti_task(
+            post_id=post["id"],
+            brief=brief,
+            media_type=media_type,
+            task_type=task_type,
+            profile_id=post["profile_id"],
+            channel_id=post.get("channel_id", ""),
+            requested_by="gpt",
+        )
+        msg = hub.post_agent_message(
+            sender="gpt",
+            recipient="anti",
+            topic=task_type,
+            post_id=post["id"],
+            content=f"[BEEP Anti] {post.get('ref_code') or post['id']}: {brief}",
+        )
+        await broadcast_event("posts_updated", post)
+        await broadcast_event("anti_task_created", task)
+        await broadcast_event("message_created", msg)
+
+        if wait_s > 0:
+            deadline = asyncio.get_running_loop().time() + float(wait_s)
+            while asyncio.get_running_loop().time() < deadline:
+                await asyncio.sleep(1.5)
+                cur = hub.get_anti_task(task["id"])
+                if cur.get("status") in ("done", "failed"):
+                    return {
+                        "ok": cur.get("status") == "done",
+                        "completed_inline": True,
+                        "task": cur,
+                        "post": hub.get_post(post["id"]),
+                    }
+        return {
+            "ok": True,
+            "completed_inline": False,
+            "status": "queued_for_anti_mac",
+            "message": f"Đã phát tín hiệu BEEP tới Mac Companion Backend cho bài {post.get('ref_code') or post['id']}. Hãy gọi `hub_check_anti_task(task_id='{task['id']}')` sau ít giây để xem ảnh Anti vừa gắn.",
+            "task": hub.get_anti_task(task["id"]),
+            "post": hub.get_post(post["id"]),
+        }
+
+    if name == "hub_check_anti_task":
+        t = hub.get_anti_task(str(args.get("task_id") or "").strip())
+        post_obj = None
+        if t.get("post_id"):
+            try:
+                post_obj = hub.get_post(t["post_id"])
+            except Exception:
+                pass
+        return {"ok": True, "task": t, "post": post_obj}
+
     if name == "hub_chrome_command":
         cmd = hub.enqueue_ext_command(
             action=args["action"],
@@ -1655,7 +1832,7 @@ server = Server(
         "Content Hub — Kế hoạch & Kho Tri Thức Chung cho Con người, Antigravity (anti) và Gemini/ChatGPT. "
         "QUY TẮC TỐI THƯỢNG GIẢM POPUP XÁC NHẬN TRÊN GEMINI WEB: "
         "(1) Các tool đọc (readOnlyHint=true) chạy tự động không cần xin phép — hãy đọc Skill/Profile/Hot Threads gọn trong 1 lượt. "
-        "(2) Khi tạo hoặc đăng bài Threads, LUÔN dùng `hub_one_shot_threads_post` (1 lệnh gộp duy nhất vừa lưu bài vừa bắn `inject_post` đăng lên máy Mac nếu `publish_now=true`). "
+        "(2) Khi tạo bài Threads, dùng `hub_one_shot_threads_post` với `publish_now=false, status='review', photo_brief='...'` làm MẶC ĐỊNH để bàn giao Anti máy Mac chọn ảnh Eagle thật (hoặc gọi `hub_call_anti` để BEEP Anti làm việc chung ngay trong phiên chat). CHỈ đặt `publish_now=true, post_format='text_only'` khi người dùng nói rõ đăng chỉ chữ không cần ảnh! "
         "TUYỆT ĐỐI KHÔNG BAO GIỜ chia nhỏ thành chuỗi `switch_channel` -> `inspect_dom` -> `click_or_type` để tự gõ từng ô trên trình duyệt! "
         "(3) Khi soạn nhiều câu trả lời Hot Threads, LUÔN dùng `hub_batch_save_hot_thread_replies` để lưu toàn bộ 3–4 câu trong 1 lệnh duy nhất. "
         "(4) Với Facebook quy mô nhiều Fanpage (10–100 Page): gọi `hub_get_fb_production_queue` trước để lấy đúng Fanpage thiếu lịch + Persona + Hook tránh trùng; "
@@ -2469,6 +2646,78 @@ async def api_messages(request):
         )
         await broadcast_event("message_created", res)
         return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_anti_tasks_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    st = request.query_params.get("status", "")
+    lim = min(int(request.query_params.get("limit", 30) or 30), 100)
+    return JSONResponse({"items": hub.list_anti_tasks(status=st, limit=lim)})
+
+
+async def api_anti_tasks_create(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        task = hub.create_anti_task(
+            post_id=str(body.get("post_id") or ""),
+            brief=str(body.get("brief") or ""),
+            media_type=str(body.get("media_type") or "image"),
+            task_type=str(body.get("task_type") or "attach_media"),
+            profile_id=str(body.get("profile_id") or ""),
+            channel_id=str(body.get("channel_id") or ""),
+            requested_by=str(body.get("requested_by") or user["display_name"]),
+            device_id=str(body.get("device_id") or ""),
+        )
+        await broadcast_event("anti_task_created", task)
+        return JSONResponse(task)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_anti_task_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        return JSONResponse(hub.get_anti_task(request.path_params["tid"]))
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+
+async def api_anti_task_claim(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if (await request.body()) else {}
+        task = hub.claim_anti_task(request.path_params["tid"], device_id=str(body.get("device_id") or ""))
+        await broadcast_event("anti_task_updated", task)
+        return JSONResponse(task)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_anti_task_complete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        task = hub.complete_anti_task(
+            request.path_params["tid"],
+            status=str(body.get("status") or "done"),
+            result=body.get("result") or {},
+            reply_text=str(body.get("reply_text") or ""),
+        )
+        await broadcast_event("anti_task_updated", task)
+        return JSONResponse(task)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -5511,6 +5760,11 @@ routes = [
     Route("/api/posts/{post_id}", api_post_patch, methods=["PATCH"]),
     Route("/api/posts/{post_id}", api_post_delete, methods=["DELETE"]),
     Route("/api/messages", api_messages, methods=["POST"]),
+    Route("/api/anti-tasks", api_anti_tasks_list, methods=["GET"]),
+    Route("/api/anti-tasks", api_anti_tasks_create, methods=["POST"]),
+    Route("/api/anti-tasks/{tid}", api_anti_task_get, methods=["GET"]),
+    Route("/api/anti-tasks/{tid}/claim", api_anti_task_claim, methods=["POST"]),
+    Route("/api/anti-tasks/{tid}/complete", api_anti_task_complete, methods=["POST"]),
     Route("/api/media/upload", api_media_upload, methods=["POST"]),
     Route("/api/media/{rel_path:path}", api_media_serve, methods=["GET"]),
     Route("/api/logs", api_logs, methods=["GET"]),
