@@ -1064,7 +1064,7 @@ async def handle_local_api(
                 )
                 client_writer.write(build_http_json(res))
             elif parsed.path.startswith("/_local/anti/tasks/") and parsed.path.endswith("/claim") and method == "POST":
-                tid = parsed.path.split("/")[4]
+                tid = urllib.parse.unquote(parsed.path.split("/")[4])
                 claimed = replica.claim_local_anti_task(tid)
                 if claimed and claimed.get("server_task_id"):
                     th, tp = get_target()
@@ -1082,7 +1082,7 @@ async def handle_local_api(
                         pass
                 client_writer.write(build_http_json({"ok": bool(claimed), "task": claimed}))
             elif parsed.path.startswith("/_local/anti/tasks/") and parsed.path.endswith("/complete") and method == "POST":
-                tid = parsed.path.split("/")[4]
+                tid = urllib.parse.unquote(parsed.path.split("/")[4])
                 payload = json.loads(body_bytes.decode("utf-8", errors="ignore") or "{}")
                 task_rec = replica.get_local_anti_task(tid) or {}
                 eff_post_id = str(payload.get("post_id") or task_rec.get("post_id") or "")
