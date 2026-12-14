@@ -19,7 +19,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY deploy/chrome-sandbox/start-sandbox.sh /app/start-sandbox.sh
-RUN chmod +x /app/start-sandbox.sh
+RUN sed -i 's/\r$//' /app/start-sandbox.sh && chmod +x /app/start-sandbox.sh
 
 EXPOSE 6080
 
