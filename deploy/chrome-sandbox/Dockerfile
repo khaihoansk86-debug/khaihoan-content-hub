@@ -1,4 +1,4 @@
-FROM debian:bookworm-slim
+FROM khaihoan-content-hub-content-hub:latest
 
 ENV DEBIAN_FRONTEND=noninteractive
 
