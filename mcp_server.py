@@ -5170,7 +5170,10 @@ async def api_performance_summary(request):
                 return True
             summary["top_posts"] = [p for p in (summary.get("top_posts") or []) if _match_post(p)]
             summary["flop_posts"] = [p for p in (summary.get("flop_posts") or []) if _match_post(p)]
-        skills_list = hub.list_platform_skills(platform=platform)
+        skills_list = [
+            s for s in hub.list_platform_skills()
+            if not platform or str(s.get("platform") or "").lower() == platform
+        ]
         summary["skills_detail"] = [
             {
                 "id": s.get("id"),
