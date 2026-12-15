@@ -1004,6 +1004,65 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_request_media_change",
+        description=(
+            "MAC INVERTER BRIDGE (Bước 1 - Suggest): Dùng khi Content/Admin yêu cầu tìm ảnh/clip mới hoặc đổi hình cho bài viết (vd: 'đổi hình bài #KH-016 sang soi da cận cảnh'). "
+            "Kiểm tra nhanh heartbeat Mac Inverter (<0.5s): nếu Mac offline thì lưu ngay vào hàng đợi (`status='queued'`); "
+            "nếu Mac online thì yêu cầu Mac lọc kho Eagle qua gphotos-content-vision (tự loại ảnh đã dùng ở 10 Page gần đây) và trả về 3-5 thumbnail nhẹ trong <=10s để xem & chốt."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "Mã bài cần tìm/đổi media (vd: '#KH-016' hoặc 'post_...')"},
+                "instruction": {"type": "string", "description": "Mô tả chi tiết ảnh/video cần tìm (ánh sáng, góc máy, nội dung, tránh lộ mặt...)"},
+                "media_type": {"type": "string", "enum": ["photo", "video", "any"], "description": "Loại media cần tìm (mặc định 'any')"},
+                "funnel_role": {"type": "string", "enum": ["hero", "before_after", "process", "hook_3s", "asmr", ""], "description": "Vai trò media trong phễu (tùy chọn)"},
+                "customer_hint": {"type": "string", "description": "Tên/mã ca khách hàng nếu có (tùy chọn)"},
+                "exclude_eagle_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Danh sách eagle_id cần loại trừ thêm (ngoài danh sách chống trùng 30 ngày tự động của server)",
+                },
+                "eagle_folder_scope": {"type": "string", "description": "Tag/phạm vi kho Eagle của Page/Dự án (để trống = tự lấy theo dự án)"},
+                "mode": {"type": "string", "enum": ["suggest", "commit"], "description": "Mặc định 'suggest' (lấy 3-5 thumbnail nhẹ trước khi chốt full-res)"},
+            },
+            "required": ["post_id", "instruction"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_commit_media",
+        description=(
+            "MAC INVERTER BRIDGE (Bước 2 - Commit hoặc Revert): Sau khi xem các ứng viên thumbnail từ `hub_request_media_change`, "
+            "gọi tool này để chốt 1 ứng viên (`candidate_id` như 'cand_1' hoặc '1', hoặc `eagle_id`) -> Mac Inverter đẩy bản full-res/video gốc lên Xeon gắn vào bài. "
+            "Đặt `revert=true` để khôi phục ngay media trước đó của bài."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "Mã bài (vd: '#KH-016')"},
+                "job_id": {"type": "string", "description": "Mã job từ `hub_request_media_change` (để trống = tự lấy job suggest mới nhất của bài)"},
+                "candidate_id": {"type": "string", "description": "Mã ứng viên muốn chốt (vd: 'cand_1' hoặc '1', '2', '3')"},
+                "eagle_id": {"type": "string", "description": "Hoặc truyền trực tiếp eagle_id nếu đã biết"},
+                "revert": {"type": "boolean", "description": "Đặt true để khôi phục bản media cũ trước khi đổi"},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_get_media_job",
+        description="Kiểm tra trạng thái & kết quả của một `media_job` (hữu ích khi upload video nặng đang ở trạng thái `queued`/`running`).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "job_id": {"type": "string", "description": "Mã media job (vd: 'mjob_...')"},
+            },
+            "required": ["job_id"],
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 # Attach standard MCP ToolAnnotations to every tool so Gemini Web / Claude / ChatGPT:
@@ -1792,6 +1851,103 @@ async def _dispatch_async(name: str, args: dict) -> object:
             except Exception:
                 pass
         return {"ok": True, "task": t, "post": post_obj}
+
+    if name == "hub_request_media_change":
+        node = hub.get_online_local_agent_node(max_age_seconds=45)
+        init_st = "pending" if node else "queued"
+        job = hub.create_media_job(
+            post_id=str(args["post_id"]),
+            instruction=str(args.get("instruction") or ""),
+            media_type=str(args.get("media_type") or "any"),
+            funnel_role=str(args.get("funnel_role") or ""),
+            customer_hint=str(args.get("customer_hint") or ""),
+            exclude_eagle_ids=list(args.get("exclude_eagle_ids") or []),
+            mode=str(args.get("mode") or "suggest"),
+            eagle_folder_scope=str(args.get("eagle_folder_scope") or ""),
+            created_by="gemini",
+            initial_status=init_st,
+        )
+        await broadcast_event("media_job_created", {"job_id": job["id"], "post_id": job["post_id"], "mode": job["mode"]})
+        if not node:
+            return {
+                "ok": True,
+                "status": "queued",
+                "mac_online": False,
+                "job_id": job["id"],
+                "post_id": job["post_id"],
+                "exclude_count": len(job.get("exclude_eagle_ids") or []),
+                "message": "Mac Inverter đang offline/ngủ — đã lưu vào hàng đợi, khi Mac bật sẽ tự tìm ảnh.",
+            }
+        cur = await _wait_media_job_event(job["id"], timeout=10.0)
+        if cur.get("status") == "suggested":
+            return {
+                "ok": True,
+                "status": "suggested",
+                "mac_online": True,
+                "job_id": cur["id"],
+                "post_id": cur["post_id"],
+                "candidates": cur.get("candidates") or [],
+            }
+        if cur.get("status") == "failed":
+            return {"ok": False, "status": "failed", "job_id": cur["id"], "error": cur.get("error") or "Lỗi tìm media trên Mac."}
+        return {
+            "ok": True,
+            "status": "queued",
+            "mac_online": True,
+            "job_id": cur["id"],
+            "post_id": cur["post_id"],
+            "message": "Mac Inverter đang xử lý — dùng hub_get_media_job để kiểm tra kết quả.",
+        }
+
+    if name == "hub_commit_media":
+        if args.get("revert"):
+            post = hub.revert_post_media(str(args["post_id"]))
+            await broadcast_event("posts_updated", {"post_id": post["id"], "reverted_media": True})
+            return {"ok": True, "reverted": True, "post": post}
+        node = hub.get_online_local_agent_node(max_age_seconds=45)
+        init_st = "pending" if node else "queued"
+        job = hub.request_media_job_commit(
+            post_id=str(args["post_id"]),
+            job_id=str(args.get("job_id") or ""),
+            candidate_id=str(args.get("candidate_id") or ""),
+            eagle_id=str(args.get("eagle_id") or ""),
+            created_by="gemini",
+            initial_status=init_st,
+        )
+        await broadcast_event("media_job_created", {"job_id": job["id"], "post_id": job["post_id"], "mode": "commit"})
+        if not node:
+            return {
+                "ok": True,
+                "status": "queued",
+                "mac_online": False,
+                "job_id": job["id"],
+                "post_id": job["post_id"],
+                "message": "Mac Inverter đang offline — đã xếp hàng đợi upload full-res.",
+            }
+        cur = await _wait_media_job_event(job["id"], timeout=10.0)
+        if cur.get("status") == "committed":
+            return {
+                "ok": True,
+                "status": "committed",
+                "job_id": cur["id"],
+                "post": hub.get_post(cur["post_id"]),
+            }
+        if cur.get("status") == "failed":
+            return {"ok": False, "status": "failed", "job_id": cur["id"], "error": cur.get("error") or "Lỗi upload media."}
+        return {
+            "ok": True,
+            "status": "queued",
+            "job_id": cur["id"],
+            "post_id": cur["post_id"],
+            "message": "Đang upload bản full-res/video từ Mac lên Xeon — dùng hub_get_media_job để kiểm tra.",
+        }
+
+    if name == "hub_get_media_job":
+        cur = hub.get_media_job(str(args["job_id"]))
+        out_j: dict[str, Any] = {"ok": True, "job": cur}
+        if cur.get("status") == "committed":
+            out_j["post"] = hub.get_post(cur["post_id"])
+        return out_j
 
     if name == "hub_chrome_command":
         cmd = hub.enqueue_ext_command(
@@ -4848,6 +5004,152 @@ async def api_ext_commands_result(request):
 
 
 # ---------------------------------------------------------------------------
+# Mac Inverter (local_agent) Media Bridge Endpoints
+# ---------------------------------------------------------------------------
+
+_MEDIA_JOB_EVENTS: dict[str, asyncio.Event] = {}
+
+
+def _notify_media_job_event(job_id: str) -> None:
+    ev = _MEDIA_JOB_EVENTS.get(job_id)
+    if ev:
+        ev.set()
+
+
+async def _wait_media_job_event(job_id: str, timeout: float = 10.0) -> dict[str, Any]:
+    ev = asyncio.Event()
+    _MEDIA_JOB_EVENTS[job_id] = ev
+    try:
+        cur = hub.get_media_job(job_id)
+        if cur.get("status") in ("suggested", "committed", "failed"):
+            return cur
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=timeout)
+        except asyncio.TimeoutError:
+            pass
+        return hub.get_media_job(job_id)
+    finally:
+        _MEDIA_JOB_EVENTS.pop(job_id, None)
+
+
+async def api_local_agent_heartbeat(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        res = hub.record_local_agent_heartbeat(
+            node_id=str(body.get("node_id") or "mac_inverter"),
+            machine_name=str(body.get("machine_name") or ""),
+            eagle_mcp_ok=bool(body.get("eagle_mcp_ok", False)),
+            capabilities=list(body.get("capabilities") or []),
+            active_suggest_count=int(body.get("active_suggest_count") or 0),
+            active_commit_count=int(body.get("active_commit_count") or 0),
+            meta=body.get("meta") if isinstance(body.get("meta"), dict) else {},
+        )
+        return JSONResponse({"ok": True, "node": res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_local_agent_jobs_poll(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    node_id = str(request.query_params.get("node_id") or "mac_inverter").strip() or "mac_inverter"
+    mode = str(request.query_params.get("mode") or "").strip()
+    job = hub.claim_next_media_job(node_id=node_id, mode=mode)
+    return JSONResponse({"job": job})
+
+
+async def api_local_agent_job_suggest(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    job_id = request.path_params["job_id"]
+    try:
+        ctype = (request.headers.get("content-type") or "").lower()
+        candidates: list[dict[str, Any]] = []
+        err_msg = ""
+        if "multipart/form-data" in ctype:
+            form = await request.form()
+            err_msg = str(form.get("error") or "").strip()
+            raw_cands = json.loads(str(form.get("candidates_json") or "[]"))
+            files_map: dict[str, Any] = {}
+            for k in form:
+                if k.startswith("thumb_"):
+                    files_map[k] = form[k]
+            file_list = form.getlist("thumbs") if "thumbs" in form else []
+            for idx, c in enumerate(raw_cands):
+                if not isinstance(c, dict):
+                    continue
+                cid = str(c.get("candidate_id") or f"cand_{idx + 1}").strip()
+                f_obj = files_map.get(f"thumb_{cid}") or files_map.get(f"thumb_{idx}") or (file_list[idx] if idx < len(file_list) else None)
+                if f_obj is not None and hasattr(f_obj, "read"):
+                    data = await f_obj.read()
+                    saved = media.save_uploaded_bytes(getattr(f_obj, "filename", f"{cid}.jpg") or f"{cid}.jpg", data)
+                    c["thumb_url"] = saved["url"]
+                candidates.append(c)
+        else:
+            body = await request.json()
+            err_msg = str(body.get("error") or "").strip()
+            for idx, c in enumerate(body.get("candidates") or []):
+                if not isinstance(c, dict):
+                    continue
+                cid = str(c.get("candidate_id") or f"cand_{idx + 1}").strip()
+                b64 = str(c.pop("thumb_base64", "") or "").strip()
+                if b64 and not c.get("thumb_url"):
+                    import base64 as _b64
+                    if "," in b64 and b64.startswith("data:"):
+                        b64 = b64.split(",", 1)[1]
+                    saved = media.save_uploaded_bytes(f"{cid}.jpg", _b64.b64decode(b64))
+                    c["thumb_url"] = saved["url"]
+                candidates.append(c)
+
+        res = hub.save_media_job_suggestions(job_id=job_id, candidates=candidates, error=err_msg)
+        _notify_media_job_event(job_id)
+        await broadcast_event("media_job_updated", {"job_id": job_id, "post_id": res["post_id"], "status": res["status"]})
+        return JSONResponse({"ok": res["status"] == "suggested", "job": res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_local_agent_job_commit(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    job_id = request.path_params["job_id"]
+    try:
+        ctype = (request.headers.get("content-type") or "").lower()
+        uploaded: list[dict[str, Any]] = []
+        err_msg = ""
+        if "multipart/form-data" in ctype:
+            form = await request.form()
+            err_msg = str(form.get("error") or "").strip()
+            files = form.getlist("files")
+            if not files and "file" in form:
+                files = [form["file"]]
+            for f in files:
+                if hasattr(f, "read"):
+                    data = await f.read()
+                    saved = media.save_uploaded_bytes(getattr(f, "filename", "media.jpg") or "media.jpg", data)
+                    uploaded.append(saved)
+        else:
+            body = await request.json()
+            err_msg = str(body.get("error") or "").strip()
+            uploaded = list(body.get("media_items") or [])
+
+        res = hub.complete_media_job_commit(job_id=job_id, media_items=uploaded, error=err_msg)
+        _notify_media_job_event(job_id)
+        await broadcast_event("media_job_updated", {"job_id": job_id, "post_id": res["post_id"], "status": res["status"]})
+        if res["status"] == "committed":
+            await broadcast_event("posts_updated", {"post_id": res["post_id"], "media_committed": True})
+        return JSONResponse({"ok": res["status"] == "committed", "job": res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+# ---------------------------------------------------------------------------
 # Phase 1B: 60s Auto-Scheduler Loop, 1-Click Publish/Reply & Live Notification APIs
 # ---------------------------------------------------------------------------
 
@@ -5766,6 +6068,10 @@ routes = [
     Route("/api/anti-tasks/{tid}/claim", api_anti_task_claim, methods=["POST"]),
     Route("/api/anti-tasks/{tid}/complete", api_anti_task_complete, methods=["POST"]),
     Route("/api/media/upload", api_media_upload, methods=["POST"]),
+    Route("/api/local-agent/heartbeat", api_local_agent_heartbeat, methods=["POST"]),
+    Route("/api/local-agent/jobs/poll", api_local_agent_jobs_poll, methods=["GET"]),
+    Route("/api/local-agent/jobs/{job_id}/suggest", api_local_agent_job_suggest, methods=["POST"]),
+    Route("/api/local-agent/jobs/{job_id}/commit", api_local_agent_job_commit, methods=["POST"]),
     Route("/api/media/{rel_path:path}", api_media_serve, methods=["GET"]),
     Route("/api/logs", api_logs, methods=["GET"]),
     Route("/api/admin/settings", api_admin_settings, methods=["GET"]),

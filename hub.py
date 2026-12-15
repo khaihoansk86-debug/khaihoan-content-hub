@@ -460,6 +460,49 @@ def get_db(db_path: Path = DB_PATH):
             last_reply_at TEXT DEFAULT '',
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS local_agent_nodes (
+            node_id TEXT PRIMARY KEY,
+            machine_name TEXT DEFAULT '',
+            eagle_mcp_ok INTEGER NOT NULL DEFAULT 0,
+            capabilities_json TEXT DEFAULT '[]',
+            active_suggest_count INTEGER NOT NULL DEFAULT 0,
+            active_commit_count INTEGER NOT NULL DEFAULT 0,
+            last_seen_at TEXT NOT NULL,
+            meta_json TEXT DEFAULT '{}'
+        );
+
+        CREATE TABLE IF NOT EXISTS media_jobs (
+            id TEXT PRIMARY KEY,
+            post_id TEXT NOT NULL,
+            ref_code TEXT DEFAULT '',
+            profile_id TEXT DEFAULT '',
+            channel_id TEXT DEFAULT '',
+            platform TEXT DEFAULT '',
+            mode TEXT NOT NULL DEFAULT 'suggest',
+            instruction TEXT DEFAULT '',
+            media_type TEXT DEFAULT 'any',
+            funnel_role TEXT DEFAULT '',
+            customer_hint TEXT DEFAULT '',
+            eagle_folder_scope TEXT DEFAULT '',
+            exclude_eagle_ids_json TEXT DEFAULT '[]',
+            candidate_id TEXT DEFAULT '',
+            selected_eagle_id TEXT DEFAULT '',
+            candidates_json TEXT DEFAULT '[]',
+            previous_media_json TEXT DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'pending',
+            target_node_id TEXT DEFAULT '',
+            error TEXT DEFAULT '',
+            created_by TEXT DEFAULT 'gemini',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_media_jobs_status
+        ON media_jobs(status, created_at ASC);
+
+        CREATE INDEX IF NOT EXISTS idx_media_jobs_post
+        ON media_jobs(post_id, created_at DESC);
         """
     )
     # Lightweight schema migrations for existing databases
@@ -529,6 +572,11 @@ def get_db(db_path: Path = DB_PATH):
             pass
 
     auth.init_auth_tables(conn)
+    try:
+        import shopee_hub
+        shopee_hub.init_shopee_tables(conn)
+    except Exception:
+        pass
     _seed_default_platform_skills(conn)
     _seed_default_knowledge(conn)
     _backfill_ref_codes(conn)
@@ -7551,12 +7599,23 @@ def get_workbench_snapshot(actor: str = "", db_path: Path = DB_PATH) -> dict[str
 def get_ops_summary_stats(db_path: Path = DB_PATH) -> dict[str, int]:
     handoff_posts = list_ops_handoff_posts(db_path=db_path)
     products = list_ops_products(db_path=db_path)
+    sp_stats = {}
+    try:
+        import shopee_hub
+        sp_stats = shopee_hub.get_shopee_summary_stats(db_path=db_path)
+    except Exception:
+        sp_stats = {}
     return {
         "handoff_pending": sum(1 for p in handoff_posts if (p.get("ops_status") or "pending") == "pending"),
         "handoff_running": sum(1 for p in handoff_posts if p.get("ops_status") == "running"),
         "products_waiting_it": sum(1 for pr in products if pr.get("status") == "waiting_it"),
         "products_issue": sum(1 for pr in products if pr.get("status") == "issue"),
         "products_published": sum(1 for pr in products if pr.get("status") == "published"),
+        "shopee_returns_pending": int(sp_stats.get("returns_pending", 0) or 0),
+        "shopee_returns_red": int(sp_stats.get("returns_red_pending", 0) or 0),
+        "shopee_inventory_total": int(sp_stats.get("inventory_total", 0) or 0),
+        "shopee_replacements_queued": int(sp_stats.get("replacements_queued", 0) or 0),
+        "shopee_insights_total": int(sp_stats.get("insights_total", 0) or 0),
     }
 
 
@@ -10702,6 +10761,513 @@ def complete_anti_task(
         )
         row = db.execute("SELECT * FROM anti_tasks WHERE id=?", (task_id,)).fetchone()
     return _anti_task_row_to_dict(row)
+
+
+# ---------------------------------------------------------------------------
+# Mac Inverter (local_agent) Media Bridge & Multi-Page Media Jobs
+# ---------------------------------------------------------------------------
+
+def _media_job_row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    for src, dst, default in (
+        ("exclude_eagle_ids_json", "exclude_eagle_ids", []),
+        ("candidates_json", "candidates", []),
+        ("previous_media_json", "previous_media", []),
+    ):
+        try:
+            val = json.loads(d.pop(src, "") or json.dumps(default))
+            d[dst] = val if isinstance(val, type(default)) else default
+        except Exception:
+            d[dst] = default
+    return d
+
+
+def record_local_agent_heartbeat(
+    node_id: str = "mac_inverter",
+    machine_name: str = "",
+    eagle_mcp_ok: bool = False,
+    capabilities: list[str] | None = None,
+    active_suggest_count: int = 0,
+    active_commit_count: int = 0,
+    meta: dict[str, Any] | None = None,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    nid = str(node_id or "mac_inverter").strip() or "mac_inverter"
+    now = _now()
+    caps = [str(c).strip() for c in (capabilities or []) if str(c).strip()]
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO local_agent_nodes(
+                node_id, machine_name, eagle_mcp_ok, capabilities_json,
+                active_suggest_count, active_commit_count, last_seen_at, meta_json
+            )
+            VALUES(?,?,?,?,?,?,?,?)
+            ON CONFLICT(node_id) DO UPDATE SET
+                machine_name = CASE WHEN excluded.machine_name != '' THEN excluded.machine_name ELSE local_agent_nodes.machine_name END,
+                eagle_mcp_ok = excluded.eagle_mcp_ok,
+                capabilities_json = excluded.capabilities_json,
+                active_suggest_count = excluded.active_suggest_count,
+                active_commit_count = excluded.active_commit_count,
+                last_seen_at = excluded.last_seen_at,
+                meta_json = excluded.meta_json
+            """,
+            (
+                nid,
+                str(machine_name or "").strip(),
+                1 if eagle_mcp_ok else 0,
+                json.dumps(caps, ensure_ascii=False),
+                max(0, int(active_suggest_count or 0)),
+                max(0, int(active_commit_count or 0)),
+                now,
+                json.dumps(meta or {}, ensure_ascii=False),
+            ),
+        )
+    return {
+        "node_id": nid,
+        "machine_name": str(machine_name or "").strip(),
+        "eagle_mcp_ok": bool(eagle_mcp_ok),
+        "capabilities": caps,
+        "active_suggest_count": max(0, int(active_suggest_count or 0)),
+        "active_commit_count": max(0, int(active_commit_count or 0)),
+        "last_seen_at": now,
+        "online": True,
+    }
+
+
+def get_online_local_agent_node(
+    max_age_seconds: int = 45,
+    node_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any] | None:
+    cutoff = (dt.datetime.now() - dt.timedelta(seconds=max(5, int(max_age_seconds or 45)))).isoformat(timespec="seconds")
+    with get_db(db_path) as db:
+        if node_id:
+            row = db.execute(
+                "SELECT * FROM local_agent_nodes WHERE node_id=? AND last_seen_at >= ?",
+                (node_id.strip(), cutoff),
+            ).fetchone()
+        else:
+            row = db.execute(
+                "SELECT * FROM local_agent_nodes WHERE last_seen_at >= ? ORDER BY eagle_mcp_ok DESC, last_seen_at DESC LIMIT 1",
+                (cutoff,),
+            ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["capabilities"] = json.loads(d.pop("capabilities_json", "[]") or "[]")
+    except Exception:
+        d["capabilities"] = []
+    try:
+        d["meta"] = json.loads(d.pop("meta_json", "{}") or "{}")
+    except Exception:
+        d["meta"] = {}
+    d["eagle_mcp_ok"] = bool(d.get("eagle_mcp_ok"))
+    d["online"] = True
+    return d
+
+
+def collect_recent_used_eagle_ids(
+    profile_id: str = "",
+    days: int = 30,
+    limit: int = 120,
+    db_path: Path = DB_PATH,
+) -> list[str]:
+    cutoff = (dt.datetime.now() - dt.timedelta(days=max(1, int(days or 30)))).isoformat(timespec="seconds")
+    seen: list[str] = []
+    seen_set: set[str] = set()
+    with get_db(db_path) as db:
+        if profile_id:
+            p_rows = db.execute(
+                "SELECT platform_meta_json FROM posts WHERE profile_id=? AND COALESCE(deleted_at,'')='' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 200",
+                (profile_id, cutoff),
+            ).fetchall()
+            j_rows = db.execute(
+                "SELECT selected_eagle_id FROM media_jobs WHERE profile_id=? AND COALESCE(selected_eagle_id,'')!='' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 200",
+                (profile_id, cutoff),
+            ).fetchall()
+        else:
+            p_rows = db.execute(
+                "SELECT platform_meta_json FROM posts WHERE COALESCE(deleted_at,'')='' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 200",
+                (cutoff,),
+            ).fetchall()
+            j_rows = db.execute(
+                "SELECT selected_eagle_id FROM media_jobs WHERE COALESCE(selected_eagle_id,'')!='' AND updated_at >= ? ORDER BY updated_at DESC LIMIT 200",
+                (cutoff,),
+            ).fetchall()
+    for r in p_rows:
+        try:
+            pm = json.loads(r["platform_meta_json"] or "{}")
+        except Exception:
+            pm = {}
+        for eid in (pm.get("eagle_ids") or []):
+            s = str(eid or "").strip()
+            if s and s not in seen_set:
+                seen_set.add(s)
+                seen.append(s)
+                if len(seen) >= limit:
+                    return seen
+    for r in j_rows:
+        s = str(r["selected_eagle_id"] or "").strip()
+        if s and s not in seen_set:
+            seen_set.add(s)
+            seen.append(s)
+            if len(seen) >= limit:
+                return seen
+    return seen
+
+
+def create_media_job(
+    post_id: str,
+    instruction: str = "",
+    media_type: str = "any",
+    funnel_role: str = "",
+    customer_hint: str = "",
+    exclude_eagle_ids: list[str] | None = None,
+    mode: str = "suggest",
+    eagle_folder_scope: str = "",
+    created_by: str = "gemini",
+    initial_status: str = "pending",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    post = get_post(post_id, db_path=db_path)
+    pid = post["id"]
+    prof_id = str(post.get("profile_id") or "")
+    ch_id = str(post.get("channel_id") or "")
+    plat = str(post.get("platform") or "")
+    ref_code = str(post.get("ref_code") or "")
+
+    scope = str(eagle_folder_scope or "").strip()
+    if not scope and prof_id:
+        try:
+            prof = get_profile(prof_id, db_path=db_path)
+            scope = str(prof.get("eagle_tag") or "").strip()
+        except Exception:
+            pass
+
+    auto_excl = collect_recent_used_eagle_ids(profile_id=prof_id, days=30, limit=120, db_path=db_path)
+    merged_excl: list[str] = []
+    seen_e: set[str] = set()
+    for eid in list(exclude_eagle_ids or []) + auto_excl:
+        s = str(eid or "").strip()
+        if s and s not in seen_e:
+            seen_e.add(s)
+            merged_excl.append(s)
+
+    m_norm = str(mode or "suggest").strip().lower()
+    if m_norm not in ("suggest", "commit"):
+        m_norm = "suggest"
+    mt_norm = str(media_type or "any").strip().lower()
+    if mt_norm not in ("photo", "video", "any"):
+        mt_norm = "any"
+    st_norm = str(initial_status or "pending").strip().lower()
+    if st_norm not in ("pending", "queued"):
+        st_norm = "pending"
+
+    jid = f"mjob_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+    now = _now()
+    prev_media = post.get("media") or []
+
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO media_jobs(
+                id, post_id, ref_code, profile_id, channel_id, platform, mode,
+                instruction, media_type, funnel_role, customer_hint, eagle_folder_scope,
+                exclude_eagle_ids_json, previous_media_json, status, created_by, created_at, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                jid,
+                pid,
+                ref_code,
+                prof_id,
+                ch_id,
+                plat,
+                m_norm,
+                str(instruction or "").strip(),
+                mt_norm,
+                str(funnel_role or "").strip(),
+                str(customer_hint or "").strip(),
+                scope,
+                json.dumps(merged_excl, ensure_ascii=False),
+                json.dumps(prev_media, ensure_ascii=False),
+                st_norm,
+                str(created_by or "gemini").strip(),
+                now,
+                now,
+            ),
+        )
+        row = db.execute("SELECT * FROM media_jobs WHERE id=?", (jid,)).fetchone()
+    return _media_job_row_to_dict(row)
+
+
+def get_media_job(job_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM media_jobs WHERE id=?", (str(job_id or "").strip(),)).fetchone()
+    if not row:
+        raise ValueError(f"Không tìm thấy media job '{job_id}'.")
+    return _media_job_row_to_dict(row)
+
+
+def claim_next_media_job(
+    node_id: str = "mac_inverter",
+    mode: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any] | None:
+    nid = str(node_id or "mac_inverter").strip() or "mac_inverter"
+    now = _now()
+    with get_db(db_path) as db:
+        if mode in ("suggest", "commit"):
+            row = db.execute(
+                """
+                SELECT * FROM media_jobs
+                WHERE status IN ('pending', 'queued') AND mode=?
+                ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END, created_at ASC
+                LIMIT 1
+                """,
+                (mode,),
+            ).fetchone()
+        else:
+            row = db.execute(
+                """
+                SELECT * FROM media_jobs
+                WHERE status IN ('pending', 'queued')
+                ORDER BY CASE WHEN mode='suggest' THEN 0 ELSE 1 END,
+                         CASE WHEN status='pending' THEN 0 ELSE 1 END,
+                         created_at ASC
+                LIMIT 1
+                """
+            ).fetchone()
+        if not row:
+            return None
+        cur = db.execute(
+            "UPDATE media_jobs SET status='running', target_node_id=?, updated_at=? WHERE id=? AND status IN ('pending', 'queued')",
+            (nid, now, row["id"]),
+        )
+        if cur.rowcount == 0:
+            return None
+        updated = db.execute("SELECT * FROM media_jobs WHERE id=?", (row["id"],)).fetchone()
+    return _media_job_row_to_dict(updated)
+
+
+def save_media_job_suggestions(
+    job_id: str,
+    candidates: list[dict[str, Any]],
+    error: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    now = _now()
+    clean_cands: list[dict[str, Any]] = []
+    for idx, c in enumerate(candidates or []):
+        if not isinstance(c, dict):
+            continue
+        cid = str(c.get("candidate_id") or f"cand_{idx + 1}").strip()
+        clean_cands.append({
+            "candidate_id": cid,
+            "index": idx + 1,
+            "eagle_id": str(c.get("eagle_id") or "").strip(),
+            "media_type": str(c.get("media_type") or "photo").strip(),
+            "thumb_url": str(c.get("thumb_url") or "").strip(),
+            "title": str(c.get("title") or "").strip(),
+            "tags": list(c.get("tags") or []),
+            "duration_sec": c.get("duration_sec"),
+            "score": c.get("score"),
+            "note": str(c.get("note") or "").strip(),
+        })
+
+    new_status = "failed" if error else ("suggested" if clean_cands else "failed")
+    err_msg = str(error or ("" if clean_cands else "Không tìm thấy ảnh/clip phù hợp trong Eagle.")).strip()[:300]
+
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM media_jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            raise ValueError(f"Không tìm thấy media job '{job_id}'.")
+        db.execute(
+            "UPDATE media_jobs SET candidates_json=?, status=?, error=?, updated_at=? WHERE id=?",
+            (json.dumps(clean_cands, ensure_ascii=False), new_status, err_msg, now, job_id),
+        )
+        p_row = db.execute("SELECT platform_meta_json FROM posts WHERE id=?", (row["post_id"],)).fetchone()
+        if p_row and clean_cands:
+            try:
+                pm = json.loads(p_row["platform_meta_json"] or "{}")
+            except Exception:
+                pm = {}
+            pm["media_job_id"] = job_id
+            pm["media_suggestions"] = clean_cands
+            db.execute(
+                "UPDATE posts SET platform_meta_json=?, updated_at=? WHERE id=?",
+                (json.dumps(pm, ensure_ascii=False), now, row["post_id"]),
+            )
+        updated = db.execute("SELECT * FROM media_jobs WHERE id=?", (job_id,)).fetchone()
+    return _media_job_row_to_dict(updated)
+
+
+def request_media_job_commit(
+    post_id: str,
+    job_id: str = "",
+    candidate_id: str = "",
+    eagle_id: str = "",
+    created_by: str = "gemini",
+    initial_status: str = "pending",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    post = get_post(post_id, db_path=db_path)
+    pid = post["id"]
+    picked_cid = str(candidate_id or "").strip()
+    picked_eid = str(eagle_id or "").strip()
+    src_job = None
+
+    with get_db(db_path) as db:
+        if job_id:
+            r = db.execute("SELECT * FROM media_jobs WHERE id=?", (job_id.strip(),)).fetchone()
+            if r:
+                src_job = _media_job_row_to_dict(r)
+        if not src_job:
+            r = db.execute(
+                "SELECT * FROM media_jobs WHERE post_id=? AND status='suggested' ORDER BY updated_at DESC LIMIT 1",
+                (pid,),
+            ).fetchone()
+            if r:
+                src_job = _media_job_row_to_dict(r)
+
+    if src_job and not picked_eid:
+        cands = src_job.get("candidates") or []
+        match = None
+        if picked_cid:
+            match = next(
+                (c for c in cands if c.get("candidate_id") == picked_cid or str(c.get("index")) == picked_cid),
+                None,
+            )
+        elif cands:
+            match = cands[0]
+        if match:
+            picked_cid = str(match.get("candidate_id") or picked_cid)
+            picked_eid = str(match.get("eagle_id") or "")
+
+    if not picked_eid:
+        raise ValueError("Thiếu eagle_id hoặc candidate_id hợp lệ để chốt media.")
+
+    jid = f"mjob_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+    now = _now()
+    st_norm = "queued" if initial_status == "queued" else "pending"
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO media_jobs(
+                id, post_id, ref_code, profile_id, channel_id, platform, mode,
+                instruction, media_type, funnel_role, customer_hint, eagle_folder_scope,
+                exclude_eagle_ids_json, candidate_id, selected_eagle_id, candidates_json,
+                previous_media_json, status, created_by, created_at, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                jid,
+                pid,
+                str(post.get("ref_code") or ""),
+                str(post.get("profile_id") or ""),
+                str(post.get("channel_id") or ""),
+                str(post.get("platform") or ""),
+                "commit",
+                str((src_job or {}).get("instruction") or ""),
+                str((src_job or {}).get("media_type") or "any"),
+                str((src_job or {}).get("funnel_role") or ""),
+                str((src_job or {}).get("customer_hint") or ""),
+                str((src_job or {}).get("eagle_folder_scope") or ""),
+                json.dumps((src_job or {}).get("exclude_eagle_ids") or [], ensure_ascii=False),
+                picked_cid,
+                picked_eid,
+                json.dumps((src_job or {}).get("candidates") or [], ensure_ascii=False),
+                json.dumps(post.get("media") or [], ensure_ascii=False),
+                st_norm,
+                str(created_by or "gemini").strip(),
+                now,
+                now,
+            ),
+        )
+        row = db.execute("SELECT * FROM media_jobs WHERE id=?", (jid,)).fetchone()
+    return _media_job_row_to_dict(row)
+
+
+def complete_media_job_commit(
+    job_id: str,
+    media_items: list[dict[str, Any]],
+    error: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    now = _now()
+    clean_items = [m for m in (media_items or []) if isinstance(m, dict) and (m.get("url") or m.get("rel_path"))]
+    ok = (not error) and bool(clean_items)
+    new_status = "committed" if ok else "failed"
+    err_msg = str(error or ("" if ok else "Chưa nhận được file media hợp lệ khi commit.")).strip()[:300]
+
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM media_jobs WHERE id=?", (job_id,)).fetchone()
+        if not row:
+            raise ValueError(f"Không tìm thấy media job '{job_id}'.")
+        db.execute(
+            "UPDATE media_jobs SET status=?, error=?, updated_at=? WHERE id=?",
+            (new_status, err_msg, now, job_id),
+        )
+        if ok:
+            p_row = db.execute("SELECT media_json, platform_meta_json, next_actor FROM posts WHERE id=?", (row["post_id"],)).fetchone()
+            if p_row:
+                try:
+                    pm = json.loads(p_row["platform_meta_json"] or "{}")
+                except Exception:
+                    pm = {}
+                try:
+                    prev_media = json.loads(p_row["media_json"] or "[]")
+                except Exception:
+                    prev_media = []
+                if prev_media:
+                    pm["previous_media"] = prev_media
+                pm.pop("media_suggestions", None)
+                pm["last_committed_job_id"] = job_id
+                eids = [str(x) for x in (pm.get("eagle_ids") or []) if x]
+                sel_eid = str(row["selected_eagle_id"] or "").strip()
+                if sel_eid and sel_eid not in eids:
+                    eids.append(sel_eid)
+                pm["eagle_ids"] = eids[-20:]
+                next_actor = "human" if p_row["next_actor"] == "anti" else p_row["next_actor"]
+                db.execute(
+                    "UPDATE posts SET media_json=?, platform_meta_json=?, next_actor=?, updated_at=? WHERE id=?",
+                    (json.dumps(clean_items, ensure_ascii=False), json.dumps(pm, ensure_ascii=False), next_actor, now, row["post_id"]),
+                )
+        updated = db.execute("SELECT * FROM media_jobs WHERE id=?", (job_id,)).fetchone()
+    return _media_job_row_to_dict(updated)
+
+
+def revert_post_media(post_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    post = get_post(post_id, db_path=db_path)
+    prev = None
+    with get_db(db_path) as db:
+        j_row = db.execute(
+            "SELECT previous_media_json FROM media_jobs WHERE post_id=? AND mode='commit' AND status='committed' ORDER BY updated_at DESC LIMIT 1",
+            (post["id"],),
+        ).fetchone()
+        if j_row and j_row["previous_media_json"]:
+            try:
+                parsed = json.loads(j_row["previous_media_json"])
+                if isinstance(parsed, list) and parsed:
+                    prev = parsed
+            except Exception:
+                pass
+        if not prev:
+            p_row = db.execute("SELECT platform_meta_json FROM posts WHERE id=?", (post["id"],)).fetchone()
+            if p_row and p_row["platform_meta_json"]:
+                try:
+                    pm_raw = json.loads(p_row["platform_meta_json"])
+                    if isinstance(pm_raw.get("previous_media"), list) and pm_raw["previous_media"]:
+                        prev = pm_raw["previous_media"]
+                except Exception:
+                    pass
+    if not prev:
+        raise ValueError("Bài này chưa có bản media trước đó để khôi phục.")
+    return update_post(post["id"], {"media": prev}, db_path=db_path)
 
 
 def self_test() -> None:
