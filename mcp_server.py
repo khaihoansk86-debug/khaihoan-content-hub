@@ -5149,6 +5149,111 @@ async def api_local_agent_job_commit(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_performance_summary(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    profile_id = str(request.query_params.get("profile_id") or "").strip()
+    platform = str(request.query_params.get("platform") or "").strip().lower()
+    channel_id = str(request.query_params.get("channel_id") or "").strip()
+    days = min(max(int(request.query_params.get("days") or 7), 1), 30)
+    if profile_id and not auth.can_access_profile(user, profile_id):
+        return JSONResponse({"error": "Không có quyền xem báo cáo dự án này."}, status_code=403)
+    try:
+        summary = hub.get_daily_performance_summary(profile_id=profile_id, days=days)
+        if platform or channel_id:
+            def _match_post(p: dict[str, Any]) -> bool:
+                if platform and str(p.get("platform") or "").lower() != platform:
+                    return False
+                if channel_id and str(p.get("channel_id") or "") != channel_id:
+                    return False
+                return True
+            summary["top_posts"] = [p for p in (summary.get("top_posts") or []) if _match_post(p)]
+            summary["flop_posts"] = [p for p in (summary.get("flop_posts") or []) if _match_post(p)]
+        skills_list = hub.list_platform_skills(platform=platform)
+        summary["skills_detail"] = [
+            {
+                "id": s.get("id"),
+                "platform": s.get("platform"),
+                "name": s.get("name"),
+                "has_daily_learnings": "[DAILY_LEARNINGS]" in (s.get("content") or ""),
+                "content": s.get("content") or "",
+                "updated_at": s.get("updated_at") or "",
+                "updated_by": s.get("updated_by") or "",
+            }
+            for s in skills_list
+        ]
+        summary["filter"] = {"profile_id": profile_id, "platform": platform, "channel_id": channel_id, "days": days}
+        return JSONResponse(summary)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_skill_versions(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    skill_id = request.path_params["skill_id"]
+    try:
+        versions = hub.list_skill_versions(skill_id=skill_id, limit=20)
+        return JSONResponse({"skill_id": skill_id, "versions": versions})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_skill_rollback(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    skill_id = request.path_params["skill_id"]
+    try:
+        body = await request.json()
+        res = hub.rollback_platform_skill(
+            skill_id=skill_id,
+            version_id=str(body.get("version_id") or ""),
+            updated_by=user.get("display_name") or user.get("username") or "admin",
+        )
+        return JSONResponse({"ok": True, "skill": res})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_media_commit(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    post_id = request.path_params["post_id"]
+    try:
+        body = await request.json()
+        node = hub.get_online_local_agent_node(max_age_seconds=45)
+        init_st = "pending" if node else "queued"
+        job = hub.request_media_job_commit(
+            post_id=post_id,
+            job_id=str(body.get("job_id") or ""),
+            candidate_id=str(body.get("candidate_id") or ""),
+            eagle_id=str(body.get("eagle_id") or ""),
+            created_by=user.get("display_name") or "content",
+            initial_status=init_st,
+        )
+        await broadcast_event("media_job_created", {"job_id": job["id"], "post_id": job["post_id"], "mode": "commit"})
+        return JSONResponse({"ok": True, "mac_online": bool(node), "job": job})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_media_revert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    post_id = request.path_params["post_id"]
+    try:
+        post = hub.revert_post_media(post_id)
+        await broadcast_event("posts_updated", {"post_id": post["id"], "reverted_media": True})
+        return JSONResponse({"ok": True, "post": post})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 # ---------------------------------------------------------------------------
 # Phase 1B: 60s Auto-Scheduler Loop, 1-Click Publish/Reply & Live Notification APIs
 # ---------------------------------------------------------------------------
@@ -6072,6 +6177,11 @@ routes = [
     Route("/api/local-agent/jobs/poll", api_local_agent_jobs_poll, methods=["GET"]),
     Route("/api/local-agent/jobs/{job_id}/suggest", api_local_agent_job_suggest, methods=["POST"]),
     Route("/api/local-agent/jobs/{job_id}/commit", api_local_agent_job_commit, methods=["POST"]),
+    Route("/api/performance-summary", api_performance_summary, methods=["GET"]),
+    Route("/api/skills/{skill_id}/versions", api_skill_versions, methods=["GET"]),
+    Route("/api/skills/{skill_id}/rollback", api_skill_rollback, methods=["POST"]),
+    Route("/api/posts/{post_id}/media-commit", api_post_media_commit, methods=["POST"]),
+    Route("/api/posts/{post_id}/media-revert", api_post_media_revert, methods=["POST"]),
     Route("/api/media/{rel_path:path}", api_media_serve, methods=["GET"]),
     Route("/api/logs", api_logs, methods=["GET"]),
     Route("/api/admin/settings", api_admin_settings, methods=["GET"]),

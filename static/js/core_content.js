@@ -3773,9 +3773,188 @@ const $ = id => document.getElementById(id);
               Dự án này chưa gắn kênh nào. Hãy qua tab <b>Kênh Social &amp; Brand Voice</b> để thêm hoặc quét kênh từ Chrome Extension.
             </div>
           `}
+
+          <div id="perfDigestMount" style="margin-top:6px;">
+            <div class="brand-voice-card" style="padding:16px;color:var(--text-muted);font-size:12.5px;">⏳ Đang tải Báo cáo Đúc kết Content &amp; Skill AI...</div>
+          </div>
         </div>
       `;
       refreshIcons();
+      loadPerfDigestPanel(shop.id);
+    }
+
+    const PERF_DIGEST_FILTER = { platform: '', channel_id: '', days: 7 };
+
+    window.setPerfDigestFilter = (profileId, key, val) => {
+      PERF_DIGEST_FILTER[key] = key === 'days' ? Number(val || 7) : String(val || '');
+      if (key === 'platform') PERF_DIGEST_FILTER.channel_id = '';
+      loadPerfDigestPanel(profileId);
+    };
+
+    window.copyGeminiDigestPrompt = (profileId, platform, channelName) => {
+      const scope = channelName ? `kênh ${channelName}` : (platform ? `nền tảng ${platform.toUpperCase()}` : `toàn dự án ${profileId}`);
+      const txt = `Đọc hub_daily_performance_summary(profile_id="${profileId}", days=${PERF_DIGEST_FILTER.days}) cho ${scope}. Rút ra 3 bài học thực chiến từ bài thắng/bài flop & câu hỏi khách hàng, rồi cập nhật vào [DAILY_LEARNINGS] bằng hub_upsert_skill(append_daily=True, overwrite_core=False).`;
+      navigator.clipboard?.writeText(txt);
+      showToast('Đã copy Prompt gửi Gemini Web đúc kết Skill!', 'success');
+    };
+
+    window.viewSkillVersionsModal = async (skillId, skillName) => {
+      try {
+        const res = await req(`/api/skills/${encodeURIComponent(skillId)}/versions`);
+        const vers = res.versions || [];
+        if (!vers.length) return showToast(`Skill "${skillName}" chưa có lịch sử chỉnh sửa nào.`, 'info');
+        const rowsHtml = vers.slice(0, 8).map(v => `
+          <div style="padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:8px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <div style="min-width:0;">
+              <div style="font-size:12px;font-weight:600;">${esc(v.change_note || 'Cập nhật Skill')} · <span style="color:var(--text-dim);">${esc(v.updated_by || 'ai')}</span></div>
+              <div style="font-size:11px;color:var(--text-dim);">${esc(v.created_at || '')}</div>
+            </div>
+            <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;flex-shrink:0;" onclick="rollbackSkillVer('${esc(skillId)}','${esc(v.id)}')">↩ Khôi phục</button>
+          </div>
+        `).join('');
+        const box = document.createElement('div');
+        box.id = 'skillVerOverlay';
+        box.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
+        box.innerHTML = `<div style="background:var(--bg-card,#18191e);border:1px solid var(--border);border-radius:12px;max-width:560px;width:100%;max-height:80vh;overflow:auto;padding:18px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <strong style="font-size:14px;">📜 Lịch sử Skill: ${esc(skillName)}</strong>
+            <button type="button" class="btn-notion" onclick="document.getElementById('skillVerOverlay')?.remove()">Đóng</button>
+          </div>
+          ${rowsHtml}
+        </div>`;
+        document.body.appendChild(box);
+      } catch (e) { showToast(e.message, 'error'); }
+    };
+
+    window.rollbackSkillVer = async (skillId, versionId) => {
+      if (!confirm('Khôi phục Skill về phiên bản này?')) return;
+      try {
+        await req(`/api/skills/${encodeURIComponent(skillId)}/rollback`, {
+          method: 'POST',
+          body: JSON.stringify({ version_id: versionId }),
+        });
+        document.getElementById('skillVerOverlay')?.remove();
+        showToast('Đã khôi phục Skill về phiên bản cũ!', 'success');
+        loadPerfDigestPanel(CURRENT_PAGE);
+      } catch (e) { showToast(e.message, 'error'); }
+    };
+
+    async function loadPerfDigestPanel(profileId) {
+      const mount = $('perfDigestMount');
+      if (!mount || !profileId) return;
+      const shop = (STATE.profiles || []).find(x => x.id === profileId);
+      const allChs = ((shop && shop.channels) || []).filter(c => c.active !== false);
+      const platChs = PERF_DIGEST_FILTER.platform
+        ? allChs.filter(c => c.platform === PERF_DIGEST_FILTER.platform)
+        : allChs;
+      const qs = new URLSearchParams({
+        profile_id: profileId,
+        days: String(PERF_DIGEST_FILTER.days || 7),
+        ...(PERF_DIGEST_FILTER.platform ? { platform: PERF_DIGEST_FILTER.platform } : {}),
+        ...(PERF_DIGEST_FILTER.channel_id ? { channel_id: PERF_DIGEST_FILTER.channel_id } : {}),
+      });
+      try {
+        const data = await req(`/api/performance-summary?${qs.toString()}`);
+        const topPosts = (data.top_posts || []).slice(0, 6);
+        const flopPosts = (data.flop_posts || []).slice(0, 4);
+        const questions = (data.top_customer_questions || []).slice(0, 6);
+        const skills = (data.skills_detail || []).filter(s => !PERF_DIGEST_FILTER.platform || s.platform === PERF_DIGEST_FILTER.platform);
+        const selCh = allChs.find(c => c.id === PERF_DIGEST_FILTER.channel_id);
+
+        const renderPostRow = (p, isFlop = false) => {
+          const warns = (p.audit_warnings || []).map(w => `<div style="font-size:11px;color:#fbbf24;margin-top:2px;">⚠ ${esc(w)}</div>`).join('');
+          return `
+            <div onclick="openPostDetail('${esc(p.id)}')" style="padding:9px 11px;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:rgba(255,255,255,0.02);display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="pill ${esc(p.platform || '')}" style="font-size:10px;">${esc((p.platform || '').toUpperCase())}</span>
+                  <strong style="font-size:12.5px;">${esc(p.ref_code || '')} ${esc(p.title || p.hook_first_line || '')}</strong>
+                </div>
+                <div style="font-size:11.5px;color:var(--text-dim);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.hook_first_line || '')}</div>
+                ${warns}
+              </div>
+              <div style="text-align:right;flex-shrink:0;font-size:11.5px;">
+                <div style="font-weight:700;color:${isFlop ? '#f87171' : '#34d399'};">Điểm: ${Number(p.performance_score || 0)}</div>
+                <div style="color:var(--text-dim);">${Number(p.views || 0)} views · ${Number(p.replies || p.comments_count || 0)} rep</div>
+              </div>
+            </div>
+          `;
+        };
+
+        mount.innerHTML = `
+          <div class="brand-voice-card" style="gap:14px;padding:16px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div>
+                <h3 style="margin:0;font-size:14.5px;font-weight:700;">🧠 Đúc Kết Hiệu Quả &amp; Rút Kinh Nghiệm AI</h3>
+                <div style="font-size:11.5px;color:var(--text-dim);margin-top:2px;">
+                  Đang xem: <b>${selCh ? esc(selCh.name) : (PERF_DIGEST_FILTER.platform ? 'Nền tảng ' + PERF_DIGEST_FILTER.platform.toUpperCase() : 'Toàn Dự án')}</b> · ${PERF_DIGEST_FILTER.days} ngày gần nhất
+                </div>
+              </div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <select class="notion-input" style="width:auto;padding:5px 8px;font-size:12px;" onchange="setPerfDigestFilter('${esc(profileId)}','platform',this.value)">
+                  <option value="">Tất cả nền tảng (Toàn Dự án)</option>
+                  <option value="threads" ${PERF_DIGEST_FILTER.platform === 'threads' ? 'selected' : ''}>Threads</option>
+                  <option value="fb" ${PERF_DIGEST_FILTER.platform === 'fb' ? 'selected' : ''}>Facebook</option>
+                  <option value="tiktok" ${PERF_DIGEST_FILTER.platform === 'tiktok' ? 'selected' : ''}>TikTok</option>
+                </select>
+                <select class="notion-input" style="width:auto;max-width:210px;padding:5px 8px;font-size:12px;" onchange="setPerfDigestFilter('${esc(profileId)}','channel_id',this.value)">
+                  <option value="">Tất cả Page / Kênh (${platChs.length})</option>
+                  ${platChs.map(c => `<option value="${esc(c.id)}" ${PERF_DIGEST_FILTER.channel_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+                </select>
+                <select class="notion-input" style="width:auto;padding:5px 8px;font-size:12px;" onchange="setPerfDigestFilter('${esc(profileId)}','days',this.value)">
+                  <option value="1" ${PERF_DIGEST_FILTER.days === 1 ? 'selected' : ''}>24 giờ</option>
+                  <option value="7" ${PERF_DIGEST_FILTER.days === 7 ? 'selected' : ''}>7 ngày</option>
+                  <option value="14" ${PERF_DIGEST_FILTER.days === 14 ? 'selected' : ''}>14 ngày</option>
+                </select>
+                <button type="button" class="btn-notion primary" style="font-size:12px;padding:6px 10px;" onclick="copyGeminiDigestPrompt('${esc(profileId)}','${esc(PERF_DIGEST_FILTER.platform)}','${esc((selCh && selCh.name) || '')}')">
+                  ✨ Copy Prompt Gemini đúc kết Skill
+                </button>
+              </div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;">
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <div style="font-size:12px;font-weight:700;color:#34d399;">🏆 TOP BÀI THẮNG (${topPosts.length})</div>
+                ${topPosts.length ? topPosts.map(p => renderPostRow(p, false)).join('') : '<div style="font-size:12px;color:var(--text-dim);">Chưa có bài viết trong bộ lọc này.</div>'}
+              </div>
+              <div style="display:flex;flex-direction:column;gap:8px;">
+                <div style="font-size:12px;font-weight:700;color:#f87171;">⚠️ BÀI CẦN TỐI ƯU / CẢNH BÁO HOOK (${flopPosts.length})</div>
+                ${flopPosts.length ? flopPosts.map(p => renderPostRow(p, true)).join('') : '<div style="font-size:12px;color:var(--text-dim);">Không có bài flop.</div>'}
+              </div>
+            </div>
+
+            ${questions.length ? `
+              <div>
+                <div style="font-size:12px;font-weight:700;color:#60a5fa;margin-bottom:6px;">💬 CHỦ ĐỀ KHÁCH HỎI NHIỀU TRONG COMMENT</div>
+                <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                  ${questions.map(q => `<span class="pill" style="font-size:11.5px;">${esc(q.author || '')}: ${esc((q.text || '').slice(0, 75))}</span>`).join('')}
+                </div>
+              </div>
+            ` : ''}
+
+            <div>
+              <div style="font-size:12px;font-weight:700;color:#c084fc;margin-bottom:8px;">📚 KHO SKILL &amp; NHẬT KÝ RÚT KINH NGHIỆM ([DAILY_LEARNINGS])</div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;">
+                ${skills.map(s => {
+                  const dlIdx = (s.content || '').indexOf('[DAILY_LEARNINGS]');
+                  const dlText = dlIdx >= 0 ? (s.content || '').slice(dlIdx).trim() : 'Chưa có bài học tự đúc kết — bấm "Copy Prompt Gemini đúc kết Skill" để AI ghi vào đây.';
+                  return `
+                    <div style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.02);display:flex;flex-direction:column;gap:6px;">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                        <strong style="font-size:12px;">${esc(s.name || s.id)}</strong>
+                        <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="viewSkillVersionsModal('${esc(s.id)}','${esc(s.name || s.id)}')">📜 Lịch sử / Rollback</button>
+                      </div>
+                      <div style="font-size:11.5px;color:${s.has_daily_learnings ? 'var(--text)' : 'var(--text-dim)'};white-space:pre-line;max-height:110px;overflow:auto;">${esc(dlText.slice(0, 380))}</div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+          </div>
+        `;
+      } catch (e) {
+        mount.innerHTML = `<div class="brand-voice-card" style="padding:14px;color:#f87171;font-size:12.5px;">Không tải được Báo cáo AI: ${esc(e.message)}</div>`;
+      }
     }
 
     window.triggerChromeMetricsScrape = async pid => {
