@@ -3864,7 +3864,7 @@ const $ = id => document.getElementById(id);
         const renderPostRow = (p, isFlop = false) => {
           const warns = (p.audit_warnings || []).map(w => `<div style="font-size:11px;color:#fbbf24;margin-top:2px;">⚠ ${esc(w)}</div>`).join('');
           return `
-            <div onclick="openPostDetail('${esc(p.id)}')" style="padding:9px 11px;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:rgba(255,255,255,0.02);display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+            <div onclick="openSidePeek('${esc(p.id)}')" style="padding:9px 11px;border:1px solid var(--border);border-radius:8px;cursor:pointer;background:rgba(255,255,255,0.02);display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
               <div style="min-width:0;flex:1;">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <span class="pill ${esc(p.platform || '')}" style="font-size:10px;">${esc((p.platform || '').toUpperCase())}</span>
@@ -5730,6 +5730,63 @@ const $ = id => document.getElementById(id);
       return '';
     }
 
+    function renderDocMediaSuggestions() {
+      const box = $('docMediaSuggestionsWrap');
+      if (!box) return;
+      const p = ACTIVE_DOC_ID ? (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID) : null;
+      const pm = (p && p.platform_meta) || {};
+      const sugs = Array.isArray(pm.media_suggestions) ? pm.media_suggestions : [];
+      const hasPrev = (Array.isArray(pm.previous_media) && pm.previous_media.length > 0) || Boolean(pm.last_committed_job_id);
+      if (!sugs.length && !hasPrev) {
+        box.style.display = 'none';
+        box.innerHTML = '';
+        return;
+      }
+      const jobId = String(pm.media_job_id || '');
+      box.style.display = 'flex';
+      box.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:11.5px;font-weight:700;color:#c084fc;">✨ Gợi ý từ Mac Inverter (${sugs.length})</span>
+          ${hasPrev ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="revertPostMediaQuick('${esc(p.id)}')">↩ Hoàn tác ảnh cũ</button>` : ''}
+        </div>
+        ${sugs.length ? `
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:6px;">
+            ${sugs.map((c, idx) => `
+              <div style="border:1px solid var(--border);border-radius:8px;overflow:hidden;background:#0d0f16;display:flex;flex-direction:column;">
+                <div style="height:74px;background:#090b10;display:flex;align-items:center;justify-content:center;overflow:hidden;">
+                  ${c.thumb_url ? `<img src="${esc(c.thumb_url)}" alt="" style="width:100%;height:100%;object-fit:cover;">` : `<span style="font-size:11px;color:var(--text-dim);">${esc(c.media_type || 'media')}</span>`}
+                </div>
+                <button type="button" class="btn-notion primary" style="border-radius:0;padding:4px 6px;font-size:10.5px;justify-content:center;" onclick="commitSuggestedMedia('${esc(p.id)}','${esc(jobId)}','${esc(c.candidate_id || '')}','${esc(c.eagle_id || '')}')">
+                  Chọn #${idx + 1}
+                </button>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      `;
+    }
+
+    window.commitSuggestedMedia = async (postId, jobId, candidateId, eagleId) => {
+      try {
+        const res = await req(`/api/posts/${encodeURIComponent(postId)}/media-commit`, {
+          method: 'POST',
+          body: JSON.stringify({ job_id: jobId, candidate_id: candidateId, eagle_id: eagleId }),
+        });
+        showToast(res.mac_online ? 'Đã gửi lệnh lấy bản gốc từ Mac Inverter!' : 'Mac đang offline — đã xếp vào hàng đợi lấy bản gốc.', 'success');
+      } catch (e) { showToast(e.message, 'error'); }
+    };
+
+    window.revertPostMediaQuick = async (postId) => {
+      try {
+        const res = await req(`/api/posts/${encodeURIComponent(postId)}/media-revert`, { method: 'POST', body: '{}' });
+        if (res.post && Array.isArray(res.post.media)) {
+          CURRENT_DOC_MEDIA = res.post.media;
+          renderDocMediaGallery();
+        }
+        showToast('Đã khôi phục media trước đó!', 'success');
+      } catch (e) { showToast(e.message, 'error'); }
+    };
+
     function renderDocMediaGallery() {
       const wrap = $('docMediaGalleryWrap');
       const grid = $('docMediaGallery');
@@ -5740,6 +5797,7 @@ const $ = id => document.getElementById(id);
         $('docMediaCountLabel').textContent = `Hình ảnh & Video (${CURRENT_DOC_MEDIA.length})`;
       }
       if (clearBtn) clearBtn.style.display = CURRENT_DOC_MEDIA.length ? 'inline-flex' : 'none';
+      if (typeof renderDocMediaSuggestions === 'function') renderDocMediaSuggestions();
 
       if (!CURRENT_DOC_MEDIA.length) {
         if (wrap) wrap.style.display = 'none';
