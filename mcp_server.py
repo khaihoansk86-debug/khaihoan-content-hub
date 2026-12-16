@@ -6340,8 +6340,40 @@ class MCPAuthMiddleware:
         await self.app(scope, receive, send)
 
 
+class NoCacheDynamicMiddleware:
+    """Prevent Cloudflare/browser CDN from caching dynamic JSON APIs, HTML, and JS."""
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path") or "")
+        if path.startswith("/api/media/"):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_nocache(message):
+            if message.get("type") == "http.response.start":
+                headers = [
+                    (k, v) for (k, v) in (message.get("headers") or [])
+                    if k.lower() not in (b"cache-control", b"pragma", b"cdn-cache-control", b"cloudflare-cdn-cache-control")
+                ]
+                headers.extend([
+                    (b"cache-control", b"no-store, no-cache, must-revalidate, max-age=0"),
+                    (b"pragma", b"no-cache"),
+                    (b"cdn-cache-control", b"no-store"),
+                    (b"cloudflare-cdn-cache-control", b"no-store"),
+                ])
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_nocache)
+
+
 app = CORSMiddleware(
-    MCPAuthMiddleware(raw_app),
+    NoCacheDynamicMiddleware(MCPAuthMiddleware(raw_app)),
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
