@@ -168,7 +168,7 @@ const $ = id => document.getElementById(id);
 
     async function loadData() {
       try {
-        STATE = await req('/api/state');
+        STATE = await req('/api/state?_t=' + Date.now());
       } catch (_) {
         return;
       }
