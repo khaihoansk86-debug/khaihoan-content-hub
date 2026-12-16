@@ -12,15 +12,16 @@ PY_BIN="$(which python3)"
 echo "=========================================="
 echo "  Content Hub v3 — Mac Local Agent Setup  "
 echo "=========================================="
-read -p "Nhap IP Server Content Hub (mac dinh 192.168.1.102): " SERVER_IP
-SERVER_IP="${SERVER_IP:-192.168.1.102}"
+read -p "Nhap IP Server Content Hub (mac dinh 192.168.1.140): " SERVER_IP
+SERVER_IP="${SERVER_IP:-192.168.1.140}"
 
 mkdir -p "$BRIDGE_DIR" "$EXT_DIR"
-cp "$SCRIPT_DIR/local_bridge_8896.py" "$SCRIPT_DIR/local_replica.py" "$BRIDGE_DIR/"
+cp "$SCRIPT_DIR/local_bridge_8896.py" "$SCRIPT_DIR/local_replica.py" "$SCRIPT_DIR/mac_inverter.py" "$BRIDGE_DIR/"
 cat > "$BRIDGE_DIR/bridge_config.json" <<EOF
 {
   "target_host": "$SERVER_IP",
-  "target_port": 8896
+  "target_port": 8896,
+  "fallback_url": "https://hub.khaihoanderma.com"
 }
 EOF
 

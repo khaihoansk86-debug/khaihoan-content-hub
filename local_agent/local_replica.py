@@ -333,6 +333,22 @@ def save_auth_token(token: str) -> None:
         set_meta("auth_token", token)
 
 
+def get_effective_auth_token(override: str = "") -> str:
+    """Resolve best auth token: explicit override -> permanent ch_pat_ from bridge_config.json -> stored session token."""
+    if override and str(override).strip():
+        return str(override).strip()
+    try:
+        cfg_p = os.path.join(BASE_DIR, "bridge_config.json")
+        if os.path.isfile(cfg_p):
+            cfg = json.load(open(cfg_p, "r", encoding="utf-8"))
+            pat = str(cfg.get("api_token") or cfg.get("inverter_token") or "").strip()
+            if pat:
+                return pat
+    except Exception:
+        pass
+    return get_meta("auth_token", "")
+
+
 def enqueue_outbox(method: str, path: str, payload: dict, auth_token: str = "", note: str = "") -> dict:
     if auth_token:
         save_auth_token(auth_token)
@@ -627,7 +643,7 @@ def stage_local_media_file(file_path: str, post_id: str = "", eagle_id: str = ""
 
 def flush_media_outbox(base_url: str, token: str = "") -> dict:
     """Upload all pending cached media binaries to Xeon FIRST, then rewrite queued outbox payloads with canonical /api/media/... URLs."""
-    tok = token or get_meta("auth_token", "")
+    tok = get_effective_auth_token(token)
     uploaded = 0
     failed = 0
     with get_db() as db:
@@ -712,7 +728,7 @@ def attach_media_to_post_local_first(
          (sync_state='pending') and queues PATCH + message + anti_task completion in outbox_queue;
          the moment Xeon returns, flush_media_outbox() uploads binary FIRST, rewrites URLs, and flushes outbox_queue!
     """
-    tok = token or get_meta("auth_token", "")
+    tok = get_effective_auth_token(token)
     local_row = _find_local_post_row(post_id)
     eff_post_id = local_row["id"] if local_row else post_id
     staged = stage_local_media_file(file_path, post_id=eff_post_id, eagle_id=eagle_id, clean_name=clean_name)
@@ -1043,7 +1059,7 @@ def list_sync_conflicts(only_unresolved: bool = True) -> list[dict]:
 def flush_outbox(base_url: str) -> dict:
     """Push all pending offline writes to the central Content Hub Server in FIFO order (uploading queued media FIRST!)."""
     media_res = flush_media_outbox(base_url)
-    fallback_token = get_meta("auth_token", "")
+    fallback_token = get_effective_auth_token()
     flushed = 0
     failed = 0
     with get_db() as db:
@@ -1109,7 +1125,7 @@ def flush_outbox(base_url: str) -> dict:
 
 def pull_server_snapshot(base_url: str, token: str = "") -> dict:
     """Pull latest profiles, posts, skills, knowledge, notes, products from Server into local_hub.db."""
-    tok = token or get_meta("auth_token", "")
+    tok = get_effective_auth_token(token)
     if not tok:
         return {"ok": False, "reason": "no_auth_token"}
 

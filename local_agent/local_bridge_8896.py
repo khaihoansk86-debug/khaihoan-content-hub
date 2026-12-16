@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 
 import local_replica as replica
+import mac_inverter
 
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = 8896
@@ -259,37 +260,50 @@ def get_target():
 
 def save_target(host: str, port: int = 8896) -> None:
     try:
+        existing = {}
+        if os.path.isfile(CONFIG_PATH):
+            try:
+                existing = json.load(open(CONFIG_PATH, "r", encoding="utf-8"))
+                if not isinstance(existing, dict):
+                    existing = {}
+            except Exception:
+                existing = {}
+        existing["target_host"] = host
+        existing["target_port"] = int(port)
         with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-            json.dump({"target_host": host, "target_port": int(port)}, f, indent=2)
+            json.dump(existing, f, indent=2)
     except Exception:
         pass
 
 
 def discover_lan_server(port: int = 8896) -> str:
-    """Scan local OS ARP table (Mac/Windows) for an active Content Hub Server (/health)."""
+    """Scan local OS ARP table (Mac/Windows) + known Xeon IP for an active Content Hub Server (/health)."""
     try:
         cmd = ["arp", "-a"] if os.name == "nt" else ["arp", "-an"]
         out = subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=4)
     except Exception:
-        return ""
+        out = ""
     ips = sorted(set(re.findall(r"\b(?:192\.168\.\d+\.\d+|10\.\d+\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)\b", out)))
-    # Exclude broadcast / gateway / loopback
-    candidates = [ip for ip in ips if not ip.endswith((".0", ".1", ".255"))]
+    # Exclude broadcast / gateway / loopback; always probe known Xeon IP first
+    candidates = ["192.168.1.140"] + [ip for ip in ips if not ip.endswith((".0", ".1", ".255")) and ip != "192.168.1.140"]
     if not candidates:
         return ""
 
     def probe(ip: str):
         try:
-            with urllib.request.urlopen(f"http://{ip}:{port}/health", timeout=1.2) as r:
+            with urllib.request.urlopen(f"http://{ip}:{port}/health", timeout=1.5) as r:
                 body = r.read().decode("utf-8", errors="ignore")
-                if "content-hub" in body:
+                if "content-hub-server" in body:
                     return ip
         except Exception:
             return None
         return None
 
+    for first in ("192.168.1.140",):
+        if probe(first):
+            return first
     with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
-        for hit in ex.map(probe, candidates):
+        for hit in ex.map(probe, candidates[1:]):
             if hit:
                 return hit
     return ""
@@ -1001,7 +1015,11 @@ async def handle_local_api(
                 job = PENDING_SCANS.pop(pdir, None) if pdir else None
                 client_writer.write(build_http_json({"pending": bool(job), "job": job}))
             elif parsed.path == "/_local/hub/status":
-                client_writer.write(build_http_json(replica.get_local_status()))
+                st_out = replica.get_local_status()
+                st_out["inverter"] = mac_inverter.get_inverter_status()
+                client_writer.write(build_http_json(st_out))
+            elif parsed.path == "/_local/inverter/status":
+                client_writer.write(build_http_json(mac_inverter.get_inverter_status()))
             elif parsed.path == "/_local/hub/state":
                 client_writer.write(build_http_json(replica.get_local_state()))
             elif parsed.path == "/_local/hub/selectors":
@@ -1261,7 +1279,11 @@ async def xeon_sse_listener_loop(stop: asyncio.Event) -> None:
                         except Exception:
                             data = None
                         if isinstance(data, dict):
-                            if ev_name == "anti_task_created":
+                            data = data.get("data") if isinstance(data.get("data"), dict) else data
+                            if ev_name == "media_job_created":
+                                mac_inverter.notify_media_job_event(str(data.get("mode") or ""))
+                                print(f"[SSE -> MacInverter] Wakeup media_job_created id={data.get('job_id')} mode={data.get('mode')}", flush=True)
+                            elif ev_name == "anti_task_created":
                                 t_obj, is_new = replica.upsert_local_anti_task(
                                     post_id=str(data.get("post_id") or ""),
                                     brief=str(data.get("brief") or ""),
@@ -1389,10 +1411,13 @@ async def main() -> None:
         loop.add_signal_handler(sig, stop.set)
     sync_task = asyncio.create_task(background_sync_loop(stop))
     sse_task = asyncio.create_task(xeon_sse_listener_loop(stop))
+    inv_hb_task = asyncio.create_task(mac_inverter.heartbeat_loop(stop, get_target))
+    inv_sug_task = asyncio.create_task(mac_inverter.suggest_lane_loop(stop, get_target))
+    inv_com_task = asyncio.create_task(mac_inverter.commit_lane_loop(stop, get_target))
     async with server, local_server:
         await stop.wait()
-    sync_task.cancel()
-    sse_task.cancel()
+    for t in (sync_task, sse_task, inv_hb_task, inv_sug_task, inv_com_task):
+        t.cancel()
 
 
 if __name__ == "__main__":
