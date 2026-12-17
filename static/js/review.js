@@ -12,11 +12,15 @@ const CAT_PLAT_DEFS = [
 ];
 
 const CAT_QUEUE_STATE = {
-  mode: 'review', // 'review' | 'approved'
+  mode: 'review', // 'review' | 'approved' | 'posted' | 'threads_replies'
   platform: '',
   profileId: '',
   pageSearch: '',
   selectedDate: '',
+  onlyAnti: false,
+  threadsReplyFilter: 'all', // 'all' | 'replied' | 'drip_queued' | 'batch_ready' | 'error'
+  threadsChannelFilter: '',
+  threadsFeedCache: null,
   showCalendar: true,
   calYear: new Date().getFullYear(),
   calMonth: new Date().getMonth(), // 0-11
@@ -25,7 +29,135 @@ const CAT_QUEUE_STATE = {
 
 function _catQueuePostsForMode(mode) {
   const all = STATE.all_posts || STATE.posts || [];
+  if (mode === 'posted') {
+    return all.filter(p => p.status === 'posted' || Boolean(p.auto_publish_error));
+  }
   return all.filter(p => p.status === mode);
+}
+
+window.catSelectMode = async newMode => {
+  CAT_QUEUE_STATE.mode = newMode;
+  CAT_QUEUE_STATE.selectedDate = '';
+  CAT_QUEUE_STATE.selectedIds.clear();
+  if (newMode === 'threads_replies') {
+    CAT_QUEUE_STATE.platform = 'threads';
+    await renderThreadsRepliesQueue();
+    return;
+  }
+  renderCategoryQueueWorkspace(newMode, _catQueuePostsForMode(newMode));
+};
+
+window.catToggleOnlyAnti = () => {
+  CAT_QUEUE_STATE.onlyAnti = !CAT_QUEUE_STATE.onlyAnti;
+  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
+};
+
+window.catSetThreadsReplyFilter = (key, val) => {
+  CAT_QUEUE_STATE[key] = val;
+  renderThreadsRepliesQueue();
+};
+
+async function renderThreadsRepliesQueue(forceReload = false) {
+  const mount = $('dbViewMount');
+  if (!mount) return;
+  const profiles = STATE.profiles || [];
+  const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
+  if (!CAT_QUEUE_STATE.threadsFeedCache || forceReload) {
+    mount.innerHTML = `<div class="home-panel" style="padding:20px;color:var(--text-dim);font-size:12.5px;">⏳ Đang tải lịch sử &amp; thông báo Threads Reply theo Dự án &amp; Page...</div>`;
+    try {
+      const r = await req('/api/threads/hot-feed?status=all&limit=150');
+      CAT_QUEUE_STATE.threadsFeedCache = (r && r.items) ? r.items : [];
+    } catch (e) {
+      CAT_QUEUE_STATE.threadsFeedCache = [];
+    }
+  }
+  const allItems = (CAT_QUEUE_STATE.threadsFeedCache || []).filter(it =>
+    ['replied', 'drip_queued', 'batch_ready'].includes(it.status) || Boolean(it.reply_error)
+  );
+  const byProf = allItems.filter(it => !CAT_QUEUE_STATE.profileId || it.profile_id === CAT_QUEUE_STATE.profileId);
+  const chHandles = [...new Set(byProf.map(it => it.assigned_handle || it.channel_handle).filter(Boolean))];
+  const byCh = byProf.filter(it => !CAT_QUEUE_STATE.threadsChannelFilter || (it.assigned_handle || it.channel_handle) === CAT_QUEUE_STATE.threadsChannelFilter);
+  const filtered = byCh.filter(it => {
+    const f = CAT_QUEUE_STATE.threadsReplyFilter || 'all';
+    if (f === 'error') return Boolean(it.reply_error);
+    if (f === 'all') return true;
+    return it.status === f;
+  });
+
+  const repliedCnt = byCh.filter(x => x.status === 'replied').length;
+  const dripCnt = byCh.filter(x => x.status === 'drip_queued').length;
+  const readyCnt = byCh.filter(x => x.status === 'batch_ready').length;
+  const errCnt = byCh.filter(x => Boolean(x.reply_error)).length;
+
+  const modeTabsHtml = _catRenderModeTabs('threads_replies');
+  const rowsHtml = filtered.map(it => {
+    const prof = pMap[it.profile_id] || { name: it.profile_id || 'Khải Hoàn' };
+    const handle = it.assigned_handle || it.channel_handle || '@threads';
+    const stBadge = it.status === 'replied'
+      ? `<span class="pill" style="background:rgba(16,185,129,0.18);color:#6ee7b7;font-size:10.5px;">✓ Đã Reply</span>`
+      : (it.status === 'drip_queued'
+        ? `<span class="pill" style="background:rgba(59,130,246,0.18);color:#93c5fd;font-size:10.5px;">⏱ Hẹn rải ${esc((it.drip_scheduled_at || '').slice(11, 16))}</span>`
+        : `<span class="pill" style="background:rgba(245,158,11,0.18);color:#fcd34d;font-size:10.5px;">📝 Chờ rải</span>`);
+    return `
+      <div style="padding:11px 14px;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,0.02);display:flex;flex-direction:column;gap:6px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${stBadge}
+            <span class="pill threads" style="font-size:10.5px;">${esc(handle)}</span>
+            <span style="font-size:11.5px;color:var(--text-dim);">${esc(prof.name)} · Gốc: <b>${esc(it.author_handle || '')}</b></span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;font-size:11px;color:var(--text-dim);">
+            <span>${esc(it.replied_at || it.drip_scheduled_at || it.scraped_at || '')}</span>
+            ${it.post_url ? `<a href="${esc(it.post_url)}" target="_blank" class="btn-notion" style="padding:2px 8px;font-size:11px;text-decoration:none;">Mở Thread ↗</a>` : ''}
+          </div>
+        </div>
+        <div style="font-size:12px;color:var(--text-muted);line-height:1.45;"><b>Thread gốc:</b> ${esc((it.content || '').slice(0, 190))}</div>
+        ${it.drafted_reply ? `<div style="font-size:12px;color:var(--text);background:rgba(16,185,129,0.06);border-left:3px solid #10b981;padding:6px 10px;border-radius:4px;"><b>Reply:</b> ${esc(it.drafted_reply)}</div>` : ''}
+        ${it.reply_error ? `<div style="font-size:11.5px;color:#f87171;">⚠️ Lỗi: ${esc(it.reply_error)}</div>` : ''}
+      </div>
+    `;
+  }).join('') || `<div class="home-panel" style="padding:24px;text-align:center;color:var(--text-dim);font-size:12.5px;">Chưa có Thread nào đã/đang Reply trong bộ lọc này.</div>`;
+
+  mount.innerHTML = `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      ${modeTabsHtml}
+      <div class="home-panel" style="padding:12px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <select class="notion-input" style="width:auto;padding:5px 9px;font-size:12px;" onchange="catSetThreadsReplyFilter('profileId', this.value)">
+            <option value="">Tất cả Dự án (${profiles.length})</option>
+            ${profiles.map(p => `<option value="${esc(p.id)}" ${CAT_QUEUE_STATE.profileId === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
+          </select>
+          <select class="notion-input" style="width:auto;padding:5px 9px;font-size:12px;" onchange="catSetThreadsReplyFilter('threadsChannelFilter', this.value)">
+            <option value="">Tất cả Kênh Threads (${chHandles.length})</option>
+            ${chHandles.map(h => `<option value="${esc(h)}" ${CAT_QUEUE_STATE.threadsChannelFilter === h ? 'selected' : ''}>${esc(h)}</option>`).join('')}
+          </select>
+          <button class="cat-plat-pill ${CAT_QUEUE_STATE.threadsReplyFilter === 'all' ? 'active' : ''}" onclick="catSetThreadsReplyFilter('threadsReplyFilter','all')">Tất cả <span class="cnt">${byCh.length}</span></button>
+          <button class="cat-plat-pill ${CAT_QUEUE_STATE.threadsReplyFilter === 'replied' ? 'active' : ''}" onclick="catSetThreadsReplyFilter('threadsReplyFilter','replied')">✓ Đã Reply <span class="cnt">${repliedCnt}</span></button>
+          <button class="cat-plat-pill ${CAT_QUEUE_STATE.threadsReplyFilter === 'drip_queued' ? 'active' : ''}" onclick="catSetThreadsReplyFilter('threadsReplyFilter','drip_queued')">⏱ Đang rải <span class="cnt">${dripCnt}</span></button>
+          <button class="cat-plat-pill ${CAT_QUEUE_STATE.threadsReplyFilter === 'batch_ready' ? 'active' : ''}" onclick="catSetThreadsReplyFilter('threadsReplyFilter','batch_ready')">📝 Chờ rải <span class="cnt">${readyCnt}</span></button>
+          ${errCnt ? `<button class="cat-plat-pill ${CAT_QUEUE_STATE.threadsReplyFilter === 'error' ? 'active' : ''}" onclick="catSetThreadsReplyFilter('threadsReplyFilter','error')">⚠️ Lỗi <span class="cnt">${errCnt}</span></button>` : ''}
+        </div>
+        <button class="btn-notion" style="font-size:12px;padding:5px 10px;" onclick="renderThreadsRepliesQueue(true)">🔄 Làm mới</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;">${rowsHtml}</div>
+    </div>
+  `;
+}
+
+function _catRenderModeTabs(activeMode) {
+  const all = STATE.all_posts || STATE.posts || [];
+  const revCnt = all.filter(p => p.status === 'review').length;
+  const appCnt = all.filter(p => p.status === 'approved').length;
+  const postCnt = all.filter(p => p.status === 'posted' || Boolean(p.auto_publish_error)).length;
+  return `
+    <div class="cat-plat-bar" style="background:rgba(139,92,246,0.06);border-color:rgba(139,92,246,0.2);">
+      <span class="ov-strip-label">LUỒNG VIỆC</span>
+      <button class="cat-plat-pill ${activeMode === 'review' ? 'active' : ''}" onclick="catSelectMode('review')">⏳ Chờ duyệt <span class="cnt">${revCnt}</span></button>
+      <button class="cat-plat-pill ${activeMode === 'approved' ? 'active' : ''}" onclick="catSelectMode('approved')">✅ Sẵn sàng đăng <span class="cnt">${appCnt}</span></button>
+      <button class="cat-plat-pill ${activeMode === 'posted' ? 'active' : ''}" onclick="catSelectMode('posted')">🚀 Đã đăng &amp; Lỗi <span class="cnt">${postCnt}</span></button>
+      <button class="cat-plat-pill ${activeMode === 'threads_replies' ? 'active' : ''}" onclick="catSelectMode('threads_replies')">🧵 Threads Đã Reply</button>
+    </div>
+  `;
 }
 
 window.catSelectPlatform = plat => {
@@ -241,9 +373,12 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
   }
 
   const activeProfile = CAT_QUEUE_STATE.profileId ? (pMap[CAT_QUEUE_STATE.profileId] || { id: CAT_QUEUE_STATE.profileId, name: CAT_QUEUE_STATE.profileId }) : null;
-  const pagePosts = CAT_QUEUE_STATE.profileId
+  const pagePostsRaw = CAT_QUEUE_STATE.profileId
     ? platPosts.filter(p => p.profile_id === CAT_QUEUE_STATE.profileId)
     : platPosts;
+  const pagePosts = (isReview && CAT_QUEUE_STATE.onlyAnti)
+    ? pagePostsRaw.filter(p => p.next_actor === 'anti')
+    : pagePostsRaw;
 
   const tablePosts = (CAT_QUEUE_STATE.selectedDate
     ? pagePosts.filter(p => p.scheduled_date === CAT_QUEUE_STATE.selectedDate)
@@ -320,9 +455,10 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
             <button class="btn-notion primary" style="padding:3px 9px;font-size:11px;" onclick="catQuickStatus('${p.id}', 'approved', event)">✓ Duyệt</button>
             <button class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="catReturnForEdit('${p.id}', '${esc((p.title || '').replace(/'/g, ''))}', event)">↩️ Sửa</button>
           ` : ''}
-          ${!isReview ? `
+          ${mode === 'approved' ? `
             <button class="btn-notion primary" style="padding:3px 9px;font-size:11px;" onclick="catQuickStatus('${p.id}', 'posted', event)">✓ Đã đăng</button>
           ` : ''}
+          ${p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" onclick="event.stopPropagation()" class="btn-notion" style="padding:3px 7px;font-size:11px;text-decoration:none;">Bài ↗</a>` : ''}
           <button class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="openSidePeek('${p.id}')">Xem</button>
         </td>
       </tr>
@@ -335,10 +471,12 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
 
   mount.innerHTML = `
     <div style="display:flex;flex-direction:column;gap:12px;">
+      ${_catRenderModeTabs(mode)}
       <!-- LEVEL 1: PLATFORM CATEGORIES -->
       <div class="cat-plat-bar">
         <span class="ov-strip-label">NỀN TẢNG</span>
         ${platBarHtml}
+        ${isReview ? `<button class="cat-plat-pill ${CAT_QUEUE_STATE.onlyAnti ? 'active' : ''}" style="margin-left:auto;" onclick="catToggleOnlyAnti()">📸 Chờ ảnh Anti <span class="cnt">${pagePostsRaw.filter(p => p.next_actor === 'anti').length}</span></button>` : ''}
       </div>
 
       <!-- LEVEL 2 (PAGES) + LEVEL 3 (CALENDAR + TABLE OF PAGE) -->
