@@ -2238,11 +2238,7 @@ async def api_events(request) -> StreamingResponse:
     )
 
 
-async def api_state(request):
-    user, err = _require_user(request)
-    if err:
-        return err
-    date_str = request.query_params.get("date", "")
+def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> dict[str, Any]:
     has_content = auth.can_access_tab(user, "content")
     has_dev = auth.can_access_tab(user, "dev")
     has_private = auth.can_access_tab(user, "private_notes")
@@ -2285,7 +2281,7 @@ async def api_state(request):
             if u["is_active"]
         ]
 
-    return JSONResponse({
+    return {
         "user": user,
         "users": staff_list,
         "tab_labels": auth.TAB_LABELS,
@@ -2323,8 +2319,18 @@ async def api_state(request):
         "platforms": {k: v["label"] for k, v in hub.PLATFORMS.items()},
         "statuses": list(hub.VALID_STATUSES),
         "formats": list(hub.VALID_FORMATS),
-        "mcp_url": f"http://{request.url.hostname or HOST}:{PORT}/mcp",
-    })
+        "mcp_url": f"http://{req_host}:{PORT}/mcp",
+    }
+
+
+async def api_state(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    date_str = request.query_params.get("date", "")
+    req_host = request.url.hostname or HOST
+    payload = await asyncio.to_thread(_build_state_payload, user, date_str, req_host)
+    return JSONResponse(payload)
 
 
 async def api_profiles(request):
@@ -5087,7 +5093,7 @@ async def api_local_agent_job_suggest(request):
                 f_obj = files_map.get(f"thumb_{cid}") or files_map.get(f"thumb_{idx}") or (file_list[idx] if idx < len(file_list) else None)
                 if f_obj is not None and hasattr(f_obj, "read"):
                     data = await f_obj.read()
-                    saved = media.save_uploaded_bytes(getattr(f_obj, "filename", f"{cid}.jpg") or f"{cid}.jpg", data)
+                    saved = await asyncio.to_thread(media.save_uploaded_bytes, getattr(f_obj, "filename", f"{cid}.jpg") or f"{cid}.jpg", data)
                     c["thumb_url"] = saved["url"]
                 candidates.append(c)
         else:
@@ -5102,11 +5108,11 @@ async def api_local_agent_job_suggest(request):
                     import base64 as _b64
                     if "," in b64 and b64.startswith("data:"):
                         b64 = b64.split(",", 1)[1]
-                    saved = media.save_uploaded_bytes(f"{cid}.jpg", _b64.b64decode(b64))
+                    saved = await asyncio.to_thread(media.save_uploaded_bytes, f"{cid}.jpg", _b64.b64decode(b64))
                     c["thumb_url"] = saved["url"]
                 candidates.append(c)
 
-        res = hub.save_media_job_suggestions(job_id=job_id, candidates=candidates, error=err_msg)
+        res = await asyncio.to_thread(hub.save_media_job_suggestions, job_id=job_id, candidates=candidates, error=err_msg)
         _notify_media_job_event(job_id)
         await broadcast_event("media_job_updated", {"job_id": job_id, "post_id": res["post_id"], "status": res["status"]})
         return JSONResponse({"ok": res["status"] == "suggested", "job": res})
@@ -5132,14 +5138,14 @@ async def api_local_agent_job_commit(request):
             for f in files:
                 if hasattr(f, "read"):
                     data = await f.read()
-                    saved = media.save_uploaded_bytes(getattr(f, "filename", "media.jpg") or "media.jpg", data)
+                    saved = await asyncio.to_thread(media.save_uploaded_bytes, getattr(f, "filename", "media.jpg") or "media.jpg", data)
                     uploaded.append(saved)
         else:
             body = await request.json()
             err_msg = str(body.get("error") or "").strip()
             uploaded = list(body.get("media_items") or [])
 
-        res = hub.complete_media_job_commit(job_id=job_id, media_items=uploaded, error=err_msg)
+        res = await asyncio.to_thread(hub.complete_media_job_commit, job_id=job_id, media_items=uploaded, error=err_msg)
         _notify_media_job_event(job_id)
         await broadcast_event("media_job_updated", {"job_id": job_id, "post_id": res["post_id"], "status": res["status"]})
         if res["status"] == "committed":
