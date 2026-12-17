@@ -1,7 +1,49 @@
 // =================================================================
 // OPERATION HUB (CONTENT <-> DEV / ADS / IT HANDOFF & PRODUCT PIPELINE)
 // =================================================================
-let OPS_SUBTAB = 'handoff'; // 'handoff' | 'products'
+let OPS_SUBTAB = 'handoff'; // 'handoff' | 'ads_fb' | 'products'
+const DEFAULT_ADS_TOOL_URL = 'http://192.168.1.113:8000/';
+
+function getAdsToolBaseUrl() {
+  try {
+    return (localStorage.getItem('kh_ads_tool_url') || DEFAULT_ADS_TOOL_URL).trim() || DEFAULT_ADS_TOOL_URL;
+  } catch (_) {
+    return DEFAULT_ADS_TOOL_URL;
+  }
+}
+
+window.saveAdsToolBaseUrl = val => {
+  const clean = String(val || '').trim() || DEFAULT_ADS_TOOL_URL;
+  try { localStorage.setItem('kh_ads_tool_url', clean); } catch (_) {}
+  toast('✅ Đã lưu link Tool Ads!');
+  renderOperationHubView();
+};
+
+window.copyAdsGeminiPrompt = (postId = '') => {
+  const toolUrl = getAdsToolBaseUrl().replace(/\/+$/, '');
+  const posts = (OPS_CACHE.handoff_posts || []).concat(OPS_CACHE.pickable_posts || []);
+  const p = postId ? posts.find(x => x.id === postId) : null;
+  const prompt = p
+    ? `Kết nối vào Khai Hoan Ads Tool (${toolUrl}/mcp) và đọc Playbook + Skill Meta Ads. Tạo/tối ưu chiến dịch chạy Ads cho bài ${p.ref_code || p.id} ("${p.title || ''}") — Link bài FB: ${p.post_url || 'lấy từ Content Hub'}. Ghi chú nhiệm vụ & ngân sách: ${p.ops_notes || 'Tin nhắn / Tư vấn chuẩn Khải Hoàn (khóa geo=0, Phan Thiết)'}.`
+    : `Kết nối vào Khai Hoan Ads Tool (${toolUrl}/mcp), đọc GET /api/ai/playbook + GET /api/meta/ads-skill-knowledge và kiểm tra các bài đang chờ chạy Ads để lên chiến dịch tối ưu (khóa geo=0, T1+T2 Phan Thiết).`;
+  navigator.clipboard?.writeText(prompt);
+  toast('✨ Đã copy Prompt chạy Ads cho Gemini!');
+};
+
+window.assignPostToFbAds = async () => {
+  const pid = ($('adsPickPostSelect') && $('adsPickPostSelect').value) || '';
+  const notes = ($('adsTaskNoteInput') && $('adsTaskNoteInput').value.trim()) || '';
+  if (!pid) return toast('Hãy chọn 1 bài Facebook để giao chạy Ads!', 'error');
+  try {
+    await req(`/api/operation/posts/${pid}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ ops_handoff: 'ads', ops_status: 'pending', ops_notes: notes }),
+    });
+    toast('🚀 Đã giao nhiệm vụ chạy Ads Facebook!');
+    await loadData();
+    renderOperationHubView();
+  } catch (e) { toast(e.message, 'error'); }
+};
 let OPS_CACHE = { handoff_posts: [], products: [], pickable_posts: [], stats: {} };
 let OPS_FILTERS = { type: '', status: '', channel: '', prodStatus: '' };
 
@@ -50,9 +92,11 @@ async function renderOperationHubView() {
     const profiles = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : (STATE.profiles || []);
     const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
 
+    const fbAdsList = (OPS_CACHE.handoff_posts || []).filter(p => p.platform === 'fb' && ['ads', 'ads_seeding'].includes(p.ops_handoff));
+    if ($('countOpsAdsFb')) $('countOpsAdsFb').textContent = String(fbAdsList.length);
     const bodyHtml = OPS_SUBTAB === 'handoff'
       ? buildOpsHandoffHtml(pMap)
-      : buildOpsProductsHtml();
+      : (OPS_SUBTAB === 'ads_fb' ? buildOpsAdsFbHtml(pMap) : buildOpsProductsHtml());
 
     mount.innerHTML = `
       <div class="home-wrap">
@@ -84,14 +128,17 @@ async function renderOperationHubView() {
             <div class="db-tab ${OPS_SUBTAB === 'handoff' ? 'active' : ''}" onclick="switchOpsSubTab('handoff')">
               <i data-lucide="megaphone"></i> Ánh Xạ Ads, Traffic &amp; Seeding (${(OPS_CACHE.handoff_posts || []).length})
             </div>
+            <div class="db-tab ${OPS_SUBTAB === 'ads_fb' ? 'active' : ''}" onclick="switchOpsSubTab('ads_fb')">
+              <i data-lucide="rocket"></i> Ads Facebook (${fbAdsList.length})
+            </div>
             <div class="db-tab ${OPS_SUBTAB === 'products' ? 'active' : ''}" onclick="switchOpsSubTab('products')">
               <i data-lucide="package"></i> Bàn Giao Lên Sản Phẩm Web/Shopee (${(OPS_CACHE.products || []).length})
             </div>
           </div>
           <div style="display:flex;gap:8px;">
-            ${OPS_SUBTAB === 'handoff'
-              ? `<button class="btn-notion primary" onclick="openPickContentForOpsModal()"><i data-lucide="link-2"></i> Kéo bài từ Content Hub</button>`
-              : `<button class="btn-notion primary" onclick="openOpsProductModal('')"><i data-lucide="plus"></i> Thêm Sản Phẩm Cần Lên</button>`
+            ${OPS_SUBTAB === 'products'
+              ? `<button class="btn-notion primary" onclick="openOpsProductModal('')"><i data-lucide="plus"></i> Thêm Sản Phẩm Cần Lên</button>`
+              : `<button class="btn-notion primary" onclick="openPickContentForOpsModal()"><i data-lucide="link-2"></i> Kéo bài từ Content Hub</button>`
             }
           </div>
         </div>
@@ -103,6 +150,98 @@ async function renderOperationHubView() {
   } catch (e) {
     mount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
   }
+}
+
+function buildOpsAdsFbHtml(pMap) {
+  const toolUrl = getAdsToolBaseUrl();
+  const mcpUrl = toolUrl.replace(/\/+$/, '') + '/mcp';
+  const fbAds = (OPS_CACHE.handoff_posts || []).filter(p => p.platform === 'fb' && ['ads', 'ads_seeding'].includes(p.ops_handoff));
+  const fbPickable = (OPS_CACHE.pickable_posts || []).filter(p => p.platform === 'fb');
+
+  return `
+    <div style="display:flex;flex-direction:column;gap:14px;">
+      <!-- 1. PORTAL TO KHAI HOAN ADS TOOL + GEMINI MCP -->
+      <div class="home-panel" style="padding:14px 16px;border-color:rgba(59,130,246,0.35);background:linear-gradient(135deg,rgba(37,99,235,0.12),rgba(139,92,246,0.08));display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+        <div style="min-width:260px;flex:1;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:14.5px;color:var(--text);">🚀 Cổng Làm Việc Tool Ads Facebook (Khai Hoan Ads)</strong>
+            <span class="pill" style="background:rgba(16,185,129,0.2);color:#6ee7b7;font-size:10.5px;">LAN · Port 8000</span>
+          </div>
+          <div style="font-size:12px;color:var(--text-muted);margin-top:4px;">
+            Mọi người bấm mở thẳng giao diện Tool Ads để theo dõi camp, chỉnh ngân sách hoặc kết nối Gemini vào MCP: <code style="color:#93c5fd;">${esc(mcpUrl)}</code>
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap;">
+            <input id="adsToolUrlInput" class="notion-input" style="max-width:280px;padding:4px 8px;font-size:11.5px;" value="${esc(toolUrl)}" placeholder="http://192.168.1.113:8000/">
+            <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="saveAdsToolBaseUrl(document.getElementById('adsToolUrlInput').value)">Lưu link</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <a href="${esc(toolUrl)}" target="_blank" class="btn-notion primary" style="text-decoration:none;background:#2563eb;padding:8px 14px;font-size:12.5px;">
+            🚀 Mở Tool Ads Facebook ↗
+          </a>
+          <button type="button" class="btn-notion" style="padding:8px 12px;font-size:12px;" onclick="copyAdsGeminiPrompt('')">
+            ✨ Copy Prompt Gemini Ads
+          </button>
+        </div>
+      </div>
+
+      <!-- 2. QUICK ASSIGN FB POST TO ADS -->
+      <div class="home-panel" style="padding:12px 14px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <strong style="font-size:12.5px;white-space:nowrap;">🎯 Giao bài FB chạy Ads:</strong>
+        <select id="adsPickPostSelect" class="notion-input" style="flex:1;min-width:220px;padding:6px 9px;font-size:12px;">
+          <option value="">-- Chọn bài Facebook đã lên lịch / đã đăng --</option>
+          ${fbPickable.map(p => `<option value="${esc(p.id)}">${esc(p.ref_code || '')} · ${esc(p.title || (p.caption || '').slice(0, 50))} (${esc(p.status)})</option>`).join('')}
+        </select>
+        <input id="adsTaskNoteInput" class="notion-input" style="flex:1;min-width:200px;padding:6px 9px;font-size:12px;" placeholder="Ghi chú Ads: vd Ngân sách 200k/ngày, Tin nhắn Phan Thiết...">
+        <button type="button" class="btn-notion primary" style="padding:6px 12px;font-size:12px;" onclick="assignPostToFbAds()">+ Giao chạy Ads</button>
+      </div>
+
+      <!-- 3. ADS FACEBOOK TASK LIST -->
+      <div class="notion-table-wrap">
+        <table class="notion-table">
+          <thead>
+            <tr>
+              <th>Bài Facebook giao Ads</th>
+              <th>Dự án / Kênh</th>
+              <th>Trạng thái Ads</th>
+              <th>Mục tiêu / Ngân sách / Ghi chú</th>
+              <th style="text-align:right;">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${fbAds.map(p => {
+              const prof = pMap[p.profile_id] || { name: p.profile_id };
+              const curSt = p.ops_status || 'pending';
+              return `
+                <tr>
+                  <td>
+                    <div style="font-weight:600;font-size:12.5px;color:var(--text);">${esc(p.ref_code || '')} ${esc(p.title || 'Chưa có tiêu đề')}</div>
+                    <div style="font-size:11px;color:var(--text-dim);max-width:290px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc((p.caption || '').slice(0, 90))}</div>
+                    ${p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" style="font-size:10.5px;color:#60a5fa;text-decoration:none;">🔗 Link bài FB ↗</a>` : ''}
+                  </td>
+                  <td><span style="font-size:12px;">${esc(prof.name)}</span></td>
+                  <td>
+                    <select class="filter-select" style="padding:4px 7px;font-size:11.5px;" onchange="updateOpsPostField('${esc(p.id)}',{ops_status:this.value})">
+                      <option value="pending" ${curSt === 'pending' ? 'selected' : ''}>⏳ Chờ lên camp</option>
+                      <option value="running" ${curSt === 'running' ? 'selected' : ''}>⚡ Đang chạy Ads</option>
+                      <option value="done" ${curSt === 'done' ? 'selected' : ''}>✅ Hoàn tất</option>
+                    </select>
+                  </td>
+                  <td>
+                    <input class="notion-input" style="padding:4px 8px;font-size:11.5px;min-width:200px;" value="${esc(p.ops_notes || '')}" placeholder="Ngân sách / Tệp / Mục tiêu..." onchange="updateOpsPostField('${esc(p.id)}',{ops_notes:this.value})">
+                  </td>
+                  <td style="text-align:right;white-space:nowrap;">
+                    <a href="${esc(toolUrl)}" target="_blank" class="btn-notion" style="padding:4px 8px;font-size:11px;text-decoration:none;">Mở Ads ↗</a>
+                    <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="copyAdsGeminiPrompt('${esc(p.id)}')">✨ Prompt Gemini</button>
+                  </td>
+                </tr>
+              `;
+            }).join('') || `<tr><td colspan="5" style="text-align:center;padding:24px;color:var(--text-dim);">Chưa có bài Facebook nào được giao chạy Ads. Chọn bài ở khung trên để giao ngay!</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
 }
 
 function buildOpsHandoffHtml(pMap) {

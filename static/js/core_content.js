@@ -624,6 +624,7 @@ const $ = id => document.getElementById(id);
         const curSub = typeof OPS_SUBTAB !== 'undefined' ? OPS_SUBTAB : 'handoff';
         const curCh = typeof OPS_FILTERS !== 'undefined' ? OPS_FILTERS.channel : '';
         if ($('opsNavHandoffAll')) $('opsNavHandoffAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'handoff');
+        if ($('opsNavAdsFb')) $('opsNavAdsFb').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'ads_fb');
         if ($('opsNavProductsAll')) $('opsNavProductsAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'products' && !curCh);
         $('sidebarOpsChannelsList').innerHTML = Object.entries(OPS_CHANNEL_META).map(([chKey, meta]) => {
           const act = CURRENT_PAGE === 'operation' && curSub === 'products' && curCh === chKey;
