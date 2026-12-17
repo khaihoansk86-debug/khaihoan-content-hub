@@ -125,6 +125,30 @@ def get_candidate_base_urls(get_target_fn: Callable[[], tuple[str, int]] | None 
     return urls
 
 
+def _is_lan_http_reachable(base_url: str, timeout: float = 1.2) -> bool:
+    """Fast 1.2s TCP pre-check for private LAN targets so a blackholed LAN IP never stalls a 45s upload."""
+    try:
+        u = urllib.parse.urlparse(base_url)
+        if u.scheme != "http" or not u.hostname:
+            return True
+        if not (u.hostname.startswith(("192.168.", "10.", "172.")) or u.hostname == "127.0.0.1"):
+            return True
+        port = u.port or 80
+        with socket.create_connection((u.hostname, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
+
+
+def _is_dataless_cloud_file(path: str) -> bool:
+    """Instant 0.0001s check for macOS Google Drive FileProvider cloud-only (evicted) placeholders."""
+    try:
+        st = os.stat(path)
+        return st.st_size > 0 and st.st_blocks == 0
+    except Exception:
+        return False
+
+
 def _http_req(
     base_urls: list[str],
     method: str,
@@ -169,6 +193,9 @@ def _http_req(
 
     last_exc: Exception | None = None
     for base in base_urls:
+        if not _is_lan_http_reachable(base, timeout=1.2):
+            last_exc = TimeoutError(f"LAN unreachable fast-skip: {base}")
+            continue
         url = f"{base.rstrip('/')}{path}"
         req = urllib.request.Request(url, data=body_bytes, headers=headers, method=method.upper())
         try:
@@ -522,6 +549,12 @@ def _score_candidate(cand: dict[str, Any], keywords: list[str], job: dict[str, A
     if not has_thumb:
         score -= 10
 
+    if cand.get("is_dataless"):
+        score -= 22
+        reasons.append("☁️ trên Drive")
+    else:
+        score += 12
+
     score = max(1, min(99, score))
     note = " · ".join(reasons) if reasons else f"từ {cand.get('source', 'Eagle')}"
     return score, note
@@ -592,6 +625,7 @@ def execute_suggest_job_sync(job: dict[str, Any], base_urls: list[str], token: s
                 cand["source_url"] = str(meta.get("url") or "")
             if meta.get("duration") and not cand.get("duration_sec"):
                 cand["duration_sec"] = meta.get("duration")
+        cand["is_dataless"] = bool(orig_p and _is_dataless_cloud_file(orig_p))
         score, note = _score_candidate(cand, keywords, job, has_thumb=bool(thumb_p or orig_p))
         cand["score"] = score
         cand["note"] = note
@@ -665,15 +699,33 @@ def execute_commit_job_sync(job: dict[str, Any], base_urls: list[str], token: st
     safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", os.path.splitext(orig_base)[0]).strip("-")[:48] or sel_eid
 
     if orig_ext in VIDEO_EXTS:
-        # Video: stream full original bytes intact (higher timeout for Full-HD clips)
-        file_bytes = open(orig_path, "rb").read()
+        # Video: stream full original bytes intact (cloud-safe retry for macOS Google Drive FileProvider)
+        file_bytes = replica._read_bytes_cloud_safe(orig_path)
         upload_name = f"{safe_stem}-{sel_eid}.{orig_ext}"
         mime = mimetypes.guess_type(upload_name)[0] or "video/mp4"
         timeout_s = 180.0
         san_tag = "video_original"
     else:
         # Image: ALWAYS run Pillow Auto Image Sanitizer (0 byte C2PA/caBX/OpenAI/EXIF + 5x smaller crisp JPEG!)
-        file_bytes, final_ext, san_info = replica.sanitize_image_to_clean_web(orig_path, max_dim=2048, jpeg_quality=92)
+        # If Google Drive FileProvider fails hydration of orig_path with EDEADLK, fall back to high-res Eagle _thumbnail.png if available
+        try:
+            file_bytes, final_ext, san_info = replica.sanitize_image_to_clean_web(orig_path, max_dim=2048, jpeg_quality=92)
+        except OSError as exc:
+            _, thumb_fallback, _ = resolve_eagle_disk_paths(sel_eid)
+            # Only fall back to Eagle thumbnail if it's high-res (>=600px); never silently upload blurry 320px thumb
+            use_thumb = False
+            if thumb_fallback and os.path.isfile(thumb_fallback):
+                try:
+                    from PIL import Image as _Img  # type: ignore
+                    with _Img.open(thumb_fallback) as _im:
+                        use_thumb = max(_im.size) >= 600
+                except Exception:
+                    use_thumb = False
+            if use_thumb and thumb_fallback:
+                file_bytes, final_ext, san_info = replica.sanitize_image_to_clean_web(thumb_fallback, max_dim=2048, jpeg_quality=92)
+                san_info["fallback"] = "eagle_thumbnail_hd"
+            else:
+                raise RuntimeError(f"File gốc trên Google Drive chưa tải về máy Mac (dataless/EDEADLK: {exc}). Hãy chọn ảnh đã lưu cục bộ hoặc mở file trong Eagle để đồng bộ về máy.") from exc
         upload_name = f"{safe_stem}-{sel_eid}{final_ext}"
         mime = mimetypes.guess_type(upload_name)[0] or "image/jpeg"
         timeout_s = 45.0
@@ -721,7 +773,7 @@ async def heartbeat_loop(stop: asyncio.Event, get_target_fn: Callable[[], tuple[
                     "active_commit_count": int(STATE["active_commit_count"]),
                 }
                 used_base, st, _ = await asyncio.to_thread(
-                    _http_req, base_urls, "POST", "/api/local-agent/heartbeat", tok, payload, None, None, 8.0
+                    _http_req, base_urls, "POST", "/api/local-agent/heartbeat", tok, payload, None, None, 15.0
                 )
                 STATE["last_heartbeat_at"] = replica._now()
                 STATE["last_heartbeat_ok"] = 200 <= st < 300
@@ -783,7 +835,7 @@ async def suggest_lane_loop(stop: asyncio.Event, get_target_fn: Callable[[], tup
                     None,
                     None,
                     None,
-                    6.0,
+                    15.0,
                 )
                 job = (data or {}).get("job")
                 if isinstance(job, dict) and job.get("id"):
@@ -824,7 +876,7 @@ async def commit_lane_loop(stop: asyncio.Event, get_target_fn: Callable[[], tupl
                     None,
                     None,
                     None,
-                    6.0,
+                    15.0,
                 )
                 job = (data or {}).get("job")
                 if isinstance(job, dict) and job.get("id"):

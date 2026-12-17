@@ -535,13 +535,34 @@ def _strip_jpeg_segments_local(content: bytes) -> tuple[bytes, bool]:
     return (bytes(out), True) if stripped and len(out) > 64 else (content, False)
 
 
+def _read_bytes_cloud_safe(file_path: str, retries: int = 3) -> bytes:
+    """Read local or macOS Google Drive FileProvider cloud-placeholder file cleanly (retries transient EDEADLK/EAGAIN/ETIMEDOUT)."""
+    import time as _t
+    last_exc: Exception | None = None
+    for attempt in range(retries):
+        try:
+            with open(file_path, "rb") as f:
+                data = f.read()
+            if data:
+                return data
+        except OSError as exc:
+            last_exc = exc
+            if exc.errno in (11, 35, 60, 5):  # EDEADLK, EAGAIN, ETIMEDOUT, EIO (macOS FileProvider hydrating)
+                _t.sleep(0.4 * (attempt + 1))
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    raise OSError(f"File rỗng hoặc chưa tải từ Google Drive: {file_path}")
+
+
 def sanitize_image_to_clean_web(file_path: str, max_dim: int = 2048, jpeg_quality: int = 92) -> tuple[bytes, str, dict]:
     """
     Decode pure pixels via Pillow into a fresh Image (stripping 100% of C2PA/caBX, IPTC, XMP, EXIF, GPS metadata)
     and re-encode crisp web JPEG (or clean PNG if truly transparent). Leaves original Eagle file untouched.
     """
     ext = os.path.splitext(file_path)[1].lower()
-    raw = open(file_path, "rb").read()
+    raw = _read_bytes_cloud_safe(file_path)
     orig_size = len(raw)
     if ext not in _SAN_IMAGE_EXTS:
         return raw, ext, {"sanitized": False, "method": "passthrough"}
