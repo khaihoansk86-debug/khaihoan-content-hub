@@ -2796,21 +2796,14 @@ const $ = id => document.getElementById(id);
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:14px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#131622;border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;">
-            <div>
-              <strong style="font-size:14.5px;color:var(--text);">📘 Module Facebook Đa Fanpage (${fbChannels.length} Page · ${tokenizedCnt}/${fbChannels.length} Page đã gắn Token trên Server Xeon)</strong>
-              <div style="font-size:12px;color:var(--text-muted);margin-top:3px;line-height:1.45;">
-                Tải Ảnh/Video từ ổ đĩa Mac hoặc soạn qua Gemini Web ➔ Server Xeon kiểm Hook 125 ký tự + giữ Link ở <b>First Comment</b> ➔ tự bắn <b>Meta Graph API 24/7</b> (tắt máy Mac vẫn đăng).
-              </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <strong style="font-size:13px;color:var(--text);">📘 Fanpage (${tokenizedCnt}/${fbChannels.length} API)</strong>
+              ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="btn-notion" style="padding:3px 9px;font-size:11.5px;" onclick="toggleFbModulePageFilter('')">Hiện tất cả ${fbChannels.length} Page</button>` : ''}
             </div>
-            <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
-              ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="btn-notion" onclick="toggleFbModulePageFilter('')">Hiện tất cả ${fbChannels.length} Fanpage</button>` : ''}
-              ${isMgr ? `<button type="button" class="btn-notion" style="border-color:rgba(16,185,129,0.5);color:#6ee7b7;background:rgba(16,185,129,0.1);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')">🔑 Nạp User Token</button>` : ''}
-              ${tokenizedCnt > 0 ? `<button type="button" class="btn-notion" onclick="syncFbGraphCommentsNow('${esc(shop.id)}')">💬 Quét Comment FB</button>` : ''}
-              ${tokenizedCnt > 0 ? `<button type="button" class="btn-notion" onclick="syncFbGraphInsights('${esc(shop.id)}')">📊 Kéo Followers</button>` : ''}
-              <input id="fbSlotDateInput" type="date" class="brand-input" style="padding:4px 8px;font-size:11.5px;width:132px;" value="${esc(FB_MOD_SLOT_DATE)}" onchange="FB_MOD_SLOT_DATE = this.value">
-              <button type="button" class="btn-notion" style="border-color:rgba(139,92,246,0.45);color:#ddd6fe;background:rgba(139,92,246,0.12);" onclick="createFbDailySlots('${esc(shop.id)}', '${esc(FB_MOD_CHANNEL_FILTER)}')">⚡ Tạo khung ngày</button>
-              <button type="button" class="btn-notion primary" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}')">+ Tạo bài FB mới</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              ${isMgr ? `<button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;border-color:rgba(16,185,129,0.45);color:#6ee7b7;" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')">🔑 Token</button>` : ''}
+              <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}')">+ Tạo bài FB mới</button>
             </div>
           </div>
 
