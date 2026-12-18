@@ -194,28 +194,30 @@ async function renderOperationHubView() {
 
     mount.innerHTML = `
       <div class="home-wrap">
-        <div class="home-kpi-grid">
-          <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='pending';renderOperationHubView();">
-            <div class="kpi-top"><span>BÀI CHỜ NHẬN ADS / SEEDING</span><i data-lucide="megaphone" style="color:#fbbf24;"></i></div>
-            <div class="kpi-val" style="color:${st.handoff_pending ? '#fbbf24' : 'var(--text)'};">${st.handoff_pending || 0}</div>
-            <div class="kpi-sub">Ánh xạ trực tiếp từ Content Hub</div>
+        ${OPS_SUBTAB === 'ads_fb' ? '' : `
+          <div class="home-kpi-grid">
+            <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='pending';renderOperationHubView();">
+              <div class="kpi-top"><span>BÀI CHỜ NHẬN ADS / SEEDING</span><i data-lucide="megaphone" style="color:#fbbf24;"></i></div>
+              <div class="kpi-val" style="color:${st.handoff_pending ? '#fbbf24' : 'var(--text)'};">${st.handoff_pending || 0}</div>
+              <div class="kpi-sub">Ánh xạ trực tiếp từ Content Hub</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='running';renderOperationHubView();">
+              <div class="kpi-top"><span>ĐANG CHẠY ADS / TRAFFIC</span><i data-lucide="activity" style="color:#60a5fa;"></i></div>
+              <div class="kpi-val" style="color:#60a5fa;">${st.handoff_running || 0}</div>
+              <div class="kpi-sub">Đang được team Ads / IT thực thi</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='products';OPS_FILTERS.prodStatus='waiting_it';renderOperationHubView();">
+              <div class="kpi-top"><span>SẢN PHẨM CHỜ IT ĐĂNG</span><i data-lucide="package-plus" style="color:#f87171;"></i></div>
+              <div class="kpi-val" style="color:${st.products_waiting_it ? '#f87171' : 'var(--text)'};">${st.products_waiting_it || 0}</div>
+              <div class="kpi-sub">Content đã xong → chờ lên Web/Shopee</div>
+            </div>
+            <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='products';OPS_FILTERS.prodStatus='published';renderOperationHubView();">
+              <div class="kpi-top"><span>SẢN PHẨM ĐÃ LÊN SÀN</span><i data-lucide="check-circle-2" style="color:#34d399;"></i></div>
+              <div class="kpi-val" style="color:#34d399;">${st.products_published || 0}</div>
+              <div class="kpi-sub">Tổng ${(OPS_CACHE.products || []).length} sản phẩm theo dõi</div>
+            </div>
           </div>
-          <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='running';renderOperationHubView();">
-            <div class="kpi-top"><span>ĐANG CHẠY ADS / TRAFFIC</span><i data-lucide="activity" style="color:#60a5fa;"></i></div>
-            <div class="kpi-val" style="color:#60a5fa;">${st.handoff_running || 0}</div>
-            <div class="kpi-sub">Đang được team Ads / IT thực thi</div>
-          </div>
-          <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='products';OPS_FILTERS.prodStatus='waiting_it';renderOperationHubView();">
-            <div class="kpi-top"><span>SẢN PHẨM CHỜ IT ĐĂNG</span><i data-lucide="package-plus" style="color:#f87171;"></i></div>
-            <div class="kpi-val" style="color:${st.products_waiting_it ? '#f87171' : 'var(--text)'};">${st.products_waiting_it || 0}</div>
-            <div class="kpi-sub">Content đã xong → chờ lên Web/Shopee</div>
-          </div>
-          <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='products';OPS_FILTERS.prodStatus='published';renderOperationHubView();">
-            <div class="kpi-top"><span>SẢN PHẨM ĐÃ LÊN SÀN</span><i data-lucide="check-circle-2" style="color:#34d399;"></i></div>
-            <div class="kpi-val" style="color:#34d399;">${st.products_published || 0}</div>
-            <div class="kpi-sub">Tổng ${(OPS_CACHE.products || []).length} sản phẩm theo dõi</div>
-          </div>
-        </div>
+        `}
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
           <div class="db-tabs-capsule">
@@ -229,12 +231,14 @@ async function renderOperationHubView() {
               <i data-lucide="package"></i> Bàn Giao Lên Sản Phẩm Web/Shopee (${(OPS_CACHE.products || []).length})
             </div>
           </div>
-          <div style="display:flex;gap:8px;">
-            ${OPS_SUBTAB === 'products'
-              ? `<button class="btn-notion primary" onclick="openOpsProductModal('')"><i data-lucide="plus"></i> Thêm Sản Phẩm Cần Lên</button>`
-              : `<button class="btn-notion primary" onclick="openPickContentForOpsModal()"><i data-lucide="link-2"></i> Kéo bài từ Content Hub</button>`
-            }
-          </div>
+          ${OPS_SUBTAB === 'ads_fb' ? '' : `
+            <div style="display:flex;gap:8px;">
+              ${OPS_SUBTAB === 'products'
+                ? `<button class="btn-notion primary" onclick="openOpsProductModal('')"><i data-lucide="plus"></i> Thêm Sản Phẩm Cần Lên</button>`
+                : `<button class="btn-notion primary" onclick="openPickContentForOpsModal()"><i data-lucide="link-2"></i> Kéo bài từ Content Hub</button>`
+              }
+            </div>
+          `}
         </div>
 
         ${bodyHtml}
@@ -246,56 +250,52 @@ async function renderOperationHubView() {
   }
 }
 
-function buildOpsAdsFbHtml(pMap) {
+function buildOpsAdsFbHtml() {
   const board = ADS_BOARD_CACHE || { tool_url: DEFAULT_ADS_TOOL_URL, columns: [], rows: [] };
   const toolUrl = getAdsToolBaseUrl();
   const cols = board.columns || [];
   const rows = board.rows || [];
-  const fbPickable = (OPS_CACHE.pickable_posts || []).filter(p => p.platform === 'fb');
-  const cellStyle = 'width:100%;background:transparent;border:1px solid transparent;border-radius:4px;color:var(--text);font-size:12.5px;padding:5px 7px;outline:none;';
+  const cellStyle = 'width:100%;background:transparent;border:1px solid transparent;border-radius:4px;color:var(--text);font-size:12.5px;padding:6px 8px;outline:none;';
 
   return `
-    <div style="display:flex;flex-direction:column;gap:10px;">
-      <!-- 1-LINE TOOL LINK + NOTION CONTROLS -->
-      <div class="home-panel" style="padding:8px 12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
-          <span style="font-size:12.5px;font-weight:600;color:var(--text);">🚀 Tool Ads:</span>
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <!-- DEDICATED TOOL ADS SECTION (ANCHOR TEXT ONLY) + TABLE ACTIONS -->
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:10px;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span style="font-size:12px;color:var(--text-dim);font-weight:600;text-transform:uppercase;letter-spacing:0.04em;">Tool Ads</span>
           ${ADS_BOARD_EDIT_URL ? `
             <input id="adsToolUrlInput" style="background:#0d0f16;border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-size:12px;width:240px;" value="${esc(toolUrl)}">
             <button type="button" class="btn-notion primary" style="padding:4px 9px;font-size:11.5px;" onclick="saveAdsToolBaseUrl(document.getElementById('adsToolUrlInput').value)">Lưu</button>
             <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11.5px;" onclick="toggleAdsUrlEditor()">Hủy</button>
           ` : `
-            <a href="${esc(toolUrl)}" target="_blank" style="color:#60a5fa;font-size:12.5px;font-weight:600;text-decoration:none;border-bottom:1px dashed rgba(96,165,250,0.45);">${esc(toolUrl)} ↗</a>
-            <button type="button" class="btn-notion" style="padding:2px 6px;font-size:11px;" onclick="toggleAdsUrlEditor()" title="Sửa link Tool Ads">✏️</button>
+            <a href="${esc(toolUrl)}" target="_blank" class="btn-notion primary" style="text-decoration:none;padding:5px 12px;font-size:12.5px;font-weight:600;">
+              🚀 Mở Khai Hoan Ads Tool ↗
+            </a>
+            <button type="button" class="btn-notion" style="padding:4px 7px;font-size:11px;color:var(--text-dim);" onclick="toggleAdsUrlEditor()" title="Chỉnh đường dẫn Tool Ads">✏️</button>
           `}
-          <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="copyAdsGeminiPrompt(-1)">✨ Copy Prompt Gemini</button>
         </div>
 
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <select class="filter-select" style="padding:4px 8px;font-size:11.5px;max-width:210px;" onchange="adsBoardPickPost(this)">
-            <option value="">+ Kéo bài FB vào bảng...</option>
-            ${fbPickable.map(p => `<option value="${esc(p.id)}">${esc(p.ref_code || '')} · ${esc(p.title || (p.caption || '').slice(0, 40))}</option>`).join('')}
-          </select>
-          <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="adsBoardAddColumn()">+ Cột</button>
-          <button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="adsBoardAddRow()">+ Hàng mới</button>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button type="button" class="btn-notion" style="padding:5px 10px;font-size:12px;" onclick="adsBoardAddColumn()">+ Thêm cột</button>
+          <button type="button" class="btn-notion primary" style="padding:5px 12px;font-size:12px;" onclick="adsBoardAddRow()">+ Thêm hàng</button>
         </div>
       </div>
 
-      <!-- NOTION-STYLE EDITABLE TABLE -->
+      <!-- PURE NOTION-STYLE EDITABLE TASK TABLE -->
       <div class="notion-table-wrap" style="overflow-x:auto;">
         <table class="notion-table" style="border-collapse:collapse;">
           <thead>
             <tr>
-              <th style="width:32px;text-align:center;color:var(--text-dim);">#</th>
+              <th style="width:36px;text-align:center;color:var(--text-dim);">#</th>
               ${cols.map((col, ci) => `
-                <th style="min-width:${col.id === 'status' ? '120px' : '165px'};padding:4px 6px;">
+                <th style="min-width:${col.id === 'status' ? '125px' : '180px'};padding:6px 8px;">
                   <div style="display:flex;align-items:center;gap:4px;">
                     <input value="${esc(col.name)}" style="background:transparent;border:none;color:var(--text-muted);font-size:11px;font-weight:700;text-transform:uppercase;width:100%;outline:none;" onchange="adsBoardRenameCol(${ci}, this.value)">
-                    ${ci > 0 ? `<button type="button" onclick="adsBoardDeleteCol(${ci})" style="background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:11px;padding:0 3px;" title="Xóa cột">×</button>` : ''}
+                    ${ci > 0 ? `<button type="button" onclick="adsBoardDeleteCol(${ci})" style="background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:12px;padding:0 3px;" title="Xóa cột">×</button>` : ''}
                   </div>
                 </th>
               `).join('')}
-              <th style="width:68px;"></th>
+              <th style="width:36px;"></th>
             </tr>
           </thead>
           <tbody>
@@ -306,8 +306,8 @@ function buildOpsAdsFbHtml(pMap) {
                   const val = r[col.id] || '';
                   if (col.type === 'status' || col.id === 'status') {
                     return `
-                      <td style="padding:3px 4px;">
-                        <select style="background:#14161f;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:12px;padding:4px 6px;width:100%;" onchange="adsBoardUpdateCell(${ri},'${esc(col.id)}',this.value)">
+                      <td style="padding:4px 6px;">
+                        <select style="background:#14161f;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:12px;padding:5px 7px;width:100%;" onchange="adsBoardUpdateCell(${ri},'${esc(col.id)}',this.value)">
                           ${['Chờ chạy', 'Đang chạy', 'Tạm dừng', 'Xong'].map(st => `<option value="${st}" ${val === st ? 'selected' : ''}>${st}</option>`).join('')}
                         </select>
                       </td>
@@ -315,19 +315,18 @@ function buildOpsAdsFbHtml(pMap) {
                   }
                   return `
                     <td style="padding:2px 4px;">
-                      <input value="${esc(val)}" placeholder="..." style="${cellStyle}" onfocus="this.style.background='#14161f';this.style.borderColor='var(--border)'" onblur="this.style.background='transparent';this.style.borderColor='transparent'" onchange="adsBoardUpdateCell(${ri},'${esc(col.id)}',this.value)">
+                      <input value="${esc(val)}" placeholder="Nhập nội dung..." style="${cellStyle}" onfocus="this.style.background='#14161f';this.style.borderColor='var(--border)'" onblur="this.style.background='transparent';this.style.borderColor='transparent'" onchange="adsBoardUpdateCell(${ri},'${esc(col.id)}',this.value)">
                     </td>
                   `;
                 }).join('')}
-                <td style="text-align:right;white-space:nowrap;padding:3px 6px;">
-                  <button type="button" onclick="copyAdsGeminiPrompt(${ri})" style="background:none;border:none;color:#93c5fd;cursor:pointer;font-size:12px;padding:2px 5px;" title="Copy Prompt Gemini cho dòng này">✨</button>
-                  <button type="button" onclick="adsBoardDeleteRow(${ri})" style="background:none;border:none;color:#f87171;cursor:pointer;font-size:12px;padding:2px 5px;" title="Xóa hàng">✕</button>
+                <td style="text-align:center;padding:3px 4px;">
+                  <button type="button" onclick="adsBoardDeleteRow(${ri})" style="background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:12px;padding:2px 5px;" title="Xóa hàng">✕</button>
                 </td>
               </tr>
             `).join('') || `
               <tr>
-                <td colspan="${cols.length + 2}" style="text-align:center;padding:22px;color:var(--text-dim);font-size:12.5px;">
-                  Chưa có dòng công việc nào. Bấm <b>+ Hàng mới</b> (hoặc kéo bài FB) để giao việc trực tiếp kiểu Notion.
+                <td colspan="${cols.length + 2}" style="text-align:center;padding:26px;color:var(--text-dim);font-size:12.5px;">
+                  Bảng giao việc đang trống. Bấm <b>+ Thêm hàng</b> để bắt đầu giao việc.
                 </td>
               </tr>
             `}
