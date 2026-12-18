@@ -2556,6 +2556,15 @@ const $ = id => document.getElementById(id);
     let FB_MOD_STATUS_FILTER = '';
     let FB_MOD_SLOT_DATE = '';
     let FB_MOD_VIEW = 'table'; // 'table' | 'calendar'
+    let FB_MOD_SORT = 'desc'; // 'desc' (Cao -> Thấp) | 'asc' (Thấp -> Cao)
+    const FB_EXPANDED_CAPTIONS = new Set();
+
+    window.toggleFbCaptionExpand = (postId, ev) => {
+      if (ev) ev.stopPropagation();
+      if (FB_EXPANDED_CAPTIONS.has(postId)) FB_EXPANDED_CAPTIONS.delete(postId);
+      else FB_EXPANDED_CAPTIONS.add(postId);
+      renderFacebookModuleView();
+    };
     let TK_MOD_CHANNEL_FILTER = '';
     let TK_MOD_VIEW = 'list'; // 'list' | 'calendar'
     let THREADS_COMMENTS_CACHE = [];
@@ -2669,6 +2678,10 @@ const $ = id => document.getElementById(id);
           return !hasM && p.post_format !== 'text_only' && p.status !== 'posted' && (p.next_actor === 'anti' || p.status === 'draft');
         }
         return p.status === FB_MOD_STATUS_FILTER;
+      }).slice().sort((a, b) => {
+        const ka = `${a.scheduled_date || ''} ${a.scheduled_time || ''} ${a.ref_code || ''}`;
+        const kb = `${b.scheduled_date || ''} ${b.scheduled_time || ''} ${b.ref_code || ''}`;
+        return FB_MOD_SORT === 'asc' ? ka.localeCompare(kb) : kb.localeCompare(ka);
       });
 
       const tokenizedCnt = fbChannels.filter(c => c.has_token && c.page_id).length;
@@ -2743,8 +2756,17 @@ const $ = id => document.getElementById(id);
                   <button type="button" class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="stripFbPostLinksToFirstComment('${esc(p.id)}', event)">✂️ Dời Link xuống First Comment</button>
                 </div>` : ''}
                 ${fbMediaGalleryHtml}
-                <div class="ws-full-body" style="color:#e2e8f0;">${esc(rawCap.trim() || '(Chưa có nội dung)')}</div>
-                ${fc ? `<div class="ws-tier-block" style="border-left-color:#38bdf8;background:rgba(56,189,248,0.08);color:#bae6fd;"><strong>💬 First Comment:</strong>\n${esc(fc)}</div>` : ''}
+                ${(() => {
+                  const capTrim = rawCap.trim() || '(Chưa có nội dung)';
+                  const isExp = FB_EXPANDED_CAPTIONS.has(p.id);
+                  const isLong = capTrim.length > 140 || capTrim.includes('\n');
+                  const clampCss = isExp ? '' : 'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;';
+                  return `
+                    <div class="ws-full-body" style="color:#e2e8f0;font-size:12.5px;line-height:1.45;${clampCss}">${esc(capTrim)}</div>
+                    ${isLong ? `<button type="button" onclick="toggleFbCaptionExpand('${esc(p.id)}', event)" style="align-self:flex-start;background:none;border:none;color:#60a5fa;font-size:11px;padding:0;cursor:pointer;">${isExp ? '▲ Thu gọn' : '▼ Xem thêm nội dung'}</button>` : ''}
+                    ${isExp && fc ? `<div class="ws-tier-block" style="border-left-color:#38bdf8;background:rgba(56,189,248,0.08);color:#bae6fd;"><strong>💬 First Comment:</strong>\n${esc(fc)}</div>` : ''}
+                  `;
+                })()}
               </div>
             </td>
             <td><span style="font-size:12px;color:var(--text-muted);" title="${esc(ch ? ch.name : '')}">${esc(ch ? _compactChannelName(ch.name, 24) : 'Fanpage mặc định')}</span></td>
@@ -2804,9 +2826,15 @@ const $ = id => document.getElementById(id);
               ${stCounts.need_media_anti > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#e9d5ff;border-color:rgba(168,85,247,0.45);" onclick="setFbStatusFilter('need_media_anti')">🤖 Chờ Anti chọn ảnh (${stCounts.need_media_anti})</button>` : ''}
               ${stCounts.link_warn > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#fca5a5;border-color:rgba(239,68,68,0.4);" onclick="setFbStatusFilter('link_warn')">⚠️ Bị kẹt Link (${stCounts.link_warn})</button>` : ''}
             </div>
-            <div class="db-tabs-capsule" style="margin:0;">
-              <div class="db-tab ${FB_MOD_VIEW === 'table' ? 'active' : ''}" onclick="FB_MOD_VIEW='table';renderFacebookModuleView()">📋 Danh sách</div>
-              <div class="db-tab ${FB_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="FB_MOD_VIEW='calendar';renderFacebookModuleView()">📅 Lịch đăng</div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <select class="filter-select" style="padding:4px 8px;font-size:11.5px;" onchange="FB_MOD_SORT=this.value;renderFacebookModuleView()" title="Sắp xếp theo thứ tự">
+                <option value="desc" ${FB_MOD_SORT === 'desc' ? 'selected' : ''}>↓ Cao → Thấp (Mới → Cũ)</option>
+                <option value="asc" ${FB_MOD_SORT === 'asc' ? 'selected' : ''}>↑ Thấp → Cao (Cũ → Mới)</option>
+              </select>
+              <div class="db-tabs-capsule" style="margin:0;">
+                <div class="db-tab ${FB_MOD_VIEW === 'table' ? 'active' : ''}" onclick="FB_MOD_VIEW='table';renderFacebookModuleView()">📋 Danh sách</div>
+                <div class="db-tab ${FB_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="FB_MOD_VIEW='calendar';renderFacebookModuleView()">📅 Lịch đăng</div>
+              </div>
             </div>
           </div>
 
