@@ -5263,6 +5263,58 @@ async def api_post_media_revert(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+_DEFAULT_ADS_FB_BOARD = {
+    "tool_url": "http://192.168.1.113:8000/",
+    "columns": [
+        {"id": "task", "name": "Nhiệm vụ / Bài FB", "type": "text"},
+        {"id": "page", "name": "Page / Dự án", "type": "text"},
+        {"id": "budget", "name": "Ngân sách / Ngày", "type": "text"},
+        {"id": "status", "name": "Trạng thái", "type": "status"},
+        {"id": "note", "name": "Ghi chú / Mục tiêu", "type": "text"},
+    ],
+    "rows": [],
+}
+
+
+async def api_operation_ads_board_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    with hub.get_db() as db:
+        row = db.execute("SELECT value_json, updated_at FROM remote_kv_config WHERE key='ads_fb_board'").fetchone()
+    if row and row["value_json"]:
+        try:
+            data = json.loads(row["value_json"])
+            if isinstance(data, dict):
+                return JSONResponse({"board": {**_DEFAULT_ADS_FB_BOARD, **data}, "updated_at": row["updated_at"]})
+        except Exception:
+            pass
+    return JSONResponse({"board": dict(_DEFAULT_ADS_FB_BOARD), "updated_at": ""})
+
+
+async def api_operation_ads_board_save(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        board = body.get("board") if isinstance(body.get("board"), dict) else body
+        clean = {
+            "tool_url": str(board.get("tool_url") or _DEFAULT_ADS_FB_BOARD["tool_url"]).strip(),
+            "columns": list(board.get("columns") or _DEFAULT_ADS_FB_BOARD["columns"]),
+            "rows": list(board.get("rows") or []),
+        }
+        now = hub._now()
+        with hub.get_db() as db:
+            db.execute(
+                "INSERT INTO remote_kv_config(key, value_json, updated_at) VALUES('ads_fb_board', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+                (json.dumps(clean, ensure_ascii=False), now),
+            )
+        return JSONResponse({"ok": True, "board": clean, "updated_at": now})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
 # ---------------------------------------------------------------------------
 # Phase 1B: 60s Auto-Scheduler Loop, 1-Click Publish/Reply & Live Notification APIs
 # ---------------------------------------------------------------------------
@@ -6204,6 +6256,8 @@ routes = [
     Route("/api/admin/zalo-notify/test", api_admin_zalo_test, methods=["POST"]),
     Route("/api/operation/overview", api_operation_overview, methods=["GET"]),
     Route("/api/operation/posts/{post_id}", api_operation_post_patch, methods=["PATCH"]),
+    Route("/api/operation/ads-board", api_operation_ads_board_get, methods=["GET"]),
+    Route("/api/operation/ads-board", api_operation_ads_board_save, methods=["POST"]),
     Route("/api/operation/products", api_operation_products_upsert, methods=["POST"]),
     Route("/api/operation/products/{pid}", api_operation_products_upsert, methods=["PATCH"]),
     Route("/api/operation/products/{pid}", api_operation_products_delete, methods=["DELETE"]),
