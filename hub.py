@@ -5753,36 +5753,92 @@ def get_fb_production_queue(
     }
 
 
-def sync_facebook_insights_via_graph_api(profile_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
-    """Pull exact Followers & Likes via Meta Graph API for all tokenized FB Fanpages in a project."""
-    pid, _, raw_chs = _get_raw_profile_channels(profile_id, db_path=db_path)
+def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Pull Followers, Reach/Views & per-post engagement via Meta Graph API for tokenized FB Fanpages."""
+    target_pids = [profile_id.strip()] if (profile_id or "").strip() else [p["id"] for p in list_profiles(db_path=db_path)]
     synced = []
     errors = []
     today_str = dt.date.today().isoformat()
+    now_iso = _now()
+
     with get_db(db_path) as db:
-        for ch in raw_chs:
-            if ch.get("platform") != "fb" or not ch.get("active", True):
-                continue
-            tok = str(ch.get("access_token") or "").strip()
-            page_id = _extract_fb_page_id_from_channel(ch)
-            if not tok or not page_id:
-                continue
+        for tpid in target_pids:
             try:
-                info = _graph_api_request(
-                    f"https://graph.facebook.com/v21.0/{page_id}",
-                    method="GET",
-                    form_fields={"fields": "id,name,followers_count,fan_count", "access_token": tok},
-                )
-                flw = int(info.get("followers_count") or 0)
-                lks = int(info.get("fan_count") or 0)
-                _upsert_daily_metric_row(
-                    db, today_str, pid, ch["id"], ch.get("name") or info.get("name") or page_id,
-                    "fb", "graph_api", flw, 0, lks, extra={"source": "graph_api"},
-                )
-                synced.append({"channel_id": ch["id"], "name": ch.get("name", ""), "followers": flw, "likes": lks})
-            except Exception as exc:
-                errors.append({"channel_id": ch["id"], "name": ch.get("name", ""), "error": str(exc)})
-    return {"ok": True, "profile_id": pid, "synced_count": len(synced), "synced": synced, "errors": errors}
+                pid, _, raw_chs = _get_raw_profile_channels(tpid, db_path=db_path)
+            except Exception:
+                continue
+            for ch in raw_chs:
+                if ch.get("platform") != "fb" or not ch.get("active", True):
+                    continue
+                tok = str(ch.get("access_token") or "").strip()
+                page_id = _extract_fb_page_id_from_channel(ch)
+                if not tok or not page_id:
+                    continue
+                try:
+                    info = _graph_api_request(
+                        f"https://graph.facebook.com/v25.0/{page_id}",
+                        method="GET",
+                        form_fields={"fields": "id,name,followers_count,fan_count", "access_token": tok},
+                    )
+                    flw = int(info.get("followers_count") or 0)
+                    lks = int(info.get("fan_count") or 0)
+                    page_views = 0
+                    try:
+                        ins = _graph_api_request(
+                            f"https://graph.facebook.com/v25.0/{page_id}/insights",
+                            method="GET",
+                            form_fields={"metric": "page_impressions_unique", "period": "day", "access_token": tok},
+                        )
+                        for m_item in (ins.get("data") or []):
+                            vals = m_item.get("values") or []
+                            if vals:
+                                page_views = int(vals[-1].get("value") or 0)
+                                break
+                    except Exception:
+                        pass
+
+                    # Sync per-post engagement (reactions + comments + shares) for matched Hub posts
+                    posts_updated = 0
+                    try:
+                        feed = _graph_api_request(
+                            f"https://graph.facebook.com/v25.0/{page_id}/published_posts",
+                            method="GET",
+                            form_fields={"fields": "id,shares,reactions.summary(total_count),comments.summary(total_count)", "limit": "15", "access_token": tok},
+                        )
+                        p_rows = db.execute(
+                            "SELECT id, post_url, platform_meta_json FROM posts WHERE profile_id=? AND platform='fb' AND status='posted' AND COALESCE(deleted_at,'')=''",
+                            (pid,),
+                        ).fetchall()
+                        for fp in (feed.get("data") or []):
+                            fb_pid = str(fp.get("id") or "")
+                            if not fb_pid:
+                                continue
+                            reacts = int(((fp.get("reactions") or {}).get("summary") or {}).get("total_count") or 0)
+                            cmts = int(((fp.get("comments") or {}).get("summary") or {}).get("total_count") or 0)
+                            shrs = int((fp.get("shares") or {}).get("count") or 0)
+                            for pr in p_rows:
+                                try:
+                                    pm = json.loads(pr["platform_meta_json"] or "{}")
+                                except Exception:
+                                    pm = {}
+                                if pm.get("fb_graph_post_id") == fb_pid or (fb_pid in str(pr["post_url"] or "")):
+                                    pm["metrics_likes"] = reacts
+                                    pm["metrics_replies"] = cmts
+                                    pm["metrics_reposts"] = shrs
+                                    pm["metrics_updated_at"] = now_iso
+                                    db.execute("UPDATE posts SET platform_meta_json=? WHERE id=?", (json.dumps(pm, ensure_ascii=False), pr["id"]))
+                                    posts_updated += 1
+                    except Exception:
+                        pass
+
+                    _upsert_daily_metric_row(
+                        db, today_str, pid, ch["id"], ch.get("name") or info.get("name") or page_id,
+                        "fb", "graph_api", flw, page_views, lks, extra={"source": "graph_api", "posts_updated": posts_updated},
+                    )
+                    synced.append({"channel_id": ch["id"], "name": ch.get("name", ""), "followers": flw, "views": page_views, "likes": lks, "posts_updated": posts_updated})
+                except Exception as exc:
+                    errors.append({"channel_id": ch["id"], "name": ch.get("name", ""), "error": str(exc)})
+    return {"ok": True, "profile_id": profile_id or "all", "synced_count": len(synced), "synced": synced, "errors": errors}
 
 
 # ---------------------------------------------------------------------------

@@ -1214,103 +1214,354 @@ const $ = id => document.getElementById(id);
       refreshIcons();
     }
 
+    const OV_FILTER = { profileId: '', platform: '', channelId: '', days: 14 };
+
+    window.setOvFilter = (key, val) => {
+      OV_FILTER[key] = key === 'days' ? Number(val || 14) : String(val || '');
+      if (key === 'profileId') OV_FILTER.channelId = '';
+      if (key === 'platform') OV_FILTER.channelId = '';
+      renderWorkspaceAnalyticsOverview();
+    };
+
+    window.syncAllFbInsightsFromOverview = async () => {
+      try {
+        toast('🔄 Đang kéo Followers & Reach mới nhất từ Meta Graph API...');
+        const pid = OV_FILTER.profileId || ((STATE.profiles || [])[0] || {}).id || '';
+        if (pid) await req(`/api/fb/insights/sync/${encodeURIComponent(pid)}`, { method: 'POST', body: '{}' });
+        await loadData();
+        renderWorkspaceAnalyticsOverview();
+        toast('✅ Đã cập nhật chỉ số Facebook!');
+      } catch (e) { toast(e.message, 'error'); }
+    };
+
+    function _buildMetaAreaChartSvg(series, seriesDefs, chartId) {
+      const W = 560, H = 190, PAD_L = 44, PAD_R = 14, PAD_T = 16, PAD_B = 28;
+      const plotW = W - PAD_L - PAD_R;
+      const plotH = H - PAD_T - PAD_B;
+      if (!series.length) {
+        return `<div style="height:190px;display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:12px;">Chưa đủ dữ liệu theo ngày để vẽ biểu đồ.</div>`;
+      }
+      const allVals = [];
+      series.forEach(pt => seriesDefs.forEach(sd => allVals.push(Number(pt[sd.key] || 0))));
+      const rawMax = Math.max(1, ...allVals);
+      const maxVal = Math.ceil(rawMax * 1.15);
+      const xOf = idx => PAD_L + (series.length === 1 ? plotW / 2 : (idx / (series.length - 1)) * plotW);
+      const yOf = val => PAD_T + plotH - (Math.max(0, Number(val || 0)) / maxVal) * plotH;
+
+      const gridLines = [0, 0.25, 0.5, 0.75, 1].map(t => {
+        const y = (PAD_T + plotH * (1 - t)).toFixed(1);
+        const lbl = _fmtMetricNum(Math.round(maxVal * t));
+        return `<line x1="${PAD_L}" y1="${y}" x2="${W - PAD_R}" y2="${y}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3 3"/><text x="${PAD_L - 6}" y="${Number(y) + 3}" fill="#64748b" font-size="9.5" text-anchor="end">${lbl}</text>`;
+      }).join('');
+
+      const xLabels = series.map((pt, i) => {
+        const step = Math.max(1, Math.ceil(series.length / 6));
+        if (i % step !== 0 && i !== series.length - 1) return '';
+        return `<text x="${xOf(i).toFixed(1)}" y="${H - 7}" fill="#64748b" font-size="9.5" text-anchor="middle">${esc((pt.date || '').slice(5))}</text>`;
+      }).join('');
+
+      const pathsHtml = seriesDefs.map((sd, si) => {
+        const pts = series.map((pt, i) => ({ x: xOf(i), y: yOf(pt[sd.key]), v: Number(pt[sd.key] || 0), d: pt.date }));
+        let dLine = '';
+        pts.forEach((p, i) => {
+          if (i === 0) dLine = `M${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+          else {
+            const prev = pts[i - 1];
+            const cx = ((prev.x + p.x) / 2).toFixed(1);
+            dLine += ` C${cx},${prev.y.toFixed(1)} ${cx},${p.y.toFixed(1)} ${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+          }
+        });
+        const dArea = `${dLine} L${pts[pts.length - 1].x.toFixed(1)},${(PAD_T + plotH).toFixed(1)} L${pts[0].x.toFixed(1)},${(PAD_T + plotH).toFixed(1)} Z`;
+        const gradId = `${chartId}_g_${si}`;
+        const dots = pts.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3" fill="${sd.color}" stroke="#0d0f16" stroke-width="1.5"><title>${esc(p.d)} · ${esc(sd.label)}: ${_fmtMetricNum(p.v)}</title></circle>`).join('');
+        return `
+          <defs>
+            <linearGradient id="${gradId}" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="${sd.color}" stop-opacity="0.32"/>
+              <stop offset="100%" stop-color="${sd.color}" stop-opacity="0.01"/>
+            </linearGradient>
+          </defs>
+          <path d="${dArea}" fill="url(#${gradId})"/>
+          <path d="${dLine}" fill="none" stroke="${sd.color}" stroke-width="2.2" stroke-linecap="round"/>
+          ${dots}
+        `;
+      }).join('');
+
+      return `
+        <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:190px;display:block;overflow:visible;">
+          ${gridLines}
+          ${xLabels}
+          ${pathsHtml}
+        </svg>
+      `;
+    }
+
     function renderWorkspaceAnalyticsOverview() {
       const mount = $('dbViewMount');
       if (!mount) return;
       const profiles = STATE.profiles || [];
-      const all = STATE.all_posts || STATE.posts || [];
-      const devs = STATE.devices || [];
+      const allPosts = STATE.all_posts || STATE.posts || [];
       const allMetrics = (STATE.channel_metrics && Array.isArray(STATE.channel_metrics.channels))
         ? STATE.channel_metrics.channels : [];
+      const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
       const todayStr = getLocalDateStr();
 
-      const totalFollowers = allMetrics.reduce((s, c) => s + Number(c.followers || 0), 0);
-      const folDelta7d = allMetrics.reduce((s, c) => s + Number((c.delta_7d || {}).followers || 0), 0);
-      const totalViews = allMetrics.reduce((s, c) => s + Number(c.views || 0), 0);
-      const todayPostsCnt = all.filter(p => p.scheduled_date === todayStr).length;
-      const postedCnt = all.filter(p => p.status === 'posted').length;
-      const approvedCnt = all.filter(p => p.status === 'approved').length;
-      const reviewCnt = all.filter(p => p.status === 'review').length;
+      // 1. 3-Tier Filter: Project -> Platform -> Page
+      const profMetrics = OV_FILTER.profileId
+        ? allMetrics.filter(m => m.profile_id === OV_FILTER.profileId)
+        : allMetrics;
+      const platMetrics = OV_FILTER.platform
+        ? profMetrics.filter(m => m.platform === OV_FILTER.platform)
+        : profMetrics;
+      const scopedMetrics = OV_FILTER.channelId
+        ? platMetrics.filter(m => m.channel_id === OV_FILTER.channelId)
+        : platMetrics;
 
-      const projRowsHtml = profiles.map(pr => {
-        const chs = (pr.channels || []).filter(c => c.active !== false);
-        const prMetrics = allMetrics.filter(m => m.profile_id === pr.id);
-        const prFols = prMetrics.reduce((s, x) => s + Number(x.followers || 0), 0);
-        const prPosts = all.filter(p => p.profile_id === pr.id);
-        const prPosted = prPosts.filter(p => p.status === 'posted').length;
-        const prToday = prPosts.filter(p => p.scheduled_date === todayStr).length;
-        const fbCnt = chs.filter(c => c.platform === 'fb').length;
-        const thCnt = chs.filter(c => c.platform === 'threads').length;
-        const tkCnt = chs.filter(c => c.platform === 'tiktok').length;
-        return `
-          <tr>
-            <td>
-              <div style="cursor:pointer;" onclick="selectShopPage('${esc(pr.id)}')">
-                <strong style="color:var(--text);font-size:13px;">📁 ${esc(pr.name)}</strong>
-                <div style="font-size:11px;color:var(--text-dim);">${fbCnt} Facebook · ${thCnt} Threads · ${tkCnt} TikTok</div>
-              </div>
-            </td>
-            <td style="text-align:right;font-weight:700;color:#60a5fa;">${_fmtMetricNum(prFols)}</td>
-            <td style="text-align:center;"><b>${prToday}</b> bài</td>
-            <td style="text-align:center;color:#6ee7b7;"><b>${prPosted}</b>/${prPosts.length}</td>
-            <td style="text-align:right;white-space:nowrap;">
-              <div style="display:inline-flex;gap:5px;">
-                ${fbCnt ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(pr.id)}','mod_fb')">📘 Facebook</button>` : ''}
-                ${thCnt ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(pr.id)}','mod_threads')">🧵 Threads</button>` : ''}
-                <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="selectShopSubtabFromSidebar('${esc(pr.id)}','channel_metrics')">📈 Chi tiết</button>
-              </div>
-            </td>
-          </tr>
-        `;
-      }).join('') || `<tr><td colspan="5" style="text-align:center;padding:24px;color:var(--text-dim);">Chưa có dự án nào.</td></tr>`;
+      const scopedPosts = allPosts.filter(p => {
+        if (OV_FILTER.profileId && p.profile_id !== OV_FILTER.profileId) return false;
+        if (OV_FILTER.platform && p.platform !== OV_FILTER.platform) return false;
+        if (OV_FILTER.channelId && p.channel_id !== OV_FILTER.channelId) return false;
+        return true;
+      });
+
+      const totalFollowers = scopedMetrics.reduce((s, c) => s + Number(c.followers || 0), 0);
+      const folDelta7d = scopedMetrics.reduce((s, c) => s + Number((c.delta_7d || {}).followers || 0), 0);
+      const totalViews = scopedMetrics.reduce((s, c) => s + Number(c.views || 0), 0);
+      const totalLikes = scopedMetrics.reduce((s, c) => s + Number(c.likes || 0), 0);
+      const postedScoped = scopedPosts.filter(p => p.status === 'posted');
+
+      // 2. Build Daily Time-Series (N days)
+      const nDays = OV_FILTER.days || 14;
+      const dateList = [];
+      for (let i = nDays - 1; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        dateList.push(d.toISOString().slice(0, 10));
+      }
+      const dailyMap = Object.fromEntries(dateList.map(d => [d, { date: d, followers: 0, views: 0, likes: 0, posts: 0, engagement: 0 }]));
+      scopedMetrics.forEach(ch => {
+        const histMap = Object.fromEntries((ch.history || []).map(h => [h.date, h]));
+        let lastF = 0, lastV = 0, lastL = 0;
+        dateList.forEach(d => {
+          if (histMap[d]) {
+            lastF = Number(histMap[d].followers || 0);
+            lastV = Number(histMap[d].views || 0);
+            lastL = Number(histMap[d].likes || 0);
+          }
+          dailyMap[d].followers += lastF;
+          dailyMap[d].views += lastV;
+          dailyMap[d].likes += lastL;
+        });
+      });
+      postedScoped.forEach(p => {
+        const d = p.scheduled_date || (p.updated_at || '').slice(0, 10);
+        if (dailyMap[d]) {
+          dailyMap[d].posts += 1;
+          dailyMap[d].engagement += Number(p.metrics_likes || 0) + Number(p.metrics_replies || 0) + Number(p.metrics_reposts || 0);
+          if (Number(p.metrics_views || 0) > 0 && dailyMap[d].views === 0) {
+            dailyMap[d].views += Number(p.metrics_views || 0);
+          }
+        }
+      });
+      const chartSeries = dateList.map(d => dailyMap[d]);
+
+      // 3. Per-Page Winning / Recommended Posts ("Bài tốt ăn đề xuất")
+      const pageAvgMap = {};
+      const chNameMap = {};
+      allMetrics.forEach(c => { chNameMap[c.channel_id] = c.channel_name || c.name || c.channel_id; });
+      profiles.forEach(pr => (pr.channels || []).forEach(c => { if (!chNameMap[c.id]) chNameMap[c.id] = c.name; }));
+
+      const scoredPosts = postedScoped.map(p => {
+        const views = Number(p.metrics_views || 0);
+        const likes = Number(p.metrics_likes || 0);
+        const replies = Number(p.metrics_replies || 0);
+        const reposts = Number(p.metrics_reposts || 0);
+        const score = views + likes * 3 + replies * 12 + reposts * 10;
+        const key = p.channel_id || `${p.profile_id}_${p.platform}`;
+        if (!pageAvgMap[key]) pageAvgMap[key] = { sumScore: 0, cnt: 0 };
+        pageAvgMap[key].sumScore += score;
+        pageAvgMap[key].cnt += 1;
+        return { ...p, _score: score, _views: views, _likes: likes, _replies: replies, _reposts: reposts, _chKey: key };
+      });
+
+      const winners = scoredPosts
+        .map(p => {
+          const avgObj = pageAvgMap[p._chKey] || { sumScore: 0, cnt: 1 };
+          const avg = avgObj.cnt > 0 ? (avgObj.sumScore / avgObj.cnt) : 0;
+          const mult = avg > 0 ? (p._score / avg) : (p._score > 0 ? 1.5 : 0);
+          return { ...p, _mult: mult, _avg: avg };
+        })
+        .sort((a, b) => b._score - a._score)
+        .slice(0, 8);
+
+      // Pillar takeaway per current scope
+      const pillarStats = {};
+      scoredPosts.forEach(p => {
+        const pl = p.pillar || 'knowledge';
+        if (!pillarStats[pl]) pillarStats[pl] = { cnt: 0, score: 0 };
+        pillarStats[pl].cnt += 1;
+        pillarStats[pl].score += p._score;
+      });
+      const bestPillar = Object.entries(pillarStats).sort((a, b) => (b[1].score / b[1].cnt) - (a[1].score / a[1].cnt))[0];
+      const PILLAR_VI = { knowledge: 'Kiến thức / Chuyên môn', before_after: 'Case Study / Kết quả', promo: 'Ưu đãi / Chốt đơn', lifestyle: 'Đời thường / Góc nhìn' };
+
+      const HEALTH_BADGE = {
+        growing: `<span class="pill" style="background:rgba(16,185,129,0.16);color:#6ee7b7;font-size:10.5px;">🟢 Đang tăng</span>`,
+        steady: `<span class="pill" style="background:rgba(59,130,246,0.16);color:#93c5fd;font-size:10.5px;">🔵 Ổn định</span>`,
+        under_posting: `<span class="pill" style="background:rgba(245,158,11,0.16);color:#fcd34d;font-size:10.5px;">🟠 Chậm đăng</span>`,
+        no_data: `<span class="pill" style="font-size:10.5px;color:var(--text-dim);">⚪ Chưa có số</span>`,
+      };
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:14px;">
+          <!-- 3-TIER FILTER BAR -->
+          <div class="home-panel" style="padding:10px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <select class="filter-select" style="padding:5px 9px;font-size:12px;" onchange="setOvFilter('profileId', this.value)">
+                <option value="">Tất cả Dự án (${profiles.length})</option>
+                ${profiles.map(pr => `<option value="${esc(pr.id)}" ${OV_FILTER.profileId === pr.id ? 'selected' : ''}>📁 ${esc(pr.name)}</option>`).join('')}
+              </select>
+              <select class="filter-select" style="padding:5px 9px;font-size:12px;" onchange="setOvFilter('platform', this.value)">
+                <option value="">Mọi Nền tảng</option>
+                <option value="fb" ${OV_FILTER.platform === 'fb' ? 'selected' : ''}>📘 Facebook</option>
+                <option value="threads" ${OV_FILTER.platform === 'threads' ? 'selected' : ''}>🧵 Threads</option>
+                <option value="tiktok" ${OV_FILTER.platform === 'tiktok' ? 'selected' : ''}>🎬 TikTok</option>
+              </select>
+              <select class="filter-select" style="padding:5px 9px;font-size:12px;max-width:240px;" onchange="setOvFilter('channelId', this.value)">
+                <option value="">Tất cả Page / Kênh (${platMetrics.length})</option>
+                ${platMetrics.map(c => `<option value="${esc(c.channel_id)}" ${OV_FILTER.channelId === c.channel_id ? 'selected' : ''}>${esc(_compactChannelName(c.channel_name || c.name, 34))}</option>`).join('')}
+              </select>
+              <select class="filter-select" style="padding:5px 9px;font-size:12px;" onchange="setOvFilter('days', this.value)">
+                <option value="7" ${nDays === 7 ? 'selected' : ''}>7 ngày</option>
+                <option value="14" ${nDays === 14 ? 'selected' : ''}>14 ngày</option>
+                <option value="30" ${nDays === 30 ? 'selected' : ''}>30 ngày</option>
+              </select>
+            </div>
+            <button type="button" class="btn-notion primary" style="padding:5px 11px;font-size:12px;" onclick="syncAllFbInsightsFromOverview()">🔄 Đồng bộ số liệu FB</button>
+          </div>
+
+          <!-- KPI CARDS -->
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:10px;">
             <div class="home-kpi-card">
-              <div class="home-kpi-label">👥 Tổng Followers Toàn Hệ Thống</div>
+              <div class="home-kpi-label">👥 Tổng Followers</div>
               <div class="home-kpi-value" style="color:#60a5fa;">${_fmtMetricNum(totalFollowers)}</div>
               <div style="font-size:11px;color:${folDelta7d >= 0 ? '#6ee7b7' : '#fca5a5'};">${folDelta7d >= 0 ? '+' : ''}${_fmtMetricNum(folDelta7d)} (7 ngày)</div>
             </div>
             <div class="home-kpi-card">
-              <div class="home-kpi-label">👀 Tổng Lượt Tiếp Cận</div>
+              <div class="home-kpi-label">👀 Lượt Tiếp Cận / Views</div>
               <div class="home-kpi-value" style="color:#c4b5fd;">${_fmtMetricNum(totalViews)}</div>
-              <div style="font-size:11px;color:var(--text-dim);">${allMetrics.length} kênh đang theo dõi</div>
+              <div style="font-size:11px;color:var(--text-dim);">${scopedMetrics.length} kênh đang theo dõi</div>
             </div>
             <div class="home-kpi-card">
-              <div class="home-kpi-label">📅 Lịch Đăng Hôm Nay (${todayStr.slice(5)})</div>
-              <div class="home-kpi-value" style="color:#fbbf24;">${todayPostsCnt} bài</div>
-              <div style="font-size:11px;color:var(--text-dim);">${reviewCnt} chờ duyệt · ${approvedCnt} sẵn sàng</div>
+              <div class="home-kpi-label">❤️ Tổng Tương Tác</div>
+              <div class="home-kpi-value" style="color:#f472b6;">${_fmtMetricNum(totalLikes)}</div>
+              <div style="font-size:11px;color:var(--text-dim);">Likes / Reactions tích lũy</div>
             </div>
             <div class="home-kpi-card">
-              <div class="home-kpi-label">✅ Tổng Đã Lên Sóng</div>
-              <div class="home-kpi-value" style="color:#6ee7b7;">${postedCnt} bài</div>
-              <div style="font-size:11px;color:var(--text-dim);">${devs.filter(d => d.is_online).length}/${devs.length} Chrome đang online</div>
+              <div class="home-kpi-label">🚀 Đã Lên Sóng</div>
+              <div class="home-kpi-value" style="color:#6ee7b7;">${postedScoped.length} bài</div>
+              <div style="font-size:11px;color:var(--text-dim);">Tổng ${scopedPosts.length} bài trong bộ lọc</div>
             </div>
           </div>
 
+          <!-- META-STYLE SMOOTH AREA CHARTS -->
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;">
+            <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong style="font-size:13.5px;color:var(--text);">📈 Tăng Trưởng Followers (${nDays} ngày)</strong>
+                <span style="font-size:11px;color:#60a5fa;">● Followers</span>
+              </div>
+              ${_buildMetaAreaChartSvg(chartSeries, [{ key: 'followers', label: 'Followers', color: '#3b82f6' }], 'flw')}
+            </div>
+            <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <strong style="font-size:13.5px;color:var(--text);">🔥 Tiếp Cận (Views) &amp; Tương Tác Bài (${nDays} ngày)</strong>
+                <div style="display:flex;gap:10px;font-size:11px;">
+                  <span style="color:#a855f7;">● Views</span>
+                  <span style="color:#10b981;">● Tương tác</span>
+                </div>
+              </div>
+              ${_buildMetaAreaChartSvg(chartSeries, [
+                { key: 'views', label: 'Views/Reach', color: '#a855f7' },
+                { key: 'engagement', label: 'Tương tác', color: '#10b981' },
+              ], 'eng')}
+            </div>
+          </div>
+
+          <!-- WINNING / RECOMMENDED POSTS PER PAGE -->
           <div class="brand-voice-card" style="padding:14px 16px;gap:10px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <strong style="font-size:14px;color:var(--text);">📈 Chỉ Số Theo Từng Dự Án &amp; Lối Tắt Vận Hành</strong>
-              <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="selectWorkspaceView('home')">📂 Mở Catalogue Dự án</button>
+              <div>
+                <strong style="font-size:14px;color:var(--text);">🏆 Đúc Kết Bài Tốt &amp; Ăn Đề Xuất Theo Từng Page</strong>
+                <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">
+                  ${bestPillar ? `Tuyến bài thắng nhất hiện tại: <b style="color:#6ee7b7;">${esc(PILLAR_VI[bestPillar[0]] || bestPillar[0])}</b> (${bestPillar[1].cnt} bài)` : 'Chưa đủ dữ liệu tương tác bài viết — bấm Đồng bộ hoặc chờ Auto-Patrol đo.'}
+                </div>
+              </div>
             </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:10px;">
+              ${winners.map((p, idx) => {
+                const isViral = p._mult >= 1.3 && p._score > 0;
+                const chTitle = chNameMap[p.channel_id] || (pMap[p.profile_id] || {}).name || p.platform.toUpperCase();
+                return `
+                  <div onclick="openSidePeek('${esc(p.id)}')" style="padding:11px 13px;border:1px solid ${isViral ? 'rgba(16,185,129,0.4)' : 'var(--border)'};border-radius:10px;background:${isViral ? 'rgba(16,185,129,0.05)' : 'rgba(255,255,255,0.02)'};cursor:pointer;display:flex;flex-direction:column;gap:6px;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                      <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                        <span class="pill ${esc(p.platform)}" style="font-size:10px;">${esc(p.platform.toUpperCase())}</span>
+                        <span style="font-size:11.5px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(_compactChannelName(chTitle, 28))}</span>
+                      </div>
+                      ${isViral
+                        ? `<span class="pill" style="background:rgba(16,185,129,0.2);color:#6ee7b7;font-size:10.5px;">🔥 Ăn đề xuất (${p._mult.toFixed(1)}x TB)</span>`
+                        : `<span class="pill" style="font-size:10.5px;">#${idx + 1} · Điểm ${p._score}</span>`}
+                    </div>
+                    <strong style="font-size:12.8px;color:var(--text);">${esc(p.ref_code || '')} ${esc(p.title || (p.caption || '').slice(0, 65))}</strong>
+                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-muted);">
+                      <span>👀 ${p._views} views · ❤️ ${p._likes} · 💬 ${p._replies} rep</span>
+                      <span>${esc(p.scheduled_date || '')}</span>
+                    </div>
+                  </div>
+                `;
+              }).join('') || `<div style="font-size:12px;color:var(--text-dim);padding:10px;">Chưa có bài đã đăng nào trong bộ lọc hiện tại.</div>`}
+            </div>
+          </div>
+
+          <!-- PER-PAGE BREAKDOWN TABLE -->
+          <div class="brand-voice-card" style="padding:14px 16px;gap:10px;">
+            <strong style="font-size:14px;color:var(--text);">📋 Chi Tiết Từng Page / Kênh (${scopedMetrics.length})</strong>
             <div class="notion-table-wrap" style="overflow-x:auto;">
               <table class="notion-table">
                 <thead>
                   <tr>
-                    <th>Dự án</th>
-                    <th style="text-align:right;">Tổng Followers</th>
-                    <th style="text-align:center;">Lịch hôm nay</th>
-                    <th style="text-align:center;">Đã đăng / Tổng</th>
-                    <th style="text-align:right;">Mở nhanh nền tảng</th>
+                    <th>Page / Kênh</th>
+                    <th>Nền tảng</th>
+                    <th style="text-align:right;">Followers</th>
+                    <th style="text-align:right;">Tăng 7d</th>
+                    <th style="text-align:right;">Views</th>
+                    <th style="text-align:center;">Bài 7d</th>
+                    <th>Tình trạng</th>
                   </tr>
                 </thead>
-                <tbody>${projRowsHtml}</tbody>
+                <tbody>
+                  ${scopedMetrics.map(c => {
+                    const d7 = Number((c.delta_7d || {}).followers || 0);
+                    return `
+                      <tr onclick="setOvFilter('channelId','${esc(c.channel_id)}')" style="cursor:pointer;">
+                        <td>
+                          <strong style="font-size:12.5px;color:var(--text);">${esc(_compactChannelName(c.channel_name || c.name, 38))}</strong>
+                          <div style="font-size:11px;color:var(--text-dim);">${esc(c.profile_name || '')}</div>
+                        </td>
+                        <td><span class="pill ${esc(c.platform)}" style="font-size:10px;">${esc((c.platform || '').toUpperCase())}</span></td>
+                        <td style="text-align:right;font-weight:700;color:#60a5fa;">${_fmtMetricNum(c.followers || 0)}</td>
+                        <td style="text-align:right;color:${d7 >= 0 ? '#6ee7b7' : '#fca5a5'};">${d7 >= 0 ? '+' : ''}${_fmtMetricNum(d7)}</td>
+                        <td style="text-align:right;">${_fmtMetricNum(c.views || 0)}</td>
+                        <td style="text-align:center;">${Number(c.posts_7d || 0)}</td>
+                        <td>${HEALTH_BADGE[c.health] || HEALTH_BADGE.no_data}</td>
+                      </tr>
+                    `;
+                  }).join('') || `<tr><td colspan="7" style="text-align:center;padding:20px;color:var(--text-dim);">Không có Page nào trong bộ lọc này.</td></tr>`}
+                </tbody>
               </table>
             </div>
           </div>
-
-          ${buildWeeklyCoverageMatrixHtml(profiles, all)}
         </div>
       `;
       refreshIcons();

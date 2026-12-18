@@ -5506,15 +5506,21 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
         except Exception as p_exc:
             patrol_scan = {"ok": False, "error": str(p_exc), "queued": []}
 
-        # 4. Sync tokenized Facebook Page comments every 15 ticks (~15 min) directly from Xeon (0 Chrome needed!)
+        # 4. Sync tokenized Facebook Page comments every 15 ticks (~15 min) & Insights every ~6h (360 ticks)
         fb_cmt_sync: dict[str, Any] = {"skipped": True}
-        if int(_SCHEDULER_RUNTIME.get("ticks_count", 0)) % 15 == 1:
+        tick_n = int(_SCHEDULER_RUNTIME.get("ticks_count", 0))
+        if tick_n % 15 == 1:
             try:
                 fb_cmt_sync = await asyncio.to_thread(hub.sync_facebook_comments_via_graph_api, "")
                 if fb_cmt_sync.get("new_comments", 0) > 0:
                     await broadcast_event("fb_comments_updated", fb_cmt_sync)
             except Exception as fc_exc:
                 fb_cmt_sync = {"ok": False, "error": str(fc_exc)}
+        if tick_n == 3 or tick_n % 360 == 3:
+            try:
+                await asyncio.to_thread(hub.sync_facebook_insights_via_graph_api, "")
+            except Exception:
+                pass
 
         # 5. Hourly housekeeping check: daily DB backup + prune stale read notifications & >48h unpicked hot threads
         if int(_SCHEDULER_RUNTIME.get("ticks_count", 0)) % 60 == 2:
