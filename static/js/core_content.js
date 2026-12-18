@@ -3903,6 +3903,141 @@ const $ = id => document.getElementById(id);
       `;
     }
 
+    function _buildShopMetaInsightsBlock(shopId) {
+      const profiles = STATE.profiles || [];
+      const allPosts = STATE.all_posts || STATE.posts || [];
+      const allMetrics = (STATE.channel_metrics && Array.isArray(STATE.channel_metrics.channels))
+        ? STATE.channel_metrics.channels : [];
+      const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
+      const plat = PERF_DIGEST_FILTER.platform || '';
+      const chId = PERF_DIGEST_FILTER.channel_id || '';
+      const nDays = PERF_DIGEST_FILTER.days || 14;
+
+      const profMetrics = allMetrics.filter(m => m.profile_id === shopId);
+      const platMetrics = plat ? profMetrics.filter(m => m.platform === plat) : profMetrics;
+      const scopedMetrics = chId ? platMetrics.filter(m => m.channel_id === chId) : platMetrics;
+      const postedScoped = allPosts.filter(p =>
+        p.profile_id === shopId && p.status === 'posted' &&
+        (!plat || p.platform === plat) && (!chId || p.channel_id === chId)
+      );
+
+      const dateList = [];
+      for (let i = nDays - 1; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(d.getDate() - i);
+        dateList.push(d.toISOString().slice(0, 10));
+      }
+      const dailyMap = Object.fromEntries(dateList.map(d => [d, { date: d, followers: 0, views: 0, engagement: 0 }]));
+      scopedMetrics.forEach(ch => {
+        const histMap = Object.fromEntries((ch.history || []).map(h => [h.date, h]));
+        let lastF = 0, lastV = 0;
+        dateList.forEach(d => {
+          if (histMap[d]) {
+            lastF = Number(histMap[d].followers || 0);
+            lastV = Number(histMap[d].views || 0);
+          }
+          dailyMap[d].followers += lastF;
+          dailyMap[d].views += lastV;
+        });
+      });
+      postedScoped.forEach(p => {
+        const d = p.scheduled_date || (p.updated_at || '').slice(0, 10);
+        if (dailyMap[d]) {
+          dailyMap[d].engagement += Number(p.metrics_likes || 0) + Number(p.metrics_replies || 0) + Number(p.metrics_reposts || 0);
+          if (Number(p.metrics_views || 0) > 0 && dailyMap[d].views === 0) dailyMap[d].views += Number(p.metrics_views || 0);
+        }
+      });
+      const chartSeries = dateList.map(d => dailyMap[d]);
+
+      const pageAvgMap = {};
+      const chNameMap = {};
+      profMetrics.forEach(c => { chNameMap[c.channel_id] = c.channel_name || c.name || c.channel_id; });
+      const scored = postedScoped.map(p => {
+        const views = Number(p.metrics_views || 0);
+        const likes = Number(p.metrics_likes || 0);
+        const replies = Number(p.metrics_replies || 0);
+        const reposts = Number(p.metrics_reposts || 0);
+        const score = views + likes * 3 + replies * 12 + reposts * 10;
+        const key = p.channel_id || `${p.profile_id}_${p.platform}`;
+        if (!pageAvgMap[key]) pageAvgMap[key] = { sumScore: 0, cnt: 0 };
+        pageAvgMap[key].sumScore += score;
+        pageAvgMap[key].cnt += 1;
+        return { ...p, _score: score, _views: views, _likes: likes, _replies: replies, _chKey: key };
+      });
+      const winners = scored.map(p => {
+        const avgObj = pageAvgMap[p._chKey] || { sumScore: 0, cnt: 1 };
+        const avg = avgObj.cnt > 0 ? (avgObj.sumScore / avgObj.cnt) : 0;
+        const mult = avg > 0 ? (p._score / avg) : (p._score > 0 ? 1.5 : 0);
+        return { ...p, _mult: mult };
+      }).sort((a, b) => b._score - a._score).slice(0, 6);
+
+      return `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 12px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:10px;">
+          <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
+            <strong style="font-size:12.5px;color:var(--text);">📊 Lọc Biểu Đồ:</strong>
+            <select class="filter-select" style="padding:4px 8px;font-size:12px;" onchange="PERF_DIGEST_FILTER.platform=this.value;PERF_DIGEST_FILTER.channel_id='';renderShopMetricsView()">
+              <option value="">Tất cả Nền tảng</option>
+              <option value="fb" ${plat === 'fb' ? 'selected' : ''}>📘 Facebook</option>
+              <option value="threads" ${plat === 'threads' ? 'selected' : ''}>🧵 Threads</option>
+              <option value="tiktok" ${plat === 'tiktok' ? 'selected' : ''}>🎬 TikTok</option>
+            </select>
+            <select class="filter-select" style="padding:4px 8px;font-size:12px;max-width:230px;" onchange="PERF_DIGEST_FILTER.channel_id=this.value;renderShopMetricsView()">
+              <option value="">Tất cả Page (${platMetrics.length})</option>
+              ${platMetrics.map(c => `<option value="${esc(c.channel_id)}" ${chId === c.channel_id ? 'selected' : ''}>${esc(_compactChannelName(c.channel_name || c.name, 34))}</option>`).join('')}
+            </select>
+            <select class="filter-select" style="padding:4px 8px;font-size:12px;" onchange="PERF_DIGEST_FILTER.days=Number(this.value||14);renderShopMetricsView()">
+              <option value="7" ${nDays === 7 ? 'selected' : ''}>7 ngày</option>
+              <option value="14" ${nDays === 14 ? 'selected' : ''}>14 ngày</option>
+              <option value="30" ${nDays === 30 ? 'selected' : ''}>30 ngày</option>
+            </select>
+          </div>
+          <button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="syncAllFbInsightsFromOverview()">🔄 Đồng bộ FB</button>
+        </div>
+
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;">
+          <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="font-size:13px;color:var(--text);">📈 Tăng Trưởng Followers (${nDays} ngày)</strong>
+              <span style="font-size:11px;color:#60a5fa;">● Followers</span>
+            </div>
+            ${_buildMetaAreaChartSvg(chartSeries, [{ key: 'followers', label: 'Followers', color: '#3b82f6' }], 'shop_flw')}
+          </div>
+          <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="font-size:13px;color:var(--text);">🔥 Views &amp; Tương Tác Bài (${nDays} ngày)</strong>
+              <div style="display:flex;gap:10px;font-size:11px;">
+                <span style="color:#a855f7;">● Views</span>
+                <span style="color:#10b981;">● Tương tác</span>
+              </div>
+            </div>
+            ${_buildMetaAreaChartSvg(chartSeries, [{ key: 'views', label: 'Views', color: '#a855f7' }, { key: 'engagement', label: 'Tương tác', color: '#10b981' }], 'shop_eng')}
+          </div>
+        </div>
+
+        <div class="brand-voice-card" style="padding:14px 16px;gap:10px;">
+          <strong style="font-size:13.5px;color:var(--text);">🏆 Bài Tốt &amp; Ăn Đề Xuất Theo Từng Page</strong>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:9px;">
+            ${winners.map((p, idx) => {
+              const isViral = p._mult >= 1.3 && p._score > 0;
+              const chTitle = chNameMap[p.channel_id] || (pMap[p.profile_id] || {}).name || p.platform.toUpperCase();
+              return `
+                <div onclick="openSidePeek('${esc(p.id)}')" style="padding:10px 12px;border:1px solid ${isViral ? 'rgba(16,185,129,0.4)' : 'var(--border)'};border-radius:10px;background:${isViral ? 'rgba(16,185,129,0.05)' : 'rgba(255,255,255,0.02)'};cursor:pointer;display:flex;flex-direction:column;gap:5px;">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                    <span class="pill ${esc(p.platform)}" style="font-size:10px;">${esc(_compactChannelName(chTitle, 24))}</span>
+                    ${isViral
+                      ? `<span class="pill" style="background:rgba(16,185,129,0.2);color:#6ee7b7;font-size:10.5px;">🔥 Ăn đề xuất (${p._mult.toFixed(1)}x TB)</span>`
+                      : `<span class="pill" style="font-size:10.5px;">#${idx + 1} · Điểm ${p._score}</span>`}
+                  </div>
+                  <strong style="font-size:12.5px;color:var(--text);">${esc(p.ref_code || '')} ${esc(p.title || (p.caption || '').slice(0, 60))}</strong>
+                  <div style="font-size:11px;color:var(--text-muted);">👀 ${p._views} views · ❤️ ${p._likes} · 💬 ${p._replies} rep</div>
+                </div>
+              `;
+            }).join('') || `<div style="font-size:12px;color:var(--text-dim);">Chưa có bài đã đăng trong bộ lọc này.</div>`}
+          </div>
+        </div>
+      `;
+    }
+
     function renderShopMetricsView() {
       const shop = (STATE.profiles || []).find(x => x.id === CURRENT_PAGE);
       if (!shop) return;
@@ -4055,6 +4190,8 @@ const $ = id => document.getElementById(id);
               <div class="kpi-sub">${underPostingCnt ? 'Đăng < 2 bài trong 7 ngày qua' : 'Tất cả kênh đều giữ nhịp tốt'}</div>
             </div>
           </div>
+
+          ${_buildShopMetaInsightsBlock(shop.id)}
 
           ${groupedBlocks.join('') || `
             <div class="brand-voice-card" style="text-align:center;padding:36px;color:var(--text-muted);">
