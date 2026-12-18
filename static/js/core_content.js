@@ -3974,14 +3974,8 @@ const $ = id => document.getElementById(id);
       return `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 12px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:10px;">
           <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
-            <strong style="font-size:12.5px;color:var(--text);">📊 Lọc Biểu Đồ:</strong>
-            <select class="filter-select" style="padding:4px 8px;font-size:12px;" onchange="PERF_DIGEST_FILTER.platform=this.value;PERF_DIGEST_FILTER.channel_id='';renderShopMetricsView()">
-              <option value="">Tất cả Nền tảng</option>
-              <option value="fb" ${plat === 'fb' ? 'selected' : ''}>📘 Facebook</option>
-              <option value="threads" ${plat === 'threads' ? 'selected' : ''}>🧵 Threads</option>
-              <option value="tiktok" ${plat === 'tiktok' ? 'selected' : ''}>🎬 TikTok</option>
-            </select>
-            <select class="filter-select" style="padding:4px 8px;font-size:12px;max-width:230px;" onchange="PERF_DIGEST_FILTER.channel_id=this.value;renderShopMetricsView()">
+            <strong style="font-size:12.5px;color:var(--text);">📊 Biểu đồ ${esc((_PLAT_META[plat] || { label: plat.toUpperCase() }).label)}:</strong>
+            <select class="filter-select" style="padding:4px 8px;font-size:12px;max-width:240px;" onchange="PERF_DIGEST_FILTER.channel_id=this.value;renderShopMetricsView()">
               <option value="">Tất cả Page (${platMetrics.length})</option>
               ${platMetrics.map(c => `<option value="${esc(c.channel_id)}" ${chId === c.channel_id ? 'selected' : ''}>${esc(_compactChannelName(c.channel_name || c.name, 34))}</option>`).join('')}
             </select>
@@ -3991,7 +3985,7 @@ const $ = id => document.getElementById(id);
               <option value="30" ${nDays === 30 ? 'selected' : ''}>30 ngày</option>
             </select>
           </div>
-          <button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="syncAllFbInsightsFromOverview()">🔄 Đồng bộ FB</button>
+          ${plat === 'fb' ? `<button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="syncAllFbInsightsFromOverview()">🔄 Đồng bộ FB</button>` : ''}
         </div>
 
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;">
@@ -4042,9 +4036,19 @@ const $ = id => document.getElementById(id);
       const shop = (STATE.profiles || []).find(x => x.id === CURRENT_PAGE);
       if (!shop) return;
       const mount = $('dbViewMount');
-      const allMetrics = (STATE.channel_metrics && Array.isArray(STATE.channel_metrics.channels))
+      const allShopMetrics = (STATE.channel_metrics && Array.isArray(STATE.channel_metrics.channels))
         ? STATE.channel_metrics.channels.filter(c => c.profile_id === shop.id)
         : [];
+      const availPlats = _PLAT_ORDER.filter(pl => allShopMetrics.some(c => c.platform === pl));
+      if (!PERF_DIGEST_FILTER.platform || (availPlats.length && !availPlats.includes(PERF_DIGEST_FILTER.platform))) {
+        PERF_DIGEST_FILTER.platform = availPlats[0] || 'fb';
+        PERF_DIGEST_FILTER.channel_id = '';
+      }
+      const activePlat = PERF_DIGEST_FILTER.platform;
+      const platOnlyMetrics = allShopMetrics.filter(c => c.platform === activePlat);
+      const allMetrics = PERF_DIGEST_FILTER.channel_id
+        ? platOnlyMetrics.filter(c => c.channel_id === PERF_DIGEST_FILTER.channel_id)
+        : platOnlyMetrics;
       const devs = STATE.devices || [];
       const dMap = Object.fromEntries(devs.map(d => [d.device_id, d]));
 
@@ -4149,22 +4153,24 @@ const $ = id => document.getElementById(id);
         `);
       }
 
+      const platTabsHtml = availPlats.map(pl => {
+        const pm = _PLAT_META[pl] || { label: pl.toUpperCase(), ico: '📱' };
+        const cnt = allShopMetrics.filter(c => c.platform === pl).length;
+        const isAct = activePlat === pl;
+        return `<button type="button" class="cat-plat-pill ${isAct ? 'active' : ''}" onclick="PERF_DIGEST_FILTER.platform='${pl}';PERF_DIGEST_FILTER.channel_id='';renderShopMetricsView()"><span>${pm.ico}</span><span>${esc(pm.label)}</span><span class="cnt">${cnt}</span></button>`;
+      }).join('');
+
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:14px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:#131622;border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;">
-            <div>
-              <strong style="font-size:14.5px;color:var(--text);">📈 Theo Dõi Chỉ Số &amp; Sức Khỏe Các Page Hằng Ngày</strong>
-              <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
-                Chrome Extension tự động ghi nhận chỉ số mỗi ngày khi mở tab MXH (${trackedCnt}/${allMetrics.length} kênh đã có dữ liệu). Anti đọc trực tiếp bảng này qua <code>hub_get_channel_metrics</code> để tối ưu tuyến bài.
-              </div>
+          <!-- PLATFORM TABS + COMPACT ACTIONS -->
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div class="cat-plat-bar" style="margin:0;padding:4px 8px;">
+              <span class="ov-strip-label">NỀN TẢNG</span>
+              ${platTabsHtml || '<span style="font-size:12px;color:var(--text-dim);">Chưa có kênh</span>'}
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn-notion" onclick="openManualMetricsModal('${esc(shop.id)}', '')">
-                ✏️ Nhập / Chốt số tay
-              </button>
-              <button type="button" class="btn-notion primary" onclick="triggerChromeMetricsScrape('${esc(shop.id)}')">
-                🔄 Quét chỉ số mới từ Chrome
-              </button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="btn-notion" style="padding:5px 10px;font-size:12px;" onclick="openManualMetricsModal('${esc(shop.id)}', '')">✏️ Nhập số tay</button>
+              <button type="button" class="btn-notion" style="padding:5px 10px;font-size:12px;" onclick="triggerChromeMetricsScrape('${esc(shop.id)}')">🔄 Quét Chrome</button>
             </div>
           </div>
 
