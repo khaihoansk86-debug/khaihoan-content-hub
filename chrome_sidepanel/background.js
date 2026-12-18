@@ -648,6 +648,18 @@ async function executeRemoteCommand(cmd, cfg) {
     return await openGeminiForThreadsChannel(cfg, payload);
   }
 
+  if (action === "open_gemini_quickstart") {
+    return await openGeminiQuickStart(cfg, payload);
+  }
+
+  if (action === "gemini_send_prompt") {
+    return await sendPromptToGeminiTab(payload);
+  }
+
+  if (action === "read_gemini_response") {
+    return await readGeminiResponseTab(payload);
+  }
+
   if (action === "read_page") {
     try {
       return await sendTabMessage(targetTabId, { action: "READ_PAGE", payload });
@@ -679,6 +691,7 @@ async function executeRemoteCommand(cmd, cfg) {
     const delegated = new Set([
       "view_page", "inspect_dom", "scrape_comments", "scrape_hot_feed", "reply_comment",
       "scrape_post_metrics", "patrol_threads_round", "gemini_publish_to_threads", "open_gemini_for_threads",
+      "open_gemini_quickstart", "gemini_send_prompt", "read_gemini_response",
       "check_scheduled_posts", "schedule_post",
       "deep_scan_channels", "scrape_notifications", "switch_channel"
     ]);
@@ -1233,6 +1246,201 @@ async function openGeminiForThreadsChannel(cfg, opts = {}) {
   };
 }
 
+async function resolveGeminiTabId(preferredTabId) {
+  if (preferredTabId) {
+    const t = await chrome.tabs.get(preferredTabId).catch(() => null);
+    if (t && /gemini\.google\.com/i.test(t.url || "")) return t.id;
+  }
+  const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (active?.url && /gemini\.google\.com/i.test(active.url)) return active.id;
+  const gemTabs = await chrome.tabs.query({ url: ["*://gemini.google.com/*"] });
+  if (gemTabs.length) return gemTabs[gemTabs.length - 1].id;
+  return null;
+}
+
+async function readGeminiResponseTab(opts = {}) {
+  const tabId = await resolveGeminiTabId(opts.tab_id);
+  if (!tabId) {
+    return { ok: false, error: "Không tìm thấy tab Gemini Web (gemini.google.com) nào đang mở." };
+  }
+  await ensureTabDriversInjected(tabId, ["drivers/common.js", "drivers/gemini.js", "content.js"]);
+  const res = await sendTabMessage(tabId, {
+    action: "READ_GEMINI_RESPONSE",
+    payload: {
+      all_turns: Boolean(opts.all_turns),
+      last_n: Number(opts.last_n) || 1,
+      max_chars: Number(opts.max_chars) || 120000,
+    },
+  });
+  return { ...(res || { ok: false, error: "Không đọc được phản hồi từ Gemini." }), tab_id: tabId };
+}
+
+async function sendPromptToGeminiTab(opts = {}) {
+  const prompt = String(opts.prompt || "").trim();
+  if (!prompt) return { ok: false, error: "Thiếu nội dung prompt gửi sang Gemini." };
+
+  const stored = await chrome.storage.local.get("ch_gemini_gem_url");
+  const savedGemUrl = String(stored.ch_gemini_gem_url || "").trim();
+  const targetUrl = String(opts.url || opts.gem_url || savedGemUrl || "https://gemini.google.com/app?hl=en").trim();
+
+  let tabId = null;
+  let openedNew = false;
+  if (!opts.new_tab) {
+    tabId = await resolveGeminiTabId(opts.tab_id);
+  }
+  if (tabId) {
+    const cur = await chrome.tabs.get(tabId).catch(() => null);
+    await chrome.tabs.update(tabId, { active: true }).catch(() => {});
+    if (cur?.windowId) await chrome.windows.update(cur.windowId, { focused: true }).catch(() => {});
+    await waitMs(450);
+  } else {
+    const created = await chrome.tabs.create({ url: targetUrl, active: true });
+    tabId = created.id;
+    openedNew = true;
+    await waitForTabComplete(tabId, 16000);
+    await waitMs(2300);
+  }
+
+  await ensureTabDriversInjected(tabId, ["drivers/common.js", "drivers/gemini.js", "content.js"]);
+  const fillRes = await sendTabMessage(tabId, {
+    action: "GEMINI_FILL_PROMPT",
+    payload: {
+      prompt,
+      auto_submit: opts.auto_submit !== false,
+    },
+  });
+
+  const finalTab = await chrome.tabs.get(tabId).catch(() => null);
+  return {
+    ok: Boolean(fillRes?.ok),
+    submitted: Boolean(fillRes?.submitted),
+    opened_new: openedNew,
+    tab_id: tabId,
+    url: finalTab?.url || fillRes?.url || targetUrl,
+    prompt_len: fillRes?.prompt_len || prompt.length,
+    inserted_len: fillRes?.inserted_len || 0,
+    error: fillRes?.error || "",
+  };
+}
+
+async function openGeminiQuickStart(cfg, opts = {}) {
+  const safeCfg = cfg || (await getCfg()) || { hub_url: "http://127.0.0.1:8896", auth_token: "" };
+  const mode = String(opts.mode || "fb_plan").trim().toLowerCase();
+
+  // Pull live project/channels fast from Mac Shadow DB (:8897) first (<30ms), fallback Xeon
+  let profiles = [];
+  try {
+    const lr = await fetch("http://127.0.0.1:8897/_local/hub/state", { cache: "no-store", signal: AbortSignal.timeout ? AbortSignal.timeout(2000) : undefined });
+    if (lr.ok) {
+      const lst = await lr.json();
+      profiles = lst.profiles || [];
+    }
+  } catch (_) {}
+  if (!profiles.length) {
+    try {
+      const base = (safeCfg.hub_url || "http://127.0.0.1:8896").replace(/\/+$/, "");
+      const sr = await fetch(`${base}/api/state`, {
+        headers: safeCfg.auth_token ? { Authorization: `Bearer ${safeCfg.auth_token}` } : {},
+        signal: AbortSignal.timeout ? AbortSignal.timeout(4500) : undefined,
+      });
+      if (sr.ok) {
+        const st = await sr.json();
+        profiles = st.profiles || [];
+      }
+    } catch (_) {}
+  }
+
+  const prof = profiles.find(p => p.id === (opts.profile_id || safeCfg.bound_profile_id || "khai_hoan")) || profiles[0] || { id: "khai_hoan", name: "Khải Hoàn Skincare & Spa", channels: [] };
+  const fbPages = (prof.channels || []).filter(c => c.platform === "fb" && c.active !== false);
+  const thPages = (prof.channels || []).filter(c => c.platform === "threads" && c.active !== false);
+
+  const fbListText = fbPages.length
+    ? fbPages.map((c, idx) => `${idx + 1}. \`${c.id}\` — ${c.name}${c.has_token ? " (API Token tự đăng)" : " (Chrome)"}`).join("\n")
+    : [
+        "1. `ch_fb_khsk_pt` — Nhà thuốc Khải Hoàn Skincare - Chăm sóc da chuẩn y khoa Phan Thiết",
+        "2. `ch_fb_clinic` — Nhà thuốc Khải Hoàn Skincare - Chăm sóc da chuẩn y khoa Spa Clinic",
+        "3. `ch_fb_derma` — Dược mỹ phẩm-Khải Hoàn Derma",
+        "4. `ch_fb_nhathuoc_pt` — Nhà thuốc Khải Hoàn Phan Thiết",
+      ].join("\n");
+
+  const thListText = thPages.length
+    ? thPages.map(c => `- \`${c.id}\` — ${c.name}`).join("\n")
+    : "- `ch_threads_khsk` — @nhathuockhaihoan.skincare";
+
+  const todayIso = new Date().toISOString().slice(0, 10);
+  let prompt = "";
+  let modeLabel = "Kế hoạch FB";
+
+  if (mode === "threads") {
+    modeLabel = "Săn Trend & Threads";
+    prompt = [
+      `🚀 BẮT ĐẦU PHIÊN LÀM VIỆC THREADS — ${prof.name} (Ngày ${todayIso})`,
+      "",
+      "Kênh Threads phụ trách:",
+      thListText,
+      "",
+      "QUY TẮC VẬN HÀNH PHIÊN NÀY (BẮT BUỘC):",
+      "1. KHÔNG gọi lệnh MCP ghi bài vào Hub (tránh popup hỏi quyền & ẩn chữ) và KHÔNG tự vẽ ảnh AI. Anti máy Mac sẽ trực tiếp đọc bài từ khung chat này, lọc/xử lý ảnh thật từ kho Eagle và đẩy lên Hub.",
+      "2. NHỊP 1 (BÀN TREND & GÓC ĐÁNH TRƯỚC): Chưa viết bài vội! Hãy đề xuất 4–5 góc/nỗi đau skincare/da liễu đang nóng hôm nay hợp thuật toán Interest Graph của Threads (câu mở đầu đánh thẳng vào nỗi đau thật, chuỗi 2–3 tầng giữ chân, gắn đúng 1 Topic Tag không dấu #), rồi DỪNG LẠI hỏi tôi chốt góc + giọng văn.",
+      "3. NHỊP 2 (SAU KHI TÔI CHỐT): Viết NGUYÊN VĂN ra khung chat theo từng Tầng (mỗi tầng <480 ký tự, không lặp Tầng 1 vào Tầng 2) + 1 dòng `PHOTO_BRIEF:` mô tả ảnh thật cần Anti lấy từ Eagle.",
+      "",
+      "Bắt đầu Nhịp 1 ngay: gợi ý 4–5 góc Threads nóng hôm nay và hỏi tôi chọn hướng đánh!",
+    ].join("\n");
+  } else if (mode === "fb_threads") {
+    modeLabel = "Tổng hợp FB + Threads";
+    prompt = [
+      `⚡ BẮT ĐẦU PHIÊN LÀM VIỆC TỔNG HỢP (FACEBOOK + THREADS) — ${prof.name} (Ngày ${todayIso})`,
+      "",
+      "Danh sách Fanpage Facebook:",
+      fbListText,
+      "Kênh Threads:",
+      thListText,
+      "",
+      "QUY TẮC VẬN HÀNH CHUẨN 2 NHỊP (BẮT BUỘC):",
+      "1. KHÔNG gọi lệnh MCP ghi bài vào Hub (tránh popup hỏi quyền & giấu chữ) và KHÔNG tự vẽ ảnh AI. Sau khi tôi và bạn chốt xong, tôi sẽ gọi Anti máy Mac vào đọc thẳng khung chat này để đưa lên Hub + tự lọc & xử lý ảnh thật từ kho Eagle.",
+      "2. NHỊP 1 (HỌP KẾ HOẠCH & VĂN PHONG): KHÔNG tự viết bài ngay! Trước tiên hãy hỏi nhanh tôi 3 câu cốt lõi (dịch vụ/sản phẩm mũi nhọn đợt này, ưu đãi/case thực tế muốn lồng, và tông giọng mong muốn cho từng Page + Threads) đồng thời gợi ý khung chủ đề phân vai riêng để các Page KHÔNG bị trùng văn mẫu.",
+      "3. Khi chốt bảng kế hoạch, xuất dạng Bảng Markdown rõ cột: `| Ngày | Giờ | channel_id | Nền tảng | Trụ cột | Tiêu đề / Góc đánh | Nỗi đau & CTA |` để Anti đọc đưa lên Hub chính xác 100%.",
+      "",
+      "Bắt đầu Nhịp 1: vào tư thế họp kế hoạch với tôi ngay!",
+    ].join("\n");
+  } else {
+    modeLabel = "Họp Kế hoạch FB";
+    prompt = [
+      `📘 BẮT ĐẦU PHIÊN LẬP KẾ HOẠCH FACEBOOK — ${prof.name} (Ngày ${todayIso})`,
+      "",
+      "Danh sách Fanpage phụ trách (MỖI PAGE 1 NHÂN VẬT & GÓC NHÌN RIÊNG — CẤM XÀO CHUNG VĂN MẪU):",
+      fbListText,
+      "",
+      "Định vị nhân vật từng Page:",
+      "- `ch_fb_khsk_pt`: Dược sĩ gần gũi khách địa phương Phan Thiết, chuyện chăm da thực tế nắng gió biển.",
+      "- `ch_fb_clinic`: Chuyên nghiệp chuẩn y khoa Clinic — soi da, quy trình vô khuẩn, phác đồ & ca thực tế.",
+      "- `ch_fb_derma`: Chuyên sâu hoạt chất dược mỹ phẩm — bóc tách BHA/Retinol/B5/Ceramide/Peel, so sánh & routine.",
+      "- `ch_fb_nhathuoc_pt`: Dược sĩ đứng quầy tại 01 Vạn Thuỷ Tú, Phan Thiết (Hotline 0964.787.144) — hỏi-đáp, cảnh báo sai lầm tại nhà.",
+      "",
+      "QUY TẮC VẬN HÀNH PHIÊN NÀY (BẮT BUỘC):",
+      "1. KHÔNG gọi lệnh MCP ghi bài vào Hub (tránh popup hỏi quyền & ẩn chữ) và KHÔNG tự vẽ ảnh AI. Sau khi tôi và bạn chốt xong, tôi sẽ gọi Anti máy Mac vào đọc thẳng khung chat này để đẩy toàn bộ kế hoạch lên Hub, rồi chia lô viết bài + xử lý ảnh thật từ Eagle.",
+      "2. NHỊP 1 (HỌP KẾ HOẠCH TRƯỚC — CẤM VIẾT BÀI NGAY): Hãy hỏi tôi mục tiêu tháng/tuần này (số bài/page, dịch vụ mũi nhọn, ưu đãi/sự kiện, tông giọng muốn nhấn) và gợi ý 3–4 trụ cột chủ đề nóng để hai bên bàn chốt trước.",
+      "3. Khi chốt xong kế hoạch, xuất Bảng Markdown gọn đầy đủ cột: `| Ngày (YYYY-MM-DD) | Giờ | channel_id | Trụ cột | Tiêu đề / Góc đánh | Ghi chú nỗi đau & CTA |` để Anti hút thẳng lên Hub làm các thẻ draft.",
+      "",
+      "Bắt đầu Nhịp 1: chào gọn và bắt đầu họp kế hoạch tháng/tuần với tôi ngay!",
+    ].join("\n");
+  }
+
+  const sendRes = await sendPromptToGeminiTab({
+    new_tab: true,
+    url: opts.gem_url || "",
+    prompt: opts.custom_prompt || prompt,
+    auto_submit: opts.auto_submit !== false,
+  });
+
+  return {
+    ...sendRes,
+    mode,
+    mode_label: modeLabel,
+    profile_id: prof.id,
+  };
+}
+
 async function publishFromGeminiToThreads(cfg, opts = {}) {
   // 1. Locate Gemini Web tab (active tab first, else any open gemini.google.com tab)
   let gemTabId = opts.gemini_tab_id;
@@ -1760,6 +1968,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .then(cfg => openGeminiForThreadsChannel(cfg, msg.payload || {}))
       .then(res => sendResponse(res))
       .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg?.action === "OPEN_GEMINI_QUICKSTART") {
+    getCfg()
+      .then(cfg => openGeminiQuickStart(cfg, msg.payload || {}))
+      .then(res => sendResponse(res))
+      .catch(err => sendResponse({ ok: false, error: err?.message || String(err) }));
+    return true;
+  }
+  if (msg?.action === "GET_GEMINI_GEM_URL") {
+    chrome.storage.local.get("ch_gemini_gem_url").then(s => sendResponse({ ok: true, url: s.ch_gemini_gem_url || "" }));
+    return true;
+  }
+  if (msg?.action === "SAVE_GEMINI_GEM_URL") {
+    const cleanUrl = String(msg.url || "").trim();
+    chrome.storage.local.set({ ch_gemini_gem_url: cleanUrl }).then(() => sendResponse({ ok: true, url: cleanUrl }));
     return true;
   }
   if (msg?.action === "GEMINI_TO_THREADS_NOW") {

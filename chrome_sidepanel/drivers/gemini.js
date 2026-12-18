@@ -269,6 +269,122 @@
     };
   }
 
+  function htmlTableToMarkdown(tableEl) {
+    const rows = [...tableEl.querySelectorAll("tr")];
+    if (!rows.length) return "";
+    const matrix = rows.map(tr =>
+      [...tr.querySelectorAll("th, td")].map(cell =>
+        (cell.innerText || cell.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "\\|").trim()
+      )
+    ).filter(r => r.some(Boolean));
+    if (!matrix.length) return "";
+    const colCount = Math.max(...matrix.map(r => r.length));
+    const norm = matrix.map(r => {
+      const copy = r.slice();
+      while (copy.length < colCount) copy.push("");
+      return copy;
+    });
+    const out = [
+      "| " + norm[0].join(" | ") + " |",
+      "| " + norm[0].map(() => "---").join(" | ") + " |",
+      ...norm.slice(1).map(r => "| " + r.join(" | ") + " |"),
+    ];
+    return out.join("\n");
+  }
+
+  function extractCleanResponseText(turnEl) {
+    if (!turnEl) return { text: "", tables: [] };
+    // Prefer the markdown body container inside <model-response> so UI buttons/chrome are excluded
+    const contentRoot =
+      turnEl.querySelector(".markdown, .model-response-text, message-content .markdown, message-content") ||
+      turnEl;
+    const clone = contentRoot.cloneNode(true);
+    // Strip Gemini UI chrome (tool chips, feedback buttons, copy buttons, thinking toggles, sr-only)
+    clone.querySelectorAll(
+      "button, mat-icon, svg, script, style, .response-footer, .feedback-buttons, .table-footer, .export-sheets-button, .cdk-visually-hidden, [aria-hidden='true']"
+    ).forEach(n => n.remove());
+
+    // Convert HTML <table> blocks in-place into clean Markdown pipe tables before reading innerText
+    const tables = [];
+    clone.querySelectorAll("table").forEach(tbl => {
+      const md = htmlTableToMarkdown(tbl);
+      if (md) {
+        tables.push(md);
+        const pre = document.createElement("pre");
+        pre.textContent = "\n" + md + "\n";
+        tbl.replaceWith(pre);
+      }
+    });
+
+    const rawText = (clone.innerText || clone.textContent || "")
+      .replace(/\r/g, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim();
+    return { text: rawText, tables };
+  }
+
+  function isGeminiGenerating() {
+    const stopSelectors = [
+      'button[aria-label*="Stop" i]',
+      'button[aria-label*="Dừng" i]',
+      'button.stop-button',
+      '[data-test-id="stop-button"]',
+    ];
+    for (const sel of stopSelectors) {
+      const b = document.querySelector(sel);
+      if (b && !b.disabled && (!C.isVisibleEl || C.isVisibleEl(b))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function readLatestResponse(opts = {}) {
+    const maxChars = Math.min(Math.max(Number(opts.max_chars) || 120000, 1000), 250000);
+    const allTurns = Boolean(opts.all_turns);
+    const lastN = Math.min(Math.max(Number(opts.last_n) || 1, 1), 20);
+    const turns = findModelTurnElements();
+    const generating = isGeminiGenerating();
+
+    if (!turns.length) {
+      return {
+        ok: false,
+        error: "Chưa tìm thấy phản hồi nào của Gemini trong tab này.",
+        url: window.location.href,
+        title: document.title,
+        total_turns: 0,
+        is_generating: generating,
+      };
+    }
+
+    const selected = allTurns ? turns : turns.slice(-lastN);
+    const blocks = [];
+    const allTables = [];
+    selected.forEach((el, idx) => {
+      const parsed = extractCleanResponseText(el);
+      if (parsed.text) {
+        blocks.push(selected.length > 1 ? `=== TURN ${turns.length - selected.length + idx + 1} ===\n${parsed.text}` : parsed.text);
+      }
+      if (parsed.tables.length) allTables.push(...parsed.tables);
+    });
+
+    const fullText = blocks.join("\n\n").trim();
+    const truncated = fullText.length > maxChars;
+    return {
+      ok: Boolean(fullText),
+      platform: "gemini",
+      url: window.location.href,
+      title: document.title,
+      total_turns: turns.length,
+      returned_turns: selected.length,
+      is_generating: generating,
+      char_count: fullText.length,
+      truncated,
+      text: truncated ? fullText.slice(0, maxChars) : fullText,
+      tables_markdown: allTables,
+    };
+  }
+
   async function fillPromptAndSend({ prompt, auto_submit = true } = {}) {
     const text = String(prompt || "").trim();
     if (!text) return { ok: false, error: "Thiếu nội dung prompt." };
@@ -276,6 +392,7 @@
     const boxSelectors = [
       'div[aria-label="Enter a prompt for Gemini"]',
       'div[aria-label*="Enter a prompt" i]',
+      'div[aria-label*="Hỏi Gemini" i]',
       'div[aria-label*="câu lệnh" i]',
       'rich-textarea div[role="textbox"][contenteditable="true"]',
       'rich-textarea div[contenteditable="true"]',
@@ -284,7 +401,7 @@
 
     let box = null;
     const start = Date.now();
-    while (Date.now() - start < 9000) {
+    while (Date.now() - start < 12000) {
       for (const sel of boxSelectors) {
         const el = document.querySelector(sel);
         if (el && (!C.isVisibleEl || C.isVisibleEl(el))) {
@@ -300,19 +417,44 @@
       return { ok: false, error: "Không tìm thấy ô nhập prompt trên Gemini Web." };
     }
 
+    // Focus robustly inside rich-textarea before inserting multiline prompt
+    box.scrollIntoView({ behavior: "instant", block: "center" });
+    box.click();
     box.focus();
-    await C.waitMs(150);
-    const inserted = document.execCommand("insertText", false, text);
-    if (!inserted || !(box.innerText || "").trim()) {
+    await C.waitMs(200);
+
+    // Clear any stale placeholder text & select contents
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(box);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch (_) {}
+
+    let inserted = false;
+    try {
+      inserted = document.execCommand("insertText", false, text);
+    } catch (_) {}
+
+    const currentLen = (box.innerText || box.textContent || "").trim().length;
+    if (!inserted || currentLen < Math.min(text.length, 12)) {
+      if (C.injectCaptionText) {
+        await C.injectCaptionText(text, [boxSelectors[0], 'div[role="textbox"][contenteditable="true"]']);
+      }
+    }
+    if ((box.innerText || box.textContent || "").trim().length < Math.min(text.length, 12)) {
       box.textContent = text;
       box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
       box.dispatchEvent(new Event("change", { bubbles: true }));
     }
 
+    await C.waitMs(350);
     let submitted = false;
     if (auto_submit) {
       const sendSelectors = [
         'button[aria-label="Send message"]',
+        'button[aria-label="Gửi tin nhắn"]',
         'button[aria-label*="Send" i]',
         'button[aria-label*="Gửi" i]',
         'button.send-button',
@@ -320,7 +462,7 @@
       ];
       const waitStart = Date.now();
       let sendBtn = null;
-      while (Date.now() - waitStart < 3500) {
+      while (Date.now() - waitStart < 4500) {
         for (const sel of sendSelectors) {
           const b = document.querySelector(sel);
           if (b && !b.disabled && b.getAttribute("aria-disabled") !== "true" && (!C.isVisibleEl || C.isVisibleEl(b))) {
@@ -336,19 +478,26 @@
         else sendBtn.click();
         submitted = true;
       } else {
-        // Fallback: dispatch Enter key on textbox
+        box.focus();
         box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
         submitted = true;
       }
     }
 
-    return { ok: true, submitted, prompt_len: text.length, url: window.location.href };
+    return {
+      ok: true,
+      submitted,
+      prompt_len: text.length,
+      inserted_len: (box.innerText || box.textContent || "").trim().length,
+      url: window.location.href,
+    };
   }
 
   window.CHDrivers.gemini = {
     detectAccountName,
     parseThreadsDraftFromText,
     extractLatestDraft,
+    readLatestResponse,
     fillPromptAndSend,
   };
 })();

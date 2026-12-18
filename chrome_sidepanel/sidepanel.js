@@ -637,15 +637,15 @@ $("btnSyncNow").onclick = async () => {
   refreshServerLiveSummary();
 };
 
-// 1-CLICK OPEN GEMINI WEB PRIMED FOR SPECIFIC THREADS CHANNEL
-function triggerOpenGeminiForThreads(payload, btnEl, defaultLabel) {
+// 1-CLICK QUICK-START GEMINI WEB (FB PLAN / THREADS / BOTH + OPTIONAL SAVED GEM URL)
+function triggerOpenGeminiQuickStart(mode, btnEl, defaultLabel) {
   if (btnEl) {
     btnEl.disabled = true;
-    btnEl.textContent = defaultLabel === "✨" ? "⏳" : "⏳ Đang mở Gemini...";
+    btnEl.textContent = "⏳ Mở...";
   }
   chrome.runtime.sendMessage({
-    action: "OPEN_GEMINI_FOR_THREADS",
-    payload: { ...payload, auto_submit: true },
+    action: "OPEN_GEMINI_QUICKSTART",
+    payload: { mode, profile_id: CONFIG.bound_profile_id || "khai_hoan", auto_submit: true },
   }, resp => {
     if (btnEl) {
       btnEl.disabled = false;
@@ -654,25 +654,72 @@ function triggerOpenGeminiForThreads(payload, btnEl, defaultLabel) {
     if (chrome.runtime.lastError || !resp?.ok) {
       return toast(chrome.runtime.lastError?.message || resp?.error || "Không mở được Gemini Web", true);
     }
-    toast(`✨ Đã mở Gemini Web cho ${resp.handle} (${resp.profile_id})!`);
+    toast(`🚀 Đã vào tư thế ${resp.mode_label} trên Gemini Web!`);
   });
 }
 
-$("btnOpenGeminiThreads").onclick = () => {
-  const targetDir = SELECTED_PROFILE_DIR || CONFIG.chrome_profile_dir;
-  const isCurrent = !targetDir || targetDir === CONFIG.chrome_profile_dir;
-  const profObj = LOCAL_PROFILES.find(p => p.chrome_profile_dir === targetDir);
-  const channels = isCurrent
-    ? (CURRENT_LOCAL_CHANNELS.length ? CURRENT_LOCAL_CHANNELS : (profObj?.channels || []))
-    : (profObj?.channels || []);
-  const thCh = channels.find(c => c.platform === "threads");
-  triggerOpenGeminiForThreads({
-    channel_name: thCh?.name || "",
-    channel_id: thCh?.id || "",
-    device_id: profObj?.stable_device_id || CONFIG.device_id || "",
-    chrome_profile_name: profObj?.chrome_profile_name || CONFIG.chrome_profile_name || targetDir,
-  }, $("btnOpenGeminiThreads"), "✨ Viết bài Threads trên Gemini");
-};
+function triggerOpenGeminiForThreads(payload, btnEl, defaultLabel) {
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = defaultLabel === "✨" ? "⏳" : "⏳ Mở...";
+  }
+  chrome.runtime.sendMessage({
+    action: "OPEN_GEMINI_QUICKSTART",
+    payload: { ...payload, mode: "threads", profile_id: CONFIG.bound_profile_id || "khai_hoan", auto_submit: true },
+  }, resp => {
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = defaultLabel;
+    }
+    if (chrome.runtime.lastError || !resp?.ok) {
+      return toast(chrome.runtime.lastError?.message || resp?.error || "Không mở được Gemini Web", true);
+    }
+    toast(`🧵 Đã mở Gemini Web (${resp.mode_label})!`);
+  });
+}
+
+if ($("btnQuickStartFb")) {
+  $("btnQuickStartFb").onclick = () => triggerOpenGeminiQuickStart("fb_plan", $("btnQuickStartFb"), "📘 Kế hoạch FB");
+}
+if ($("btnOpenGeminiThreads")) {
+  $("btnOpenGeminiThreads").onclick = () => triggerOpenGeminiQuickStart("threads", $("btnOpenGeminiThreads"), "🧵 Threads");
+}
+if ($("btnQuickStartBoth")) {
+  $("btnQuickStartBoth").onclick = () => triggerOpenGeminiQuickStart("fb_threads", $("btnQuickStartBoth"), "⚡ Cả 2");
+}
+
+if ($("btnToggleGemUrl")) {
+  chrome.runtime.sendMessage({ action: "GET_GEMINI_GEM_URL" }, resp => {
+    if (resp?.url && $("gemUrlInput")) {
+      $("gemUrlInput").value = resp.url;
+      $("btnToggleGemUrl").textContent = "⚙️ Đã gắn Gem";
+    }
+  });
+  $("btnToggleGemUrl").onclick = () => {
+    const box = $("gemUrlBox");
+    if (!box) return;
+    box.style.display = box.style.display === "none" ? "flex" : "none";
+  };
+  $("btnSaveGemUrl").onclick = () => {
+    const u = ($("gemUrlInput")?.value || "").trim();
+    if (u && !/^https:\/\/gemini\.google\.com\//i.test(u)) {
+      return toast("Link phải bắt đầu bằng https://gemini.google.com/...", true);
+    }
+    chrome.runtime.sendMessage({ action: "SAVE_GEMINI_GEM_URL", url: u }, () => {
+      $("btnToggleGemUrl").textContent = u ? "⚙️ Đã gắn Gem" : "⚙️ Link Gem";
+      $("gemUrlBox").style.display = "none";
+      toast(u ? "✅ Đã lưu link Gemini Gem cố định!" : "✅ Đã chuyển về mở chat mới mặc định.");
+    });
+  };
+  $("btnClearGemUrl").onclick = () => {
+    if ($("gemUrlInput")) $("gemUrlInput").value = "";
+    chrome.runtime.sendMessage({ action: "SAVE_GEMINI_GEM_URL", url: "" }, () => {
+      $("btnToggleGemUrl").textContent = "⚙️ Link Gem";
+      $("gemUrlBox").style.display = "none";
+      toast("Đã đặt lại về mở Gemini Web chat mới mặc định.");
+    });
+  };
+}
 
 // 3 QUICK ACTION BUTTONS (Human Fast-Act)
 $("btnQuickPost").onclick = () => {

@@ -222,6 +222,14 @@
       return true;
     }
 
+    if (req.action === "READ_GEMINI_RESPONSE") {
+      const res = driver?.readLatestResponse
+        ? driver.readLatestResponse(req.payload || {})
+        : { ok: false, error: `Tab hiện tại (${plat || "khác"}) không phải Gemini Web.` };
+      sendResponse(res);
+      return true;
+    }
+
     if (req.action === "INSPECT_DOM") {
       const res = C.inspectDom
         ? C.inspectDom(req.payload || {})
@@ -276,8 +284,9 @@
         return true;
       }
       if (typeof text === "string" && text.length > 0) {
+        try { el.focus(); } catch (_) {}
         const ok = document.execCommand("insertText", false, text);
-        if (!ok) {
+        if (!ok || !(el.innerText || el.value || "").trim()) {
           if (el.tagName === "TEXTAREA" || el.tagName === "INPUT") el.value = text;
           else el.textContent = text;
           el.dispatchEvent(new Event("input", { bubbles: true }));
