@@ -171,14 +171,76 @@
   function findModelTurnElements() {
     const selectors = [
       "model-response",
+      '[data-message-author-role="model"]',
+      '[data-message-author="model"]',
+      '[data-testid*="model-response" i]',
+      '[data-test-id*="model-response" i]',
       "response-container",
       "message-content",
-      '[data-message-author-role="model"]',
       ".model-response-text",
     ];
     for (const sel of selectors) {
-      const list = [...document.querySelectorAll(sel)].filter(el => (el.innerText || "").trim().length >= 30);
+      const list = [...document.querySelectorAll(sel)].filter(el => {
+        if (el.closest("nav, aside, [role='navigation']")) return false;
+        return (el.innerText || "").trim().length >= 25;
+      });
       if (list.length) return list;
+    }
+
+    // Structural fallback for Gemini React / Base-UI DOM:
+    // Anchor on each model response's feedback button (thumb_up / Good response / Phản hồi hay)
+    const allBtns = [...document.querySelectorAll("button")].filter(b => {
+      if (b.closest("nav, aside, [role='navigation']")) return false;
+      const aria = (b.getAttribute("aria-label") || "").toLowerCase();
+      const txt = (b.innerText || b.textContent || "").trim().toLowerCase();
+      return (
+        aria.includes("good response") ||
+        aria.includes("phản hồi hay") ||
+        aria.includes("phản hồi tốt") ||
+        aria.includes("thumbs up") ||
+        txt === "thumb_up" ||
+        txt.startsWith("thumb_up")
+      );
+    });
+
+    if (allBtns.length) {
+      const btnSet = new Set(allBtns);
+      const turns = [];
+      const seen = new Set();
+      for (const btn of allBtns) {
+        let cur = btn.parentElement;
+        let best = null;
+        while (cur && cur !== document.body && cur.tagName !== "MAIN") {
+          // Stop if ancestor spans multiple model turns or includes the prompt input box
+          let countInside = 0;
+          for (const other of btnSet) {
+            if (cur.contains(other)) countInside++;
+          }
+          if (countInside > 1) break;
+          if (cur.querySelector('rich-textarea, [contenteditable="true"], textarea')) break;
+          // Stop if ancestor contains a user-prompt copy/edit cluster AND significantly more text?
+          // Keep the highest clean single-turn wrapper that contains actual response text
+          const txtLen = (cur.innerText || "").trim().length;
+          if (txtLen >= 25) best = cur;
+          cur = cur.parentElement;
+        }
+        if (best && !seen.has(best)) {
+          seen.add(best);
+          turns.push(best);
+        }
+      }
+      if (turns.length) return turns;
+    }
+
+    // Streaming / ultimate fallback: look for markdown/article blocks inside <main>
+    const mainRoot = document.querySelector("main, [role='main']");
+    if (mainRoot) {
+      const mdBlocks = [...mainRoot.querySelectorAll("article, [class*='markdown' i], [class*='response' i]")]
+        .filter(el => !el.closest("nav, aside, form") && !el.querySelector('rich-textarea, [contenteditable="true"]') && (el.innerText || "").trim().length >= 30);
+      if (mdBlocks.length) {
+        // Deduplicate nested elements: keep outermost unique blocks
+        return mdBlocks.filter(el => !mdBlocks.some(other => other !== el && other.contains(el)));
+      }
     }
     return [];
   }
@@ -347,6 +409,29 @@
     const generating = isGeminiGenerating();
 
     if (!turns.length) {
+      // Fallback: extract clean <main> text (minus composer & nav) so Anti is never blind even during streaming
+      const mainEl = document.querySelector("main, [role='main']");
+      if (mainEl) {
+        const clone = mainEl.cloneNode(true);
+        clone.querySelectorAll("nav, aside, form, rich-textarea, [contenteditable='true'], button, svg, mat-icon, script, style").forEach(n => n.remove());
+        const mainText = (clone.innerText || clone.textContent || "").replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim();
+        if (mainText.length >= 30) {
+          return {
+            ok: true,
+            platform: "gemini",
+            fallback_mode: "main_container",
+            url: window.location.href,
+            title: document.title,
+            total_turns: 1,
+            returned_turns: 1,
+            is_generating: generating,
+            char_count: mainText.length,
+            truncated: mainText.length > maxChars,
+            text: mainText.slice(0, maxChars),
+            tables_markdown: [],
+          };
+        }
+      }
       return {
         ok: false,
         error: "Chưa tìm thấy phản hồi nào của Gemini trong tab này.",
@@ -432,24 +517,28 @@
       sel.addRange(range);
     } catch (_) {}
 
-    let inserted = false;
     try {
-      inserted = document.execCommand("insertText", false, text);
+      document.execCommand("insertText", false, text);
     } catch (_) {}
 
-    const currentLen = (box.innerText || box.textContent || "").trim().length;
-    if (!inserted || currentLen < Math.min(text.length, 12)) {
+    await C.waitMs(150);
+    let currentLen = (box.innerText || box.textContent || "").trim().length;
+    if (currentLen < Math.min(text.length, 12)) {
       if (C.injectCaptionText) {
         await C.injectCaptionText(text, [boxSelectors[0], 'div[role="textbox"][contenteditable="true"]']);
       }
+      await C.waitMs(120);
+      currentLen = (box.innerText || box.textContent || "").trim().length;
     }
-    if ((box.innerText || box.textContent || "").trim().length < Math.min(text.length, 12)) {
+    if (currentLen < Math.min(text.length, 12)) {
       box.textContent = text;
       box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
       box.dispatchEvent(new Event("change", { bubbles: true }));
+      currentLen = (box.innerText || box.textContent || "").trim().length;
     }
 
-    await C.waitMs(350);
+    const insertedLenBeforeSend = currentLen;
+    await C.waitMs(300);
     let submitted = false;
     if (auto_submit) {
       const sendSelectors = [
@@ -488,7 +577,7 @@
       ok: true,
       submitted,
       prompt_len: text.length,
-      inserted_len: (box.innerText || box.textContent || "").trim().length,
+      inserted_len: insertedLenBeforeSend,
       url: window.location.href,
     };
   }

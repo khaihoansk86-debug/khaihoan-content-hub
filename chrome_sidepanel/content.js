@@ -250,13 +250,16 @@
           placeholder: el.getAttribute("placeholder") || el.getAttribute("aria-label") || el.getAttribute("aria-placeholder") || "",
         }))
         .slice(0, 15);
+      const fullBodyText = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+      const fromEnd = Boolean(req.payload?.from_end);
       sendResponse({
         platform: plat,
         url: window.location.href,
         title: document.title,
         auth_state: authState,
         account_name: driver ? driver.detectAccountName(authState) : "",
-        text_preview: (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, maxChars),
+        total_chars: fullBodyText.length,
+        text_preview: fromEnd ? fullBodyText.slice(-maxChars) : fullBodyText.slice(0, maxChars),
         buttons: Array.from(new Set(buttons)),
         inputs,
       });
