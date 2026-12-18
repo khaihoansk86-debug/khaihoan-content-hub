@@ -3903,6 +3903,31 @@ const $ = id => document.getElementById(id);
       `;
     }
 
+    function _buildMetaBarChartSvg(series, key, color, label) {
+      const W = 560, H = 170, PAD_L = 36, PAD_R = 14, PAD_T = 16, PAD_B = 26;
+      const plotW = W - PAD_L - PAD_R;
+      const plotH = H - PAD_T - PAD_B;
+      if (!series.length) return `<div style="height:170px;display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:12px;">Chưa có dữ liệu.</div>`;
+      const maxVal = Math.max(1, ...series.map(pt => Number(pt[key] || 0)));
+      const slotW = plotW / series.length;
+      const barW = Math.max(4, Math.min(22, slotW * 0.62));
+      const gridLines = [0, 0.5, 1].map(t => {
+        const y = (PAD_T + plotH * (1 - t)).toFixed(1);
+        return `<line x1="${PAD_L}" y1="${y}" x2="${W - PAD_R}" y2="${y}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="3 3"/><text x="${PAD_L - 6}" y="${Number(y) + 3}" fill="#64748b" font-size="9.5" text-anchor="end">${Math.round(maxVal * t)}</text>`;
+      }).join('');
+      const bars = series.map((pt, i) => {
+        const v = Number(pt[key] || 0);
+        const h = (v / maxVal) * plotH;
+        const x = (PAD_L + i * slotW + (slotW - barW) / 2).toFixed(1);
+        const y = (PAD_T + plotH - h).toFixed(1);
+        const step = Math.max(1, Math.ceil(series.length / 6));
+        const lbl = (i % step === 0 || i === series.length - 1)
+          ? `<text x="${(Number(x) + barW / 2).toFixed(1)}" y="${H - 7}" fill="#64748b" font-size="9.5" text-anchor="middle">${esc((pt.date || '').slice(5))}</text>` : '';
+        return `<rect x="${x}" y="${y}" width="${barW.toFixed(1)}" height="${Math.max(2, h).toFixed(1)}" rx="3" fill="${v > 0 ? color : 'rgba(255,255,255,0.05)'}"><title>${esc(pt.date)} · ${esc(label)}: ${v}</title></rect>${lbl}`;
+      }).join('');
+      return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:170px;display:block;">${gridLines}${bars}</svg>`;
+    }
+
     function _buildShopMetaInsightsBlock(shopId) {
       const profiles = STATE.profiles || [];
       const allPosts = STATE.all_posts || STATE.posts || [];
@@ -3927,7 +3952,7 @@ const $ = id => document.getElementById(id);
         d.setDate(d.getDate() - i);
         dateList.push(d.toISOString().slice(0, 10));
       }
-      const dailyMap = Object.fromEntries(dateList.map(d => [d, { date: d, followers: 0, views: 0, engagement: 0 }]));
+      const dailyMap = Object.fromEntries(dateList.map(d => [d, { date: d, followers: 0, views: 0, engagement: 0, posts: 0 }]));
       scopedMetrics.forEach(ch => {
         const histMap = Object.fromEntries((ch.history || []).map(h => [h.date, h]));
         let lastF = 0, lastV = 0;
@@ -3943,11 +3968,30 @@ const $ = id => document.getElementById(id);
       postedScoped.forEach(p => {
         const d = p.scheduled_date || (p.updated_at || '').slice(0, 10);
         if (dailyMap[d]) {
+          dailyMap[d].posts += 1;
           dailyMap[d].engagement += Number(p.metrics_likes || 0) + Number(p.metrics_replies || 0) + Number(p.metrics_reposts || 0);
           if (Number(p.metrics_views || 0) > 0 && dailyMap[d].views === 0) dailyMap[d].views += Number(p.metrics_views || 0);
         }
       });
       const chartSeries = dateList.map(d => dailyMap[d]);
+
+      const PILLAR_NAMES = { knowledge: 'Kiến thức / Chuyên gia', before_after: 'Case Study / Kết quả', promo: 'Ưu đãi / Chốt đơn', lifestyle: 'Đời thường / Góc nhìn' };
+      const PILLAR_COLORS = { knowledge: '#3b82f6', before_after: '#10b981', promo: '#f59e0b', lifestyle: '#a855f7' };
+      const pillarAgg = {};
+      const fmtAgg = {};
+      postedScoped.forEach(p => {
+        const pl = p.pillar || 'knowledge';
+        const fm = p.post_format || 'single_image';
+        const sc = Number(p.metrics_views || 0) + Number(p.metrics_likes || 0) * 3 + Number(p.metrics_replies || 0) * 12 + 1;
+        if (!pillarAgg[pl]) pillarAgg[pl] = { cnt: 0, score: 0 };
+        pillarAgg[pl].cnt += 1;
+        pillarAgg[pl].score += sc;
+        if (!fmtAgg[fm]) fmtAgg[fm] = { cnt: 0, score: 0 };
+        fmtAgg[fm].cnt += 1;
+        fmtAgg[fm].score += sc;
+      });
+      const maxPillarScore = Math.max(1, ...Object.values(pillarAgg).map(x => x.score));
+      const FMT_NAMES = { single_image: '🖼️ Ảnh đơn', carousel: '📚 Album ảnh', video_reels: '🎬 Video / Reels', text_only: '✍️ Chỉ chữ' };
 
       const pageAvgMap = {};
       const chNameMap = {};
@@ -4005,6 +4049,38 @@ const $ = id => document.getElementById(id);
               </div>
             </div>
             ${_buildMetaAreaChartSvg(chartSeries, [{ key: 'views', label: 'Views', color: '#a855f7' }, { key: 'engagement', label: 'Tương tác', color: '#10b981' }], 'shop_eng')}
+          </div>
+          <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <strong style="font-size:13px;color:var(--text);">📅 Nhịp Đăng Bài Theo Ngày (${nDays} ngày)</strong>
+              <span style="font-size:11px;color:#34d399;">■ Số bài lên sóng</span>
+            </div>
+            ${_buildMetaBarChartSvg(chartSeries, 'posts', '#10b981', 'Bài đã đăng')}
+          </div>
+          <div class="brand-voice-card" style="padding:14px 16px;gap:10px;">
+            <strong style="font-size:13px;color:var(--text);">🎯 Hiệu Quả Theo Tuyến Bài &amp; Định Dạng</strong>
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              ${Object.entries(pillarAgg).sort((a, b) => b[1].score - a[1].score).map(([k, v]) => {
+                const pct = Math.max(8, Math.round((v.score / maxPillarScore) * 100));
+                const col = PILLAR_COLORS[k] || '#60a5fa';
+                return `
+                  <div style="display:flex;flex-direction:column;gap:3px;">
+                    <div style="display:flex;justify-content:space-between;font-size:11.5px;">
+                      <span style="color:var(--text);">${esc(PILLAR_NAMES[k] || k)}</span>
+                      <span style="color:var(--text-dim);">${v.cnt} bài · điểm ${v.score}</span>
+                    </div>
+                    <div style="height:7px;background:rgba(255,255,255,0.06);border-radius:99px;overflow:hidden;">
+                      <div style="width:${pct}%;height:100%;background:${col};border-radius:99px;"></div>
+                    </div>
+                  </div>
+                `;
+              }).join('') || '<div style="font-size:12px;color:var(--text-dim);">Chưa có bài đã đăng để phân tích tuyến bài.</div>'}
+              ${Object.keys(fmtAgg).length ? `
+                <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px dashed var(--border);">
+                  ${Object.entries(fmtAgg).map(([fk, fv]) => `<span class="pill" style="font-size:11px;">${esc(FMT_NAMES[fk] || fk)}: <b>${fv.cnt}</b> bài</span>`).join('')}
+                </div>
+              ` : ''}
+            </div>
           </div>
         </div>
 
