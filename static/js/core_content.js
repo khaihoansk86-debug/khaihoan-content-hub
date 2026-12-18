@@ -2556,8 +2556,18 @@ const $ = id => document.getElementById(id);
     let FB_MOD_STATUS_FILTER = '';
     let FB_MOD_SLOT_DATE = '';
     let FB_MOD_VIEW = 'table'; // 'table' | 'calendar'
-    let FB_MOD_SORT = 'desc'; // 'desc' (Cao -> Thấp) | 'asc' (Thấp -> Cao)
+    let FB_MOD_SORT_COL = 'scheduled_date'; // 'ref_code' | 'channel' | 'scheduled_date' | 'status'
+    let FB_MOD_SORT_DIR = 'desc'; // 'desc' | 'asc'
     const FB_EXPANDED_CAPTIONS = new Set();
+
+    window.toggleFbSortCol = col => {
+      if (FB_MOD_SORT_COL === col) FB_MOD_SORT_DIR = FB_MOD_SORT_DIR === 'desc' ? 'asc' : 'desc';
+      else {
+        FB_MOD_SORT_COL = col;
+        FB_MOD_SORT_DIR = 'desc';
+      }
+      renderFacebookModuleView();
+    };
 
     window.toggleFbCaptionExpand = (postId, ev) => {
       if (ev) ev.stopPropagation();
@@ -2679,9 +2689,15 @@ const $ = id => document.getElementById(id);
         }
         return p.status === FB_MOD_STATUS_FILTER;
       }).slice().sort((a, b) => {
-        const ka = `${a.scheduled_date || ''} ${a.scheduled_time || ''} ${a.ref_code || ''}`;
-        const kb = `${b.scheduled_date || ''} ${b.scheduled_time || ''} ${b.ref_code || ''}`;
-        return FB_MOD_SORT === 'asc' ? ka.localeCompare(kb) : kb.localeCompare(ka);
+        const keyOf = p => {
+          if (FB_MOD_SORT_COL === 'ref_code') return String(_formatPostRef(p, shop) || p.id || '');
+          if (FB_MOD_SORT_COL === 'channel') return String((chMap[p.channel_id] || {}).name || '');
+          if (FB_MOD_SORT_COL === 'status') return String(p.status || '');
+          return `${p.scheduled_date || ''} ${p.scheduled_time || ''} ${_formatPostRef(p, shop)}`;
+        };
+        const ka = keyOf(a);
+        const kb = keyOf(b);
+        return FB_MOD_SORT_DIR === 'asc' ? ka.localeCompare(kb) : kb.localeCompare(ka);
       });
 
       const tokenizedCnt = fbChannels.filter(c => c.has_token && c.page_id).length;
@@ -2819,37 +2835,36 @@ const $ = id => document.getElementById(id);
               ${stCounts.need_media_anti > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#e9d5ff;border-color:rgba(168,85,247,0.45);" onclick="setFbStatusFilter('need_media_anti')">🤖 Chờ Anti chọn ảnh (${stCounts.need_media_anti})</button>` : ''}
               ${stCounts.link_warn > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#fca5a5;border-color:rgba(239,68,68,0.4);" onclick="setFbStatusFilter('link_warn')">⚠️ Bị kẹt Link (${stCounts.link_warn})</button>` : ''}
             </div>
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <select class="filter-select" style="padding:4px 8px;font-size:11.5px;" onchange="FB_MOD_SORT=this.value;renderFacebookModuleView()" title="Sắp xếp theo thứ tự">
-                <option value="desc" ${FB_MOD_SORT === 'desc' ? 'selected' : ''}>↓ Cao → Thấp (Mới → Cũ)</option>
-                <option value="asc" ${FB_MOD_SORT === 'asc' ? 'selected' : ''}>↑ Thấp → Cao (Cũ → Mới)</option>
-              </select>
-              <div class="db-tabs-capsule" style="margin:0;">
-                <div class="db-tab ${FB_MOD_VIEW === 'table' ? 'active' : ''}" onclick="FB_MOD_VIEW='table';renderFacebookModuleView()">📋 Danh sách</div>
-                <div class="db-tab ${FB_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="FB_MOD_VIEW='calendar';renderFacebookModuleView()">📅 Lịch đăng</div>
-              </div>
+            <div class="db-tabs-capsule" style="margin:0;">
+              <div class="db-tab ${FB_MOD_VIEW === 'table' ? 'active' : ''}" onclick="FB_MOD_VIEW='table';renderFacebookModuleView()">📋 Danh sách</div>
+              <div class="db-tab ${FB_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="FB_MOD_VIEW='calendar';renderFacebookModuleView()">📅 Lịch đăng</div>
             </div>
           </div>
 
           <div id="fbPostsViewBody">
-            ${FB_MOD_VIEW === 'table' ? `
+            ${FB_MOD_VIEW === 'table' ? (() => {
+              const sortMark = col => FB_MOD_SORT_COL === col
+                ? `<span style="color:#60a5fa;margin-left:3px;">${FB_MOD_SORT_DIR === 'asc' ? '↑' : '↓'}</span>`
+                : `<span style="color:var(--text-dim);opacity:0.45;margin-left:3px;">↕</span>`;
+              return `
               <div class="notion-table-wrap" style="overflow-x:auto;">
                 <table class="notion-table">
                   <thead>
                     <tr>
-                      <th style="width:88px;">Số hiệu</th>
+                      <th style="width:94px;cursor:pointer;user-select:none;" onclick="toggleFbSortCol('ref_code')">Số hiệu${sortMark('ref_code')}</th>
                       <th>Bài viết &amp; Kiểm tra chống bóp Reach</th>
-                      <th>Fanpage đích</th>
+                      <th style="cursor:pointer;user-select:none;" onclick="toggleFbSortCol('channel')">Fanpage đích${sortMark('channel')}</th>
                       <th>First Comment (Link)</th>
-                      <th>Lịch đăng</th>
-                      <th>Trạng thái</th>
+                      <th style="cursor:pointer;user-select:none;" onclick="toggleFbSortCol('scheduled_date')">Lịch đăng${sortMark('scheduled_date')}</th>
+                      <th style="cursor:pointer;user-select:none;" onclick="toggleFbSortCol('status')">Trạng thái${sortMark('status')}</th>
                       <th style="text-align:right;">Duyệt &amp; Đăng</th>
                     </tr>
                   </thead>
                   <tbody>${rowsHtml}</tbody>
                 </table>
               </div>
-            ` : `<div id="fbCalendarMount"></div>`}
+              `;
+            })() : `<div id="fbCalendarMount"></div>`}
           </div>
 
           ${tokenizedCnt > 0 ? `
