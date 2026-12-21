@@ -859,7 +859,15 @@ const $ = id => document.getElementById(id);
         const curShop = (STATE.profiles || []).find(x => x.id === CURRENT_PAGE);
         const shopChs = (curShop?.channels || []).filter(c => c.active !== false);
         const fbCnt = shopChs.filter(c => c.platform === 'fb').length;
+        const thCnt = shopChs.filter(c => c.platform === 'threads').length;
         const tkCnt = shopChs.filter(c => c.platform === 'tiktok').length;
+        const isMgrOrAdmin = ['admin', 'manager'].includes(CURRENT_USER?.role);
+        const fbTabBtn = document.querySelector('.shop-nav-tab[data-subtab="mod_fb"]');
+        const thTabBtn = document.querySelector('.shop-nav-tab[data-subtab="mod_threads"]');
+        const tkTabBtn = document.querySelector('.shop-nav-tab[data-subtab="mod_tiktok"]');
+        if (fbTabBtn) fbTabBtn.style.display = (isMgrOrAdmin || fbCnt > 0) ? 'inline-flex' : 'none';
+        if (thTabBtn) thTabBtn.style.display = (isMgrOrAdmin || thCnt > 0) ? 'inline-flex' : 'none';
+        if (tkTabBtn) tkTabBtn.style.display = (isMgrOrAdmin || tkCnt > 0) ? 'inline-flex' : 'none';
         if ($('shopTabCnt_fb')) {
           $('shopTabCnt_fb').textContent = `${fbCnt} Page`;
           $('shopTabCnt_fb').style.display = fbCnt > 0 ? 'inline-flex' : 'none';
@@ -871,7 +879,7 @@ const $ = id => document.getElementById(id);
         document.querySelectorAll('.shop-nav-tab').forEach(t => t.classList.toggle('active', t.dataset.subtab === SHOP_SUBTAB));
         const thBadge = $('threadsLiveTabBadge');
         if (thBadge) {
-          const pendCnt = Number(((STATE.threads_inbox || {}).by_profile || {})[CURRENT_PAGE]?.pending || 0);
+          const pendCnt = (isMgrOrAdmin || thCnt > 0) ? Number(((STATE.threads_inbox || {}).by_profile || {})[CURRENT_PAGE]?.pending || 0) : 0;
           thBadge.style.display = pendCnt > 0 ? 'inline-flex' : 'none';
           thBadge.textContent = String(pendCnt);
         }

@@ -2356,15 +2356,15 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
     win_end = (today_d + hub.dt.timedelta(days=60)).isoformat()
     posts_day = [
         p for p in hub.list_posts(date_str=date_str)
-        if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""))
+        if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)
     ] if has_content else []
     all_posts = [
         p for p in hub.list_posts(start_date=win_start, end_date=win_end, include_active_unfinished=True, limit=1500)
-        if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""))
+        if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)
     ] if has_content else []
     trashed = [
         p for p in hub.list_trashed_posts()
-        if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""))
+        if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)
     ] if has_content else []
     dev_tasks = hub.list_dev_tasks() if has_dev else []
     personal_notes = hub.list_notes(scope="personal", owner_user_id=user["id"]) if has_private else []
@@ -3655,10 +3655,32 @@ def _filter_telemetry_for_user(user: dict[str, Any], report: dict[str, Any]) -> 
     return {**report, "profiles": visible_profiles}
 
 
+def _user_has_platform_channel(user: dict[str, Any], profile_id: str, platform: str) -> bool:
+    if not auth.can_access_profile(user, profile_id):
+        return False
+    if user.get("role") in ("admin", "manager"):
+        return True
+    ch_allowed = user.get("allowed_channels") or []
+    if not ch_allowed or "*" in ch_allowed:
+        return True
+    try:
+        prof = hub.get_profile(profile_id)
+    except Exception:
+        return False
+    allowed_set = set(ch_allowed)
+    return any(
+        c.get("active", True) and c.get("platform") == platform and c.get("id") in allowed_set
+        for c in (prof.get("channels") or [])
+    )
+
+
 def _filter_threads_inbox_for_user(user: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
     if auth.can_manage_users(user):
         return summary
-    by_p = {pid: b for pid, b in (summary.get("by_profile") or {}).items() if auth.can_access_profile(user, pid)}
+    by_p = {
+        pid: b for pid, b in (summary.get("by_profile") or {}).items()
+        if _user_has_platform_channel(user, pid, "threads")
+    }
     return {
         "pending_total": sum(int(b.get("pending", 0)) for b in by_p.values()),
         "medical_pending_total": sum(int(b.get("medical_pending", 0)) for b in by_p.values()),
@@ -3751,7 +3773,10 @@ async def api_threads_comments_list(request):
     limit = int(request.query_params.get("limit", 80) or 80)
     if pid and not auth.can_access_profile(user, pid):
         return JSONResponse({"error": "Không có quyền xem comment của Dự án này."}, status_code=403)
-    items = [c for c in hub.list_social_comments(profile_id=pid, platform_name="threads", status=status, limit=limit) if auth.can_access_profile(user, c["profile_id"])]
+    items = [
+        c for c in hub.list_social_comments(profile_id=pid, platform_name="threads", status=status, limit=limit)
+        if _user_has_platform_channel(user, c["profile_id"], "threads")
+    ]
     summary = _filter_threads_inbox_for_user(user, hub.get_threads_inbox_summary(profile_id=pid))
     return JSONResponse({"summary": summary, "comments": items})
 
@@ -4462,7 +4487,10 @@ async def api_threads_hot_feed_list(request):
         include_unassigned=True,
     )
     if not auth.can_manage_users(user):
-        res["items"] = [it for it in res["items"] if not it.get("profile_id") or auth.can_access_profile(user, it["profile_id"])]
+        res["items"] = [
+            it for it in res["items"]
+            if it.get("profile_id") and _user_has_platform_channel(user, it["profile_id"], "threads")
+        ]
     return JSONResponse(res)
 
 

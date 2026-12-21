@@ -9,13 +9,52 @@
       private_notes: { label: '🔒 Sổ tay cá nhân', cls: 'pillar-lifestyle' },
     };
 
-    async function renderAdminUsersPage() {
+    function _renderAdminUsersRows(pMap) {
+      return ADMIN_USERS_CACHE.map(u => {
+        const tabsHtml = (u.allowed_tabs || []).map(t => `<span class="pill ${TAB_META[t]?.cls || ''}" style="font-size:10.5px;">${TAB_META[t]?.label || t}</span>`).join(' ');
+        const shopsTxt = (u.allowed_profiles && u.allowed_profiles.length)
+          ? (u.allowed_profiles.includes('*') ? '⭐ Tất cả Dự án' : u.allowed_profiles.map(id => pMap[id] || id).join(', '))
+          : (['admin', 'manager'].includes(u.role) ? 'Toàn quyền' : '⚠️ Chưa gán Dự án');
+        const chCnt = (u.allowed_channels || []).length;
+        return `
+          <tr>
+            <td>
+              <strong>${esc(u.display_name)}</strong>
+              <div style="font-size:11px;color:var(--text-dim);">@${esc(u.username)}${u.zalo_phone ? ` · 📱 ${esc(u.zalo_phone)}` : ''}</div>
+            </td>
+            <td><span class="role-badge role-${u.role}">${esc(u.role)}</span></td>
+            <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${tabsHtml || '<span style="color:var(--text-dim);">Không có</span>'}</div></td>
+            <td style="font-size:12px;color:var(--text-muted);">${esc(shopsTxt)}${chCnt ? ` <span class="pill" style="font-size:10px;color:#93c5fd;">${chCnt} Page riêng</span>` : ''}</td>
+            <td>${u.is_active ? '<span class="pill status-approved">Đang hoạt động</span>' : '<span class="pill prio-high">Đã khóa</span>'}</td>
+            <td style="text-align:right;">
+              <div style="display:inline-flex;gap:5px;">
+                <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="openEditPermModal('${u.id}')"><i data-lucide="sliders-horizontal" style="width:12px;height:12px;"></i> Phân Page &amp; Quyền</button>
+                <button class="btn-notion" style="font-size:11px;padding:4px 8px;color:#93c5fd;" onclick="issueUserMcpToken('${u.id}', '${esc(u.username)}')">🔑 Token MCP</button>
+                <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="resetStaffPassword('${u.id}', '${esc(u.username)}')">Đổi MK</button>
+                <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="toggleStaffActive('${u.id}', ${u.is_active ? 'false' : 'true'})">${u.is_active ? 'Khóa' : 'Mở'}</button>
+                <button class="btn-notion danger" style="font-size:11px;padding:4px 8px;" onclick="deleteStaffUser('${u.id}', '${esc(u.username)}')">Xóa</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+
+    async function renderAdminUsersPage(forceFull = false) {
       const mount = $('dbViewMount');
       try {
-        const res = await req('/api/users');
+        const res = await req('/api/users?_t=' + Date.now());
         ADMIN_USERS_CACHE = res.users || [];
         const allShops = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : STATE.profiles;
         const pMap = Object.fromEntries(allShops.map(p => [p.id, p.name]));
+
+        // Keep form inputs intact during background SSE/polling refreshes
+        const existingTbody = $('admUsersTbody');
+        if (!forceFull && existingTbody && $('admNewUsername')) {
+          existingTbody.innerHTML = _renderAdminUsersRows(pMap);
+          refreshIcons();
+          return;
+        }
 
         mount.innerHTML = `
           <div style="display:flex;flex-direction:column;gap:18px;">
@@ -105,35 +144,8 @@
                     <th style="text-align:right;">Quản trị</th>
                   </tr>
                 </thead>
-                <tbody>
-                  ${ADMIN_USERS_CACHE.map(u => {
-                    const tabsHtml = (u.allowed_tabs || []).map(t => `<span class="pill ${TAB_META[t]?.cls || ''}" style="font-size:10.5px;">${TAB_META[t]?.label || t}</span>`).join(' ');
-                    const shopsTxt = (u.allowed_profiles && u.allowed_profiles.length)
-                      ? (u.allowed_profiles.includes('*') ? '⭐ Tất cả Dự án' : u.allowed_profiles.map(id => pMap[id] || id).join(', '))
-                      : (['admin', 'manager'].includes(u.role) ? 'Toàn quyền' : '⚠️ Chưa gán Dự án');
-                    const chCnt = (u.allowed_channels || []).length;
-                    return `
-                      <tr>
-                        <td>
-                          <strong>${esc(u.display_name)}</strong>
-                          <div style="font-size:11px;color:var(--text-dim);">@${esc(u.username)}${u.zalo_phone ? ` · 📱 ${esc(u.zalo_phone)}` : ''}</div>
-                        </td>
-                        <td><span class="role-badge role-${u.role}">${esc(u.role)}</span></td>
-                        <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${tabsHtml || '<span style="color:var(--text-dim);">Không có</span>'}</div></td>
-                        <td style="font-size:12px;color:var(--text-muted);">${esc(shopsTxt)}${chCnt ? ` <span class="pill" style="font-size:10px;color:#93c5fd;">${chCnt} Page riêng</span>` : ''}</td>
-                        <td>${u.is_active ? '<span class="pill status-approved">Đang hoạt động</span>' : '<span class="pill prio-high">Đã khóa</span>'}</td>
-                        <td style="text-align:right;">
-                          <div style="display:inline-flex;gap:5px;">
-                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="openEditPermModal('${u.id}')"><i data-lucide="sliders-horizontal" style="width:12px;height:12px;"></i> Phân Page &amp; Quyền</button>
-                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;color:#93c5fd;" onclick="issueUserMcpToken('${u.id}', '${esc(u.username)}')">🔑 Token MCP</button>
-                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="resetStaffPassword('${u.id}', '${esc(u.username)}')">Đổi MK</button>
-                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="toggleStaffActive('${u.id}', ${u.is_active ? 'false' : 'true'})">${u.is_active ? 'Khóa' : 'Mở'}</button>
-                            <button class="btn-notion danger" style="font-size:11px;padding:4px 8px;" onclick="deleteStaffUser('${u.id}', '${esc(u.username)}')">Xóa</button>
-                          </div>
-                        </td>
-                      </tr>
-                    `;
-                  }).join('')}
+                <tbody id="admUsersTbody">
+                  ${_renderAdminUsersRows(pMap)}
                 </tbody>
               </table>
             </div>
@@ -166,7 +178,7 @@
           body: JSON.stringify({ username, display_name, password, role, allowed_tabs, allowed_profiles, allowed_channels }),
         });
         toast(`✅ Đã tạo nhân viên @${username}!`);
-        await renderAdminUsersPage();
+        await renderAdminUsersPage(true);
         loadData();
       } catch (e) { toast(e.message); }
     };
@@ -280,7 +292,7 @@
         });
         closeEditPermModal();
         toast('✅ Đã cập nhật phân quyền Tab & Tiệm!');
-        await renderAdminUsersPage();
+        await renderAdminUsersPage(true);
         loadData();
       } catch (e) { toast(e.message); }
     };
