@@ -2,60 +2,70 @@
 <html lang="vi">
 <head>
   <meta charset="utf-8">
-  <title>Content Hub v3.3</title>
+  <title>Content Hub v3.9</title>
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
+  <!-- 1. ULTRA-CLEAN 1-LINE HEADER -->
   <header>
-    <h1><span>⚡</span> Content Hub</h1>
-    <div class="row">
-      <span id="hubStatus" class="badge">Local Mode</span>
-      <span id="platBadge" class="badge">—</span>
+    <div class="row" style="gap:6px;min-width:0;">
+      <h1><span>⚡</span> Hub</h1>
+      <span id="hubStatus" class="badge">Local</span>
+    </div>
+    <div class="row" style="gap:4px;flex-shrink:0;">
+      <button id="btnOpenGeminiTab" class="mini-btn" title="Mở nhanh Gemini Web">✨ Gemini</button>
+      <button id="btnOpenHub" class="mini-btn" title="Mở Web Content Hub">Hub ↗</button>
+      <button id="btnToggleSettings" class="mini-btn icon-gear" title="Cài đặt Server & Đồng bộ">⚙</button>
     </div>
   </header>
 
-  <!-- MAIN COMPACT UI — ALWAYS VISIBLE (NO LOGIN WALL FOR LOCAL PROFILE/CHANNEL SWITCHING) -->
-  <div id="mainApp" style="display:flex;flex-direction:column;gap:8px;">
-    <!-- 1. LOCAL MACHINE CHROME PROFILE DROPDOWN -->
-    <div class="section">
-      <div class="sec-title">
-        <span>🖥️ Profile Chrome Máy Này</span>
-        <span id="syncStateBadge" class="badge ok">🟢 Sẵn sàng</span>
-      </div>
-      <div class="row">
-        <select id="localProfileSelect" style="flex:1;font-weight:700;" title="Chọn Profile trên máy này để xem các trang bên trong"></select>
-      </div>
-      <div id="profileMeta" class="profile-sub" style="padding:0 2px;">—</div>
+  <!-- 2. MAIN VIEW — FAST PROFILE & PAGE SWITCHER (85% OF SCREEN) -->
+  <div id="mainApp" class="main-stack">
+    <div class="profile-bar">
+      <select id="localProfileSelect" title="Chọn Chrome Profile trên máy này"></select>
+      <button id="btnDeepScan" class="mini-btn scan-btn" title="Quét lại danh sách Page/Kênh trong Profile này">🔍</button>
     </div>
+    <div id="profileMeta" class="profile-sub-inline">—</div>
 
-    <!-- 2. CHANNELS OF SELECTED PROFILE (WORKS 100% OFFLINE / LOCAL) -->
-    <div class="section">
+    <!-- CHANNEL / PAGE LIST (1-CLICK JUMP TO PAGE) -->
+    <div class="section pages-card">
       <div class="sec-title">
-        <span id="channelsTitle">📌 Kênh Trong Profile Này</span>
-        <button id="btnDeepScan" class="mini-btn" title="Quét Fanpage FB, Threads, TikTok, IG">🔍 Quét kênh</button>
+        <span id="channelsTitle">📌 Chuyển Nhanh Page & Kênh</span>
+        <span id="syncStateBadge" class="badge ok">🟢 Sẵn sàng</span>
       </div>
       <div id="channelGroups" class="channel-groups"></div>
     </div>
 
-    <!-- 3. SERVER SYNC & AI OPERATOR (CLEAR ONLINE/LOGIN STATUS + ALWAYS ACCESSIBLE) -->
-    <div class="section" style="gap:6px;">
+    <!-- 3. CONTEXT-AWARE THREADS BAR (ONLY VISIBLE WHEN ACTIVE TAB IS THREADS) -->
+    <div id="threadsContextBar" class="context-bar" style="display:none;">
+      <div class="sec-title" style="margin-bottom:2px;">
+        <span>🧵 Thao Tác Nhanh Tab Threads</span>
+        <span id="platBadge" class="badge">THREADS</span>
+      </div>
+      <div class="row" style="gap:4px;">
+        <button id="btnQuickPost" class="primary" style="flex:1;padding:6px 4px;font-size:11px;" title="Bơm bài đã duyệt kế tiếp vào tab Threads">⚡ Đổ bài</button>
+        <button id="btnQuickRadar" class="mini-btn" style="flex:1;padding:6px 4px;font-weight:700;" title="Quét Thread nóng đang mở về Hub">🎯 Săn Thread</button>
+        <button id="btnQuickReply" class="mini-btn" style="flex:1;padding:6px 4px;font-weight:700;" title="Dán câu trả lời đã soạn sẵn">💬 Reply</button>
+      </div>
+    </div>
+
+    <!-- 4. COLLAPSIBLE SETTINGS DRAWER (HIDDEN BY DEFAULT — ZERO CLUTTER) -->
+    <div id="settingsDrawer" class="section settings-drawer" style="display:none;">
       <div class="sec-title">
-        <span>🔗 Server & Trợ Lý AI</span>
+        <span>⚙️ Kết Nối & Công Cụ Nâng Cao</span>
         <span id="scrapeBadge" class="badge">Local</span>
       </div>
 
-      <!-- Always-visible Server Auth & Health Bar -->
       <div class="row" style="justify-content:space-between;background:var(--card);border:1px solid var(--border);border-radius:7px;padding:5px 8px;">
         <span id="serverAuthText" style="font-size:10.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">⚪ Chưa đăng nhập Server</span>
         <div class="row" style="flex-shrink:0;">
-          <button id="btnToggleAuth" class="mini-btn" title="Mở cấu hình URL Server & Đăng nhập">🔐 Kết nối</button>
-          <button id="btnLogout" class="mini-btn" style="color:var(--red);display:none;" title="Đăng xuất khỏi Server">Thoát</button>
+          <button id="btnToggleAuth" class="mini-btn">🔐 Đăng nhập</button>
+          <button id="btnLogout" class="mini-btn" style="color:var(--red);display:none;">Thoát</button>
         </div>
       </div>
 
-      <!-- Collapsible Server Login Form (accessible anytime via 🔐 Kết nối) -->
       <div id="authBox" style="display:none;flex-direction:column;gap:5px;background:var(--card);padding:7px;border-radius:7px;border:1px solid var(--border);">
-        <input id="serverUrlInput" placeholder="http://127.0.0.1:8896">
+        <input id="serverUrlInput" placeholder="https://hub.khaihoanderma.com">
         <input id="loginUserInput" placeholder="Tên đăng nhập (vd: admin)">
         <input id="loginPassInput" type="password" placeholder="Mật khẩu">
         <div class="row">
@@ -65,54 +75,27 @@
         <div id="authError" style="color:var(--red);font-size:10.5px;display:none;"></div>
       </div>
 
-      <div id="telemetryBox" class="telemetry-box">Chuyển Profile & mở trang hoạt động độc lập kể cả khi tắt Server.</div>
-
-      <!-- LIVE SERVER ACTIVITY MIRROR (2-way Sync: What Xeon did overnight + Pending work) -->
-      <div id="serverLiveFeedBox" style="display:none;flex-direction:column;gap:5px;background:#111524;border:1px solid var(--border);border-radius:7px;padding:7px 8px;">
-        <div class="row" style="justify-content:space-between;align-items:center;">
-          <span style="font-size:10.5px;font-weight:700;color:#93c5fd;">📡 Đồng bộ Server Xeon</span>
-          <span id="roleModeBadge" class="badge ok" style="font-size:9.5px;">🟢 Máy chính</span>
-        </div>
-        <div id="serverStatsLine" style="font-size:10px;color:#cbd5e1;line-height:1.4;">Đang tải trạng thái Server...</div>
-        <div id="serverFeedList" style="display:flex;flex-direction:column;gap:4px;max-height:125px;overflow-y:auto;"></div>
+      <div class="row" style="gap:4px;">
+        <button id="btnSyncNow" class="mini-btn" style="flex:1;padding:5px;">🔄 Đồng bộ ngay</button>
+        <button id="btnScrapeNow" class="green mini-btn" style="flex:1;padding:5px;">🔔 Cào TB</button>
       </div>
 
-      <!-- QUICK-START WORKSPACE BAR (1-Click Gemini Web Plan / Threads / Gem URL) -->
-      <div style="display:flex;flex-direction:column;gap:5px;background:#11182b;border:1px solid #263554;border-radius:7px;padding:6px 7px;">
-        <div class="row" style="justify-content:space-between;align-items:center;">
-          <span style="font-size:10.5px;font-weight:700;color:#c7d2fe;">🚀 Bắt Đầu Việc Nhanh (Gemini Web)</span>
-          <button id="btnToggleGemUrl" class="mini-btn" style="font-size:9.5px;padding:2px 6px;" title="Lưu link Gemini Gem cố định (nếu có)">⚙️ Link Gem</button>
-        </div>
-        <div id="gemUrlBox" style="display:none;flex-direction:column;gap:4px;">
-          <input id="gemUrlInput" placeholder="https://gemini.google.com/gem/... (để trống = chat mới)" style="font-size:10.5px;">
-          <div class="row" style="gap:4px;">
-            <button id="btnSaveGemUrl" class="primary" style="flex:1;padding:4px 6px;font-size:10.5px;">Lưu link Gem</button>
-            <button id="btnClearGemUrl" class="mini-btn" style="padding:4px 6px;font-size:10.5px;">Mặc định</button>
-          </div>
+      <div style="display:flex;flex-direction:column;gap:4px;">
+        <div class="sec-title" style="font-size:9.5px;">
+          <span>Link Gemini Gem cố định (tùy chọn)</span>
         </div>
         <div class="row" style="gap:4px;">
-          <button id="btnQuickStartFb" class="primary" style="flex:1;padding:6px 4px;font-weight:700;font-size:11px;" title="Mở Gemini Web vào tư thế họp kế hoạch Facebook 4 Page (không popup hỏi quyền)">📘 Kế hoạch FB</button>
-          <button id="btnOpenGeminiThreads" class="primary" style="flex:1;padding:6px 4px;font-weight:700;font-size:11px;background:#4f46e5;" title="Mở Gemini Web vào tư thế săn trend & soạn Threads">🧵 Threads</button>
-          <button id="btnQuickStartBoth" class="mini-btn" style="padding:6px 6px;font-weight:700;font-size:11px;" title="Mở phiên tổng hợp cả Facebook + Threads">⚡ Cả 2</button>
+          <input id="gemUrlInput" placeholder="https://gemini.google.com/gem/..." style="flex:1;font-size:10.5px;padding:5px 7px;">
+          <button id="btnSaveGemUrl" class="mini-btn" style="padding:5px 8px;">Lưu</button>
         </div>
       </div>
 
-      <!-- 3 Quick Action Buttons (Human Fast-Act on Active Tab) -->
-      <div class="row" style="gap:4px;">
-        <button id="btnQuickPost" class="mini-btn" style="flex:1;padding:6px 4px;font-weight:700;" title="Bơm bài đã duyệt kế tiếp (kèm ảnh/clip + Topic Tag + Tầng 2) vào tab đang mở">⚡ Đổ bài</button>
-        <button id="btnQuickRadar" class="mini-btn" style="flex:1;padding:6px 4px;font-weight:700;" title="Quét ngay các bài Thread nóng đang hiển thị trên tab Threads và gửi về Hub">🎯 Săn Thread</button>
-        <button id="btnQuickReply" class="mini-btn" style="flex:1;padding:6px 4px;font-weight:700;" title="Dán câu trả lời Gemini đã soạn sẵn cho bài Threads đang mở">💬 Dán Reply</button>
-      </div>
-
-      <div class="row">
-        <button id="btnScrapeNow" class="green" style="flex:1;">🔔 Cào TB</button>
-        <button id="btnSyncNow" title="Đồng bộ ngay với Server">🔄 Sync</button>
-        <button id="btnOpenHub" title="Mở giao diện Web Content Hub">Hub ↗</button>
-      </div>
       <label class="toggle-wrap" id="autoScrapeWrap">
         <input type="checkbox" id="autoScrapeChk">
-        <span>Tự cào thông báo nhẹ mỗi 15 phút (chỉ tab đang mở)</span>
+        <span>Tự cào thông báo nhẹ mỗi 15 phút</span>
       </label>
+
+      <div id="telemetryBox" class="telemetry-box">Sẵn sàng chuyển nhanh Profile & mở trang.</div>
     </div>
   </div>
 

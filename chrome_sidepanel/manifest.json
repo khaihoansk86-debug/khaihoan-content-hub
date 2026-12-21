@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "Content Hub v3.8 (Gemini Quick-Start · Full Reader · Companion Sync)",
-  "version": "3.8.1",
+  "name": "Content Hub v3.9 (Quick Page Switcher · Flow 2 Engine)",
+  "version": "3.9.0",
   "description": "Quản lý & chuyển đổi Chrome Profile/Kênh MXH, chạy script nghiệp vụ riêng cho Facebook/IG/Threads/TikTok và cào thông báo + dữ liệu về Content Hub Backend.",
   "permissions": [
     "sidePanel",
