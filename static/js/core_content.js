@@ -7641,19 +7641,130 @@ const $ = id => document.getElementById(id);
     // -------------------------------------------------------------
     // CREATE NEW DOC
     // -------------------------------------------------------------
-    async function createNewPostDoc(defaultDate = '') {
-      const nonShopPages = ['home', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
-      const targetProf = !nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : (STATE.profiles[0]?.id || '');
-      if (!targetProf) {
+    window.openNewPostTargetPicker = (presetProfId = '', presetPlat = '', defaultDate = '') => {
+      const profiles = STATE.profiles || [];
+      if (!profiles.length) {
         toast('Hãy tạo ít nhất 1 Dự án trước khi thêm bài mới!');
         if (typeof promptAddShop === 'function') promptAddShop();
         return;
       }
+      const initProf = profiles.find(p => p.id === presetProfId) || profiles[0];
+      const today = defaultDate || getLocalDateStr();
+      const buildPlatOpts = prof => {
+        const chs = (prof?.channels || []).filter(c => c.active !== false);
+        const plats = [...new Set(chs.map(c => c.platform))];
+        return (plats.length ? plats : ['fb', 'threads', 'tiktok']).map(pl => {
+          const lbl = (_PLAT_META[pl] || { label: pl.toUpperCase() }).label;
+          return `<option value="${esc(pl)}" ${pl === presetPlat ? 'selected' : ''}>${esc(lbl)}</option>`;
+        }).join('');
+      };
+      const buildChOpts = (prof, plat) => {
+        const chs = (prof?.channels || []).filter(c => c.active !== false && c.platform === plat);
+        return chs.length
+          ? chs.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join('')
+          : `<option value="">-- Kênh mặc định --</option>`;
+      };
+      const initChs = (initProf.channels || []).filter(c => c.active !== false);
+      const effInitPlat = presetPlat || initChs[0]?.platform || 'fb';
+
+      openQuickModal('✍️ Tạo Bài Mới (Chọn Nơi Đăng)', `
+        <div style="display:flex;flex-direction:column;gap:11px;">
+          <div>
+            <label style="display:block;font-size:11.5px;color:var(--text-muted);margin-bottom:4px;">1. Dự án</label>
+            <select id="npPickProf" class="notion-input" onchange="window._npRefreshTargets()">
+              ${profiles.map(p => `<option value="${esc(p.id)}" ${p.id === initProf.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1.6fr;gap:8px;">
+            <div>
+              <label style="display:block;font-size:11.5px;color:var(--text-muted);margin-bottom:4px;">2. Nền tảng</label>
+              <select id="npPickPlat" class="notion-input" onchange="window._npRefreshChannels()">
+                ${buildPlatOpts(initProf)}
+              </select>
+            </div>
+            <div>
+              <label style="display:block;font-size:11.5px;color:var(--text-muted);margin-bottom:4px;">3. Page / Kênh đích</label>
+              <select id="npPickCh" class="notion-input">
+                ${buildChOpts(initProf, effInitPlat)}
+              </select>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <label style="display:block;font-size:11.5px;color:var(--text-muted);margin-bottom:4px;">Ngày đăng</label>
+              <input id="npPickDate" type="date" class="notion-input" value="${esc(today)}">
+            </div>
+            <div>
+              <label style="display:block;font-size:11.5px;color:var(--text-muted);margin-bottom:4px;">Giờ đăng</label>
+              <input id="npPickTime" type="time" class="notion-input" value="09:00">
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+            <button type="button" class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+            <button type="button" class="btn-notion primary" onclick="window._npSubmitCreate()">Tạo &amp; Soạn bài →</button>
+          </div>
+        </div>
+      `);
+      if ($('npPickPlat')) $('npPickPlat').value = effInitPlat;
+      window._npRefreshTargets = () => {
+        const p = (STATE.profiles || []).find(x => x.id === ($('npPickProf')?.value || ''));
+        if (!p) return;
+        const chs = (p.channels || []).filter(c => c.active !== false);
+        const plats = [...new Set(chs.map(c => c.platform))];
+        const usePlats = plats.length ? plats : ['fb', 'threads', 'tiktok'];
+        if ($('npPickPlat')) {
+          $('npPickPlat').innerHTML = usePlats.map(pl => `<option value="${esc(pl)}">${esc((_PLAT_META[pl] || { label: pl.toUpperCase() }).label)}</option>`).join('');
+        }
+        window._npRefreshChannels();
+      };
+      window._npRefreshChannels = () => {
+        const p = (STATE.profiles || []).find(x => x.id === ($('npPickProf')?.value || ''));
+        const pl = $('npPickPlat')?.value || 'fb';
+        if ($('npPickCh')) $('npPickCh').innerHTML = buildChOpts(p, pl);
+      };
+      window._npSubmitCreate = async () => {
+        const pid = $('npPickProf')?.value || '';
+        const pl = $('npPickPlat')?.value || 'fb';
+        const cid = $('npPickCh')?.value || '';
+        const sdate = $('npPickDate')?.value || today;
+        const stime = $('npPickTime')?.value || '09:00';
+        closeQuickModal();
+        try {
+          const newDoc = await req('/api/posts', {
+            method: 'POST',
+            body: JSON.stringify({
+              profile_id: pid, platform: pl, channel_id: cid,
+              title: '', caption: '', pillar: FILTERS.pillar || 'knowledge',
+              post_format: 'text_only', scheduled_date: sdate, scheduled_time: stime,
+              status: 'draft', owner_agent: 'human',
+            }),
+          });
+          await loadData();
+          openSidePeek(newDoc.id);
+        } catch (e) { toast(e.message); }
+      };
+    };
+
+    async function createNewPostDoc(defaultDate = '') {
+      const nonShopPages = ['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      const isInProject = !nonShopPages.includes(CURRENT_PAGE);
+      if (!isInProject) {
+        openNewPostTargetPicker('', '', defaultDate);
+        return;
+      }
+      const targetProf = CURRENT_PAGE;
       const prof = (STATE.profiles || []).find(p => p.id === targetProf);
       const activeChs = (prof?.channels || []).filter(c => c.active !== false);
       let channel_id = '';
       let platform = 'fb';
-      if (ACTIVE_CHANNEL_ID) {
+      if (SHOP_SUBTAB === 'mod_fb') {
+        platform = 'fb';
+        if (FB_MOD_CHANNEL_FILTER) channel_id = FB_MOD_CHANNEL_FILTER;
+      } else if (SHOP_SUBTAB === 'mod_threads') {
+        platform = 'threads';
+      } else if (SHOP_SUBTAB === 'mod_tiktok') {
+        platform = 'tiktok';
+      } else if (ACTIVE_CHANNEL_ID) {
         const sel = activeChs.find(c => c.id === ACTIVE_CHANNEL_ID);
         if (sel) {
           channel_id = sel.id;
@@ -7661,13 +7772,14 @@ const $ = id => document.getElementById(id);
         }
       } else if (ACTIVE_PLATFORM_GROUP) {
         platform = ACTIVE_PLATFORM_GROUP;
-        const same = activeChs.filter(c => c.platform === platform);
-        if (same.length === 1) channel_id = same[0].id;
       } else if (FILTERS.platform) {
         platform = FILTERS.platform;
-      } else if (activeChs.length === 1) {
-        channel_id = activeChs[0].id;
-        platform = activeChs[0].platform;
+      }
+      const samePlat = activeChs.filter(c => c.platform === platform);
+      if (!channel_id && samePlat.length === 1) channel_id = samePlat[0].id;
+      if (!channel_id && samePlat.length > 1) {
+        openNewPostTargetPicker(targetProf, platform, defaultDate);
+        return;
       }
 
       const today = defaultDate || getLocalDateStr();
