@@ -5575,15 +5575,43 @@ def create_daily_fb_slots(
     }
 
 
+def _stagger_schedule_slot(base_date: str, base_time: str, offset_hours: int) -> tuple[str, str]:
+    """Shift scheduled_date/scheduled_time by `offset_hours`, pushing late-night slots (22:30..07:29) to 08:30 next day."""
+    try:
+        d = dt.date.fromisoformat(base_date)
+    except Exception:
+        d = dt.date.today()
+    try:
+        parts = [int(x) for x in (base_time or "09:00").split(":")[:2]]
+        t = dt.time(max(0, min(23, parts[0])), max(0, min(59, parts[1])))
+    except Exception:
+        t = dt.time(9, 0)
+    shifted = dt.datetime.combine(d, t) + dt.timedelta(hours=max(0, int(offset_hours)))
+    if shifted.hour >= 23 or (shifted.hour == 22 and shifted.minute >= 30):
+        shifted = dt.datetime.combine(shifted.date() + dt.timedelta(days=1), dt.time(8, 30))
+    elif shifted.hour < 7 or (shifted.hour == 7 and shifted.minute < 30):
+        shifted = dt.datetime.combine(shifted.date(), dt.time(8, 30))
+    return shifted.date().isoformat(), shifted.strftime("%H:%M")
+
+
 def clone_fb_post_to_pages(
     post_id: str,
     target_channel_ids: list[str] | None = None,
     adapt_persona: bool = True,
     scheduled_date: str = "",
     scheduled_time: str = "",
+    vary_media: bool = True,
+    stagger_hours: int = 4,
+    variant_captions: dict[str, dict[str, Any]] | None = None,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    """Clone an existing Facebook post across sibling Fanpages in the same project, preserving uploaded media & First Comment."""
+    """
+    Clone an existing Facebook post across sibling Fanpages in the same project:
+    - Generates anti-duplicate Creative Variants (Pillow/ffmpeg) when `vary_media=True`.
+    - Staggers schedule by `stagger_hours` between pages to avoid coordinated-spam signals.
+    - Applies per-channel spun copy from `variant_captions` if supplied; otherwise marks `next_actor='anti'`
+      when `adapt_persona=True` so Anti/Gemini rewrites Hook & angle before approval.
+    """
     src = get_post(post_id, db_path=db_path)
     if src.get("platform") != "fb":
         raise ValueError(f"Bài #{src.get('ref_code') or src['id']} thuộc nền tảng {src.get('platform')}, không phải Facebook.")
@@ -5610,42 +5638,91 @@ def clone_fb_post_to_pages(
     ]
     existing_cids = {str(p.get("channel_id") or "") for p in existing_sibs}
 
+    try:
+        import media as media_mod
+    except Exception:
+        media_mod = None
+
     src_pm = dict(src.get("platform_meta") or {})
-    sdate = (scheduled_date or "").strip() or src.get("scheduled_date") or dt.date.today().isoformat()
-    stime = (scheduled_time or "").strip() or src.get("scheduled_time") or "09:00"
+    base_date = (scheduled_date or "").strip() or src.get("scheduled_date") or dt.date.today().isoformat()
+    base_time = (scheduled_time or "").strip() or src.get("scheduled_time") or "09:00"
+    v_map = variant_captions if isinstance(variant_captions, dict) else {}
     created: list[dict[str, Any]] = []
-    for ch in targets:
+    for idx, ch in enumerate(targets, start=1):
         ch_id = str(ch.get("id") or "")
         if ch_id in existing_cids:
             continue
         short_name = str(ch.get("name") or "Fanpage").split(" - ")[-1].split("–")[-1].strip()[:26] or "Fanpage"
         persona = str(ch.get("persona") or "").strip()
-        angle = f"Nhân bản từ #{src.get('ref_code') or src['id']}"
-        if adapt_persona and persona:
+        vc = v_map.get(ch_id) if isinstance(v_map.get(ch_id), dict) else {}
+        has_spun_copy = bool(str(vc.get("caption") or "").strip())
+
+        if stagger_hours and int(stagger_hours) > 0:
+            sdate, stime = _stagger_schedule_slot(base_date, base_time, idx * int(stagger_hours))
+        else:
+            sdate, stime = base_date, base_time
+
+        src_media = src.get("media") or []
+        if vary_media and media_mod and src_media:
+            badge_txt = str(vc.get("badge_text") or "").strip()
+            cloned_media = [
+                media_mod.create_creative_variant(m, variant_index=idx, badge_text=badge_txt)
+                for m in src_media if isinstance(m, dict)
+            ]
+        else:
+            cloned_media = list(src_media)
+
+        cloned_img_path = (cloned_media[0].get("url") if cloned_media and isinstance(cloned_media[0], dict) else "") or src.get("image_path", "")
+        angle = f"Biến thể từ #{src.get('ref_code') or src['id']}"
+        if persona:
             angle += f" · Vai diễn: {persona}"
-        raw_title = str(src.get("title") or "Bài Facebook").strip()
+
+        raw_title = str(vc.get("title") or src.get("title") or "Bài Facebook").strip()
         if raw_title.startswith("["):
             raw_title = raw_title.split("]", 1)[-1].strip() or raw_title
+
+        eff_caption = str(vc.get("caption") or src.get("caption") or "")
+        eff_fc = str(vc.get("first_comment") or src_pm.get("first_comment") or "")
+        if has_spun_copy:
+            eff_status = "review"
+            next_actor = ""
+            handoff_note = ""
+        elif adapt_persona:
+            eff_status = "draft"
+            next_actor = "anti"
+            handoff_note = f"Spin lại Hook 125 ký tự & góc nhìn theo vai diễn ({persona or short_name}) từ bài gốc #{src.get('ref_code') or src['id']}"
+        else:
+            eff_status = "review" if eff_caption.strip() else "draft"
+            next_actor = ""
+            handoff_note = ""
+
         cloned = upsert_post(
             profile_id=prof["id"],
             platform_name="fb",
             channel_id=ch_id,
             title=f"[{short_name}] {raw_title}",
-            caption=src.get("caption", ""),
+            caption=eff_caption,
             pillar=src.get("pillar", "knowledge"),
             post_format=src.get("post_format", "image_single"),
             eagle_id=src.get("eagle_id", ""),
-            image_path=src.get("image_path", ""),
-            media=src.get("media") or [],
+            image_path=cloned_img_path,
+            media=cloned_media,
             scheduled_date=sdate,
             scheduled_time=stime,
-            status="review" if src.get("status") in ("review", "approved", "posted", "filled") and (src.get("caption") or "").strip() else "draft",
+            status=eff_status,
             owner_agent=src.get("owner_agent", "human"),
             assignee_id=src.get("assignee_id", ""),
+            next_actor=next_actor,
+            handoff_note=handoff_note,
             angle_note=angle,
             cluster_id=cid,
             cluster_topic=src.get("cluster_topic") or src.get("title") or "",
-            platform_meta={"first_comment": str(src_pm.get("first_comment") or "")},
+            platform_meta={
+                "first_comment": eff_fc,
+                "source_post_id": src["id"],
+                "source_ref_code": src.get("ref_code") or "",
+                "creative_varied": bool(vary_media and cloned_media),
+            },
             db_path=db_path,
         )
         created.append(cloned)

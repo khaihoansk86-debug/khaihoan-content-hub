@@ -948,9 +948,45 @@ TOOLS: list[types.Tool] = [
                 "photo_brief": {"type": "string", "description": "Đề xuất ảnh/clip thật cần tìm trong kho Eagle (vd: 'Ca phục hồi mụn sau 7 ngày') để Anti máy Mac tự gắn ảnh"},
                 "next_actor": {"type": "string", "enum": ["anti", "human", "gpt", "done"], "description": "Đặt 'anti' nếu bài chưa có ảnh và cần Anti Mac gắn từ Eagle"},
                 "handoff_note": {"type": "string", "description": "Ghi chú bàn giao cho Anti Mac hoặc Content"},
+                "vary_media": {"type": "boolean", "description": "Mặc định true khi nhân bản sang target_channel_ids: tự tạo biến thể ảnh/video (crop lệch 3-6% + micro-tone + strip EXIF) để chống trùng lặp"},
+                "stagger_hours": {"type": "integer", "description": "Mặc định 4: rải lịch lệch +N giờ giữa các Fanpage nhân bản để tránh spam đồng loạt"},
+                "variant_captions": {
+                    "type": "object",
+                    "description": "Tùy chọn: map {channel_id: {title, caption, first_comment, badge_text}} đã viết lại theo góc nhìn riêng từng Fanpage",
+                },
                 "publish_now": {"type": "boolean", "description": "Đặt true để Server Xeon bắn thẳng lên Facebook qua Graph API (+First Comment) hoặc Extension ngay lập tức"},
                 "schedule_on_meta": {"type": "boolean", "description": "Đặt true để hẹn giờ cứng trực tiếp trên Meta Graph API theo scheduled_date/scheduled_time (yêu cầu >= 10 phút tới)"},
             },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_clone_fb_post_variants",
+        description=(
+            "NGHIỆP VỤ CLONE ĐA PAGE CHỐNG TRÙNG LẶP: Nhân bản 1 bài Facebook gốc sang các Fanpage khác cùng dự án, "
+            "tự động sinh Creative Variant (Pillow crop lệch + micro-tone + optional badge chữ + 0 EXIF, hoặc ffmpeg trim video), "
+            "rải lịch lệch giờ (`stagger_hours`), và áp `variant_captions` theo từng góc nhìn/vai diễn Page."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "Mã bài gốc (vd: '#KH-024' hoặc 'post_...')"},
+                "target_channel_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Danh sách channel_id các Fanpage đích (bỏ trống = nhân bản sang tất cả Fanpage còn lại cùng dự án)",
+                },
+                "vary_media": {"type": "boolean", "description": "Mặc định true: tạo biến thể ảnh/video riêng cho từng Page để phá hash trùng lặp"},
+                "stagger_hours": {"type": "integer", "description": "Mặc định 4: rải lịch lệch +N giờ giữa các Page"},
+                "adapt_persona": {"type": "boolean", "description": "Mặc định true: nếu chưa truyền variant_captions thì đẩy draft cho Anti spin góc nhìn trước khi duyệt"},
+                "variant_captions": {
+                    "type": "object",
+                    "description": "Map {channel_id: {title, caption, first_comment, badge_text}} đã spin theo vai diễn từng Page",
+                },
+                "scheduled_date": {"type": "string", "description": "YYYY-MM-DD gốc để tính rải lịch (mặc định lấy từ bài gốc)"},
+                "scheduled_time": {"type": "string", "description": "HH:MM gốc để tính rải lịch (mặc định lấy từ bài gốc)"},
+            },
+            "required": ["post_id"],
             "additionalProperties": False,
         },
     ),
@@ -1753,6 +1789,9 @@ async def _dispatch_async(name: str, args: dict) -> object:
                 target_channel_ids=[str(x) for x in extra_cids],
                 scheduled_date=post.get("scheduled_date", ""),
                 scheduled_time=post.get("scheduled_time", ""),
+                vary_media=bool(args.get("vary_media", True)),
+                stagger_hours=int(args.get("stagger_hours") if args.get("stagger_hours") is not None else 4),
+                variant_captions=args.get("variant_captions") if isinstance(args.get("variant_captions"), dict) else None,
             )
             cloned_posts = clone_res.get("posts") or []
 
@@ -1780,6 +1819,22 @@ async def _dispatch_async(name: str, args: dict) -> object:
             "cloned_posts": cloned_posts,
             "publish_results": publish_results,
         }
+
+    if name == "hub_clone_fb_post_variants":
+        target_ids = args.get("target_channel_ids") if isinstance(args.get("target_channel_ids"), list) else None
+        res = await asyncio.to_thread(
+            hub.clone_fb_post_to_pages,
+            post_id=str(args.get("post_id") or ""),
+            target_channel_ids=[str(x) for x in target_ids] if target_ids is not None else None,
+            adapt_persona=bool(args.get("adapt_persona", True)),
+            scheduled_date=str(args.get("scheduled_date") or ""),
+            scheduled_time=str(args.get("scheduled_time") or ""),
+            vary_media=bool(args.get("vary_media", True)),
+            stagger_hours=int(args.get("stagger_hours") if args.get("stagger_hours") is not None else 4),
+            variant_captions=args.get("variant_captions") if isinstance(args.get("variant_captions"), dict) else None,
+        )
+        await broadcast_event("posts_updated", {"fb_cloned": res.get("created_count", 0), "source_post_id": res.get("source_post_id")})
+        return res
 
     if name == "hub_get_fb_production_queue":
         return hub.get_fb_production_queue(
@@ -6077,6 +6132,9 @@ async def api_fb_clone_pages(request):
             adapt_persona=bool(body.get("adapt_persona", True)),
             scheduled_date=str(body.get("scheduled_date") or ""),
             scheduled_time=str(body.get("scheduled_time") or ""),
+            vary_media=bool(body.get("vary_media", True)),
+            stagger_hours=int(body.get("stagger_hours") if body.get("stagger_hours") is not None else 4),
+            variant_captions=body.get("variant_captions") if isinstance(body.get("variant_captions"), dict) else None,
         )
         hub.log_activity(user["display_name"], "fb_clone", "post", src["id"], f"Nhân bản sang {res['created_count']} Fanpage", user_id=user["id"])
         await broadcast_event("posts_updated", {"profile_id": src["profile_id"], "fb_cloned": res["created_count"]})

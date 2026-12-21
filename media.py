@@ -241,6 +241,191 @@ def save_uploaded_bytes(filename: str, content: bytes) -> dict[str, Any]:
     }
 
 
+def _extract_rel_path_from_media(media_item: dict[str, Any]) -> str:
+    rel = str(media_item.get("rel_path") or "").strip().lstrip("/")
+    if rel:
+        return rel
+    url = str(media_item.get("url") or "").strip()
+    if "/api/media/" in url:
+        return url.split("/api/media/", 1)[1].split("?", 1)[0].lstrip("/")
+    return ""
+
+
+def create_creative_variant(
+    media_item: dict[str, Any],
+    variant_index: int = 1,
+    badge_text: str = "",
+) -> dict[str, Any]:
+    """
+    Create a subtle anti-duplicate Creative Variant from an uploaded image or video:
+    - Images (Pillow): asymmetric 3-6% edge crop (breaks pHash/dHash), micro-tone ±3-5%,
+      optional clean badge pill in top-left corner, and fresh JPEG/PNG re-encode (0 EXIF/C2PA).
+    - Videos (ffmpeg if installed): micro-trim 0.25-0.8s start + metadata strip.
+    Falls back safely to a shallow copy if source file is external or missing.
+    """
+    if not isinstance(media_item, dict):
+        return {}
+    rel_path = _extract_rel_path_from_media(media_item)
+    src_path = resolve_uploaded_file(rel_path) if rel_path else None
+    if src_path is None or not src_path.is_file():
+        return {**media_item, "variant_index": variant_index, "variant_mode": "source_missing"}
+
+    ext = src_path.suffix.lower()
+    v_idx = max(1, int(variant_index or 1))
+    month_dir = dt.date.today().strftime("%Y-%m")
+    target_dir = UPLOADS_DIR / month_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    orig_name = _safe_filename(str(media_item.get("filename") or src_path.name))
+
+    if ext in IMAGE_EXTS:
+        try:
+            from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps  # type: ignore
+
+            with Image.open(src_path) as im:
+                if getattr(im, "is_animated", False) and getattr(im, "n_frames", 1) > 1:
+                    return {**media_item, "variant_index": v_idx, "variant_mode": "animated_passthrough"}
+
+                im = ImageOps.exif_transpose(im)
+                w, h = im.size
+                if w >= 320 and h >= 320:
+                    # 4 distinct asymmetric crop patterns (3%..5.5%) to alter perceptual hash naturally
+                    pct = 0.032 + ((v_idx % 3) * 0.011)
+                    mode = (v_idx - 1) % 4
+                    left = int(w * (pct if mode in (0, 2) else pct * 0.35))
+                    right = w - int(w * (pct * 0.35 if mode in (0, 2) else pct))
+                    top = int(h * (pct if mode in (0, 1) else pct * 0.35))
+                    bottom = h - int(h * (pct * 0.35 if mode in (0, 1) else pct))
+                    if right - left >= 240 and bottom - top >= 240:
+                        im = im.crop((left, top, right, bottom))
+
+                has_alpha = im.mode in ("RGBA", "LA") or ("transparency" in im.info)
+                work = im.convert("RGBA" if has_alpha else "RGB")
+
+                # Micro-tone adjustment (±3-5%) so visual look stays clean & faithful
+                b_deltas = [1.03, 0.97, 1.04, 0.96]
+                c_deltas = [1.04, 1.02, 0.97, 1.05]
+                s_deltas = [1.03, 0.96, 1.05, 0.98]
+                slot = (v_idx - 1) % 4
+                work = ImageEnhance.Brightness(work).enhance(b_deltas[slot])
+                work = ImageEnhance.Contrast(work).enhance(c_deltas[slot])
+                work = ImageEnhance.Color(work).enhance(s_deltas[slot])
+
+                clean_badge = re.sub(r"\s+", " ", str(badge_text or "")).strip()[:34]
+                if clean_badge:
+                    base_rgba = work.convert("RGBA")
+                    overlay = Image.new("RGBA", base_rgba.size, (0, 0, 0, 0))
+                    draw = ImageDraw.Draw(overlay)
+                    font_size = max(16, min(30, int(base_rgba.width * 0.026)))
+                    font = None
+                    for font_cand in (
+                        "C:/Windows/Fonts/arialbd.ttf",
+                        "C:/Windows/Fonts/segoeui.ttf",
+                        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                    ):
+                        if Path(font_cand).is_file():
+                            try:
+                                font = ImageFont.truetype(font_cand, font_size)
+                                break
+                            except Exception:
+                                pass
+                    if font is None:
+                        font = ImageFont.load_default()
+                    bbox = draw.textbbox((0, 0), clean_badge, font=font)
+                    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
+                    pad_x, pad_y = int(font_size * 0.7), int(font_size * 0.42)
+                    margin = max(14, int(base_rgba.width * 0.025))
+                    rect = [margin, margin, margin + tw + pad_x * 2, margin + th + pad_y * 2]
+                    draw.rounded_rectangle(rect, radius=max(8, int(font_size * 0.45)), fill=(15, 23, 42, 195), outline=(255, 255, 255, 95), width=1)
+                    draw.text((margin + pad_x, margin + pad_y - bbox[1]), clean_badge, font=font, fill=(255, 255, 255, 245))
+                    composed = Image.alpha_composite(base_rgba, overlay)
+                    work = composed if has_alpha else composed.convert("RGB")
+
+                out = io.BytesIO()
+                if has_alpha:
+                    clean_im = Image.frombytes("RGBA", work.size, work.tobytes())
+                    clean_im.save(out, format="PNG", optimize=True)
+                    out_ext = ".png"
+                else:
+                    rgb = work.convert("RGB")
+                    clean_im = Image.frombytes("RGB", rgb.size, rgb.tobytes())
+                    qualities = [89, 91, 93, 94]
+                    clean_im.save(out, format="JPEG", quality=qualities[slot], subsampling=0, optimize=True)
+                    out_ext = ".jpg"
+
+                variant_bytes = out.getvalue()
+                if variant_bytes:
+                    stem = Path(orig_name).stem[:45]
+                    v_safe = f"{stem}_v{v_idx}{out_ext}"
+                    unique_name = f"{secrets.token_hex(6)}_{v_safe}"
+                    dest = target_dir / unique_name
+                    dest.write_bytes(variant_bytes)
+                    v_rel = f"{month_dir}/{unique_name}"
+                    return {
+                        "filename": v_safe,
+                        "rel_path": v_rel,
+                        "path": str(dest),
+                        "url": f"/api/media/{v_rel}",
+                        "type": "image",
+                        "size": len(variant_bytes),
+                        "sanitized": True,
+                        "sanitize_method": "pillow_creative_variant",
+                        "variant_of": media_item.get("url") or rel_path,
+                        "variant_index": v_idx,
+                        "variant_mode": "pillow_badge" if clean_badge else "pillow_phash_shift",
+                    }
+        except Exception:
+            pass
+        return {**media_item, "variant_index": v_idx, "variant_mode": "image_passthrough"}
+
+    if ext in VIDEO_EXTS:
+        import shutil
+        import subprocess
+
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            trim_sec = min(0.85, 0.25 * v_idx)
+            stem = Path(orig_name).stem[:45]
+            v_safe = f"{stem}_v{v_idx}.mp4"
+            unique_name = f"{secrets.token_hex(6)}_{v_safe}"
+            dest = target_dir / unique_name
+            try:
+                proc = subprocess.run(
+                    [
+                        ffmpeg_bin, "-y",
+                        "-ss", f"{trim_sec:.2f}",
+                        "-i", str(src_path),
+                        "-map_metadata", "-1",
+                        "-c:v", "libx264", "-crf", "22", "-preset", "fast",
+                        "-c:a", "aac", "-movflags", "+faststart",
+                        str(dest),
+                    ],
+                    capture_output=True,
+                    timeout=90,
+                    check=False,
+                )
+                if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 1024:
+                    v_rel = f"{month_dir}/{unique_name}"
+                    return {
+                        "filename": v_safe,
+                        "rel_path": v_rel,
+                        "path": str(dest),
+                        "url": f"/api/media/{v_rel}",
+                        "type": "video",
+                        "size": dest.stat().st_size,
+                        "sanitized": True,
+                        "sanitize_method": "ffmpeg_trim_variant",
+                        "variant_of": media_item.get("url") or rel_path,
+                        "variant_index": v_idx,
+                        "variant_mode": f"ffmpeg_trim_{trim_sec:.2f}s",
+                    }
+            except Exception:
+                pass
+        return {**media_item, "variant_index": v_idx, "variant_mode": "video_passthrough"}
+
+    return {**media_item, "variant_index": v_idx, "variant_mode": "passthrough"}
+
+
 def resolve_uploaded_file(rel_path: str) -> Path | None:
     if not rel_path or ".." in rel_path:
         return None
