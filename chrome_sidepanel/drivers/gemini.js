@@ -361,12 +361,12 @@
       turnEl.querySelector(".markdown, .model-response-text, message-content .markdown, message-content") ||
       turnEl;
     const clone = contentRoot.cloneNode(true);
-    // Strip Gemini UI chrome (tool chips, feedback buttons, copy buttons, thinking toggles, sr-only)
+    // Strip Gemini UI chrome (tool chips, feedback buttons, copy buttons, thinking toggles, sr-only, image source captions)
     clone.querySelectorAll(
-      "button, mat-icon, svg, script, style, .response-footer, .feedback-buttons, .table-footer, .export-sheets-button, .cdk-visually-hidden, [aria-hidden='true']"
+      "button, mat-icon, svg, script, style, figcaption, .response-footer, .feedback-buttons, .table-footer, .export-sheets-button, .cdk-visually-hidden, [aria-hidden='true']"
     ).forEach(n => n.remove());
 
-    // Convert HTML <table> blocks in-place into clean Markdown pipe tables before reading innerText
+    // Convert HTML <table> blocks in-place into clean Markdown pipe tables before reading text
     const tables = [];
     clone.querySelectorAll("table").forEach(tbl => {
       const md = htmlTableToMarkdown(tbl);
@@ -378,8 +378,19 @@
       }
     });
 
-    const rawText = (clone.innerText || clone.textContent || "")
+    // Preserve paragraph & list line breaks reliably (detached cloneNode has no layout so innerText collapses <p>/<li>)
+    clone.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+    clone.querySelectorAll("li").forEach(li => {
+      li.prepend("• ");
+      li.append("\n");
+    });
+    clone.querySelectorAll("p, h1, h2, h3, h4, h5, blockquote, pre").forEach(blk => {
+      blk.append("\n\n");
+    });
+
+    const rawText = (clone.textContent || "")
       .replace(/\r/g, "")
+      .replace(/[ \t]+\n/g, "\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim();
     return { text: rawText, tables };
