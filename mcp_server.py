@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextvars
 import hmac
 import html
 import io
@@ -28,6 +29,31 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
+
+_CURRENT_MCP_USER: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("current_mcp_user", default=None)
+
+
+def _resolve_user_channel(user: dict[str, Any] | None, profile_id: str, channel_id: str = "") -> str:
+    """Validate channel access for restricted users; auto-pick single allowed channel if channel_id is omitted."""
+    cid = str(channel_id or "").strip()
+    if not user or user.get("role") in ("admin", "manager"):
+        return cid
+    if not auth.can_access_profile(user, profile_id):
+        raise PermissionError("Bạn không được phân quyền truy cập Dự án này.")
+    ch_allowed = user.get("allowed_channels") or []
+    if not ch_allowed or "*" in ch_allowed:
+        return cid
+    if cid:
+        if not auth.can_access_channel(user, profile_id, cid, require_channel=True):
+            raise PermissionError("Bạn không được phân quyền thao tác trên Page / Kênh này.")
+        return cid
+    prof = hub.get_profile(profile_id)
+    allowed_chs = [c for c in (prof.get("channels") or []) if c.get("active", True) and c.get("id") in set(ch_allowed)]
+    if len(allowed_chs) == 1:
+        return str(allowed_chs[0]["id"])
+    if not allowed_chs:
+        raise PermissionError("Tài khoản chưa được phân Page / Kênh nào trong Dự án này.")
+    raise PermissionError("Vui lòng chọn đúng Page / Kênh được phân công trước khi tạo bài.")
 
 
 def _load_dotenv(env_path: Path) -> None:
@@ -1149,7 +1175,11 @@ async def _dispatch_async(name: str, args: dict) -> object:
     if name == "hub_discover_chrome_profiles":
         return hub.discover_chrome_profiles()
     if name == "hub_list_profiles":
-        return hub.list_profiles()
+        mcp_u = _CURRENT_MCP_USER.get()
+        profs = hub.list_profiles()
+        if mcp_u and mcp_u.get("role") not in ("admin", "manager"):
+            profs = [auth.filter_profile_channels_for_user(mcp_u, p) for p in profs if auth.can_access_profile(mcp_u, p["id"])]
+        return profs
     if name == "hub_upsert_profile":
         res = hub.upsert_profile(
             profile_id=args["profile_id"],
@@ -1175,7 +1205,11 @@ async def _dispatch_async(name: str, args: dict) -> object:
     if name == "hub_eagle_fetch_images":
         return hub.eagle_fetch_unused(tag=args.get("tag", ""), limit=int(args.get("limit", 15)))
     if name == "hub_list_posts":
-        return hub.list_posts(date_str=args.get("date", ""), profile_id=args.get("profile_id", ""), status=args.get("status", ""))
+        mcp_u = _CURRENT_MCP_USER.get()
+        posts = hub.list_posts(date_str=args.get("date", ""), profile_id=args.get("profile_id", ""), status=args.get("status", ""))
+        if mcp_u and mcp_u.get("role") not in ("admin", "manager"):
+            posts = [p for p in posts if auth.can_access_channel(mcp_u, p["profile_id"], p.get("channel_id", ""), require_channel=True)]
+        return posts
     if name == "hub_upsert_post":
         res = hub.upsert_post(
             profile_id=args["profile_id"],
@@ -1837,11 +1871,22 @@ async def _dispatch_async(name: str, args: dict) -> object:
         return res
 
     if name == "hub_get_fb_production_queue":
-        return hub.get_fb_production_queue(
+        q_res = hub.get_fb_production_queue(
             profile_id=str(args.get("profile_id") or ""),
             date_str=str(args.get("date_str") or ""),
             limit=int(args.get("limit") or 25),
         )
+        mcp_u = _CURRENT_MCP_USER.get()
+        if mcp_u and mcp_u.get("role") not in ("admin", "manager"):
+            q_res["missing_pages"] = [
+                m for m in (q_res.get("missing_pages") or [])
+                if auth.can_access_channel(mcp_u, m.get("profile_id", ""), m.get("channel_id", ""), require_channel=True)
+            ]
+            q_res["media_todo_for_anti"] = [
+                m for m in (q_res.get("media_todo_for_anti") or [])
+                if auth.can_access_channel(mcp_u, m.get("profile_id", ""), m.get("channel_id", ""), require_channel=True)
+            ]
+        return q_res
 
     if name == "hub_call_anti":
         pid_in = str(args.get("post_id") or "").strip()
@@ -2552,6 +2597,10 @@ async def api_posts(request):
         body = await request.json()
         if not auth.can_access_profile(user, body["profile_id"]):
             return JSONResponse({"error": "Bạn không được phân quyền truy cập Tiệm này."}, status_code=403)
+        try:
+            eff_channel_id = _resolve_user_channel(user, body["profile_id"], body.get("channel_id", ""))
+        except PermissionError as pe:
+            return JSONResponse({"error": str(pe)}, status_code=403)
         req_status = body.get("status", "draft")
         if not auth.can_edit_post_status(user, req_status):
             return JSONResponse({"error": f"Vai trò '{user['role']}' không được đặt trạng thái '{req_status}'."}, status_code=403)
@@ -2570,7 +2619,7 @@ async def api_posts(request):
             status=req_status,
             owner_agent=body.get("owner_agent", user["username"]),
             assignee_id=body.get("assignee_id", user["id"]),
-            channel_id=body.get("channel_id", ""),
+            channel_id=eff_channel_id,
             notes=body.get("notes", ""),
             next_actor=body.get("next_actor", ""),
             handoff_note=body.get("handoff_note", ""),
@@ -2591,7 +2640,7 @@ async def api_posts_trash(request):
     user, err = _require_user(request)
     if err:
         return err
-    items = [p for p in hub.list_trashed_posts() if auth.can_access_profile(user, p["profile_id"])]
+    items = [p for p in hub.list_trashed_posts() if auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)]
     return JSONResponse({"items": items})
 
 
@@ -2671,9 +2720,12 @@ async def api_post_patch(request):
     try:
         post_id = request.path_params["post_id"]
         existing = hub.get_post(post_id)
-        if not auth.can_access_channel(user, existing["profile_id"], existing.get("channel_id", "")):
+        if not auth.can_access_channel(user, existing["profile_id"], existing.get("channel_id", ""), require_channel=True):
             return JSONResponse({"error": "Bạn không có quyền sửa bài của Kênh / Dự án này."}, status_code=403)
         body = await request.json()
+        if "channel_id" in body and body["channel_id"] != existing.get("channel_id"):
+            if not auth.can_access_channel(user, existing["profile_id"], str(body["channel_id"] or ""), require_channel=True):
+                return JSONResponse({"error": "Bạn không có quyền chuyển bài sang Page / Kênh này."}, status_code=403)
         if "status" in body and body["status"] != existing["status"]:
             if not auth.can_edit_post_status(user, body["status"]):
                 return JSONResponse({"error": f"Vai trò '{user['role']}' không được chuyển sang trạng thái '{body['status']}'."}, status_code=403)
@@ -3047,6 +3099,8 @@ async def api_admin_tokens_create(request):
                 name=body.get("name", ""),
                 scopes=body.get("scopes"),
                 allowed_profiles=body.get("allowed_profiles"),
+                allowed_channels=body.get("allowed_channels"),
+                user_id=str(body.get("user_id") or ""),
                 created_by=user["display_name"],
             )
         hub.log_activity(user["display_name"], "create_api_token", "api_token", res["id"], f"Tạo Access Token cho '{res['name']}' ({', '.join(res['scopes'])})", user_id=user["id"])
@@ -3621,7 +3675,7 @@ async def api_channel_credentials_set(request):
         body = await request.json()
         pid = str(body.get("profile_id") or "").strip()
         cid = str(body.get("channel_id") or "").strip()
-        if not pid or not cid or not auth.can_access_profile(user, pid):
+        if not pid or not cid or not auth.can_access_channel(user, pid, cid, require_channel=True):
             return JSONResponse({"error": "Bạn không có quyền cấu hình kênh của Dự án này."}, status_code=403)
         # Only Admin/Manager may set or clear raw System User Access Tokens; Content staff may toggle reply_mode/persona/device_id
         is_mgr = auth.can_manage_profiles(user)
@@ -3656,8 +3710,8 @@ async def api_fb_smart_publish(request):
         body = await request.json()
         post_id = str(body.get("post_id") or "").strip()
         post = hub.get_post(post_id)
-        if not auth.can_access_profile(user, post["profile_id"]):
-            return JSONResponse({"error": "Không có quyền đăng bài của Dự án này."}, status_code=403)
+        if not auth.can_access_channel(user, post["profile_id"], post.get("channel_id", ""), require_channel=True):
+            return JSONResponse({"error": "Không có quyền đăng bài của Page / Dự án này."}, status_code=403)
         res = await asyncio.to_thread(
             hub.smart_publish_facebook_post,
             post_id=post["id"],
@@ -6122,9 +6176,16 @@ async def api_fb_clone_pages(request):
         body = await request.json()
         post_id = str(body.get("post_id") or "").strip()
         src = hub.get_post(post_id)
-        if not auth.can_access_profile(user, src["profile_id"]):
-            return JSONResponse({"error": "Không có quyền nhân bản bài của Dự án này."}, status_code=403)
+        if not auth.can_access_channel(user, src["profile_id"], src.get("channel_id", ""), require_channel=True):
+            return JSONResponse({"error": "Không có quyền nhân bản bài của Page / Dự án này."}, status_code=403)
         target_ids = body.get("target_channel_ids") if isinstance(body.get("target_channel_ids"), list) else None
+        if user.get("role") not in ("admin", "manager") and (user.get("allowed_channels") or []) and "*" not in (user.get("allowed_channels") or []):
+            allowed_ch_set = set(user.get("allowed_channels") or [])
+            if target_ids is not None:
+                target_ids = [str(cid) for cid in target_ids if str(cid) in allowed_ch_set]
+            else:
+                prof = hub.get_profile(src["profile_id"])
+                target_ids = [c["id"] for c in (prof.get("channels") or []) if c.get("platform") == "fb" and c.get("id") in allowed_ch_set]
         res = await asyncio.to_thread(
             hub.clone_fb_post_to_pages,
             post_id=src["id"],
@@ -6434,15 +6495,19 @@ class MCPAuthMiddleware:
                         provided = urllib.parse.unquote(part.split("=", 1)[1]).strip()
                         break
 
+            mcp_user: dict[str, Any] | None = None
             if not is_genuinely_local or MCP_REQUIRE_LOCAL_TOKEN or provided:
                 authorized = False
                 with hub.get_db() as db:
                     expected_static = auth.get_mcp_token(db)
                     if provided and expected_static and hmac.compare_digest(provided, expected_static):
                         authorized = True
+                    elif provided and provided.startswith("ch_pat_"):
+                        mcp_user = auth.authenticate_api_token(db, provided)
+                        authorized = mcp_user is not None
                     elif provided and provided.startswith("ch_oat_"):
-                        oauth_user = auth.verify_oauth_access_token(db, provided)
-                        authorized = oauth_user is not None
+                        mcp_user = auth.verify_oauth_access_token(db, provided)
+                        authorized = mcp_user is not None
                     elif not expected_static and not provided and is_genuinely_local:
                         authorized = True
 
@@ -6452,7 +6517,7 @@ class MCPAuthMiddleware:
                     resp = JSONResponse(
                         {
                             "error": "unauthorized",
-                            "error_description": "Provide static 'Authorization: Bearer <MCP_TOKEN>' or complete OAuth 2.1 + PKCE authorization.",
+                            "error_description": "Provide static 'Authorization: Bearer <MCP_TOKEN>', personal 'ch_pat_...', or complete OAuth 2.1 + PKCE authorization.",
                             "resource_metadata": f"{base_url}/.well-known/oauth-protected-resource",
                         },
                         status_code=401,
@@ -6460,6 +6525,13 @@ class MCPAuthMiddleware:
                     )
                     await resp(scope, receive, send)
                     return
+
+            tok = _CURRENT_MCP_USER.set(mcp_user)
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                _CURRENT_MCP_USER.reset(tok)
+            return
 
         await self.app(scope, receive, send)
 

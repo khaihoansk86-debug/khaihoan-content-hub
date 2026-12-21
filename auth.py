@@ -160,6 +160,8 @@ def init_auth_tables(conn: sqlite3.Connection) -> None:
         "ALTER TABLE users ADD COLUMN allowed_tabs_json TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN zalo_phone TEXT DEFAULT ''",
         "ALTER TABLE users ADD COLUMN allowed_channels_json TEXT DEFAULT '[]'",
+        "ALTER TABLE api_tokens ADD COLUMN user_id TEXT DEFAULT ''",
+        "ALTER TABLE api_tokens ADD COLUMN allowed_channels_json TEXT DEFAULT '[]'",
     ):
         try:
             conn.execute(alter_sql)
@@ -435,7 +437,12 @@ def can_access_profile(user: dict[str, Any], profile_id: str) -> bool:
     return profile_id in allowed
 
 
-def can_access_channel(user: dict[str, Any], profile_id: str, channel_id: str = "") -> bool:
+def can_access_channel(
+    user: dict[str, Any],
+    profile_id: str,
+    channel_id: str = "",
+    require_channel: bool = False,
+) -> bool:
     if not can_access_profile(user, profile_id):
         return False
     if user["role"] in ("admin", "manager"):
@@ -444,7 +451,7 @@ def can_access_channel(user: dict[str, Any], profile_id: str, channel_id: str = 
     if not ch_allowed or "*" in ch_allowed:
         return True
     if not channel_id:
-        return True
+        return not require_channel
     return channel_id in ch_allowed
 
 
@@ -476,7 +483,7 @@ def can_delete_post(user: dict[str, Any], post: dict[str, Any]) -> bool:
     if user["role"] in ("admin", "manager"):
         return True
     if user["role"] == "content" and post.get("status") in ("idea", "draft"):
-        return can_access_profile(user, post.get("profile_id", ""))
+        return can_access_channel(user, post.get("profile_id", ""), post.get("channel_id", ""), require_channel=True)
     return False
 
 
@@ -509,6 +516,8 @@ def create_api_token(
     name: str,
     scopes: list[str] | None = None,
     allowed_profiles: list[str] | None = None,
+    allowed_channels: list[str] | None = None,
+    user_id: str = "",
     created_by: str = "",
 ) -> dict[str, Any]:
     clean_name = (name or "").strip()
@@ -523,8 +532,8 @@ def create_api_token(
     now = _now()
     conn.execute(
         """
-        INSERT INTO api_tokens(id, name, token_prefix, token_hash, scopes_json, allowed_profiles_json, is_active, created_by, last_used_at, created_at)
-        VALUES(?, ?, ?, ?, ?, ?, 1, ?, '', ?)
+        INSERT INTO api_tokens(id, name, token_prefix, token_hash, scopes_json, allowed_profiles_json, allowed_channels_json, user_id, is_active, created_by, last_used_at, created_at)
+        VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, ?, '', ?)
         """,
         (
             tid,
@@ -533,6 +542,8 @@ def create_api_token(
             _hash_api_token(raw_token),
             json.dumps(clean_scopes, ensure_ascii=False),
             json.dumps(allowed_profiles or [], ensure_ascii=False),
+            json.dumps(allowed_channels or [], ensure_ascii=False),
+            (user_id or "").strip(),
             created_by,
             now,
         ),
@@ -544,6 +555,8 @@ def create_api_token(
         "token_prefix": prefix,
         "scopes": clean_scopes,
         "allowed_profiles": allowed_profiles or [],
+        "allowed_channels": allowed_channels or [],
+        "user_id": (user_id or "").strip(),
         "created_by": created_by,
         "created_at": now,
     }
@@ -551,7 +564,7 @@ def create_api_token(
 
 def list_api_tokens(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT id, name, token_prefix, scopes_json, allowed_profiles_json, is_active, created_by, last_used_at, created_at FROM api_tokens WHERE is_active = 1 ORDER BY created_at DESC"
+        "SELECT id, name, token_prefix, scopes_json, allowed_profiles_json, allowed_channels_json, user_id, is_active, created_by, last_used_at, created_at FROM api_tokens WHERE is_active = 1 ORDER BY created_at DESC"
     ).fetchall()
     out = []
     for r in rows:
@@ -564,6 +577,10 @@ def list_api_tokens(conn: sqlite3.Connection) -> list[dict[str, Any]]:
             d["allowed_profiles"] = json.loads(d.pop("allowed_profiles_json", "[]") or "[]")
         except Exception:
             d["allowed_profiles"] = []
+        try:
+            d["allowed_channels"] = json.loads(d.pop("allowed_channels_json", "[]") or "[]")
+        except Exception:
+            d["allowed_channels"] = []
         d["is_active"] = bool(d.get("is_active", 1))
         out.append(d)
     return out
@@ -594,6 +611,24 @@ def authenticate_api_token(conn: sqlite3.Connection, raw_token: str) -> dict[str
         allowed_profiles = json.loads(row["allowed_profiles_json"] or "[]")
     except Exception:
         allowed_profiles = []
+    try:
+        allowed_channels = json.loads(row["allowed_channels_json"] or "[]") if "allowed_channels_json" in row.keys() else []
+    except Exception:
+        allowed_channels = []
+
+    bound_uid = str(row["user_id"] or "").strip() if "user_id" in row.keys() else ""
+    if bound_uid:
+        u_row = conn.execute("SELECT * FROM users WHERE id = ? AND is_active = 1", (bound_uid,)).fetchone()
+        u_obj = _row_to_user(u_row)
+        if not u_obj:
+            return None
+        return {
+            **u_obj,
+            "is_api_token": True,
+            "api_token_id": row["id"],
+            "api_scopes": scopes,
+        }
+
     tabs: list[str] = []
     if "admin" in scopes:
         tabs = list(VALID_TABS)
@@ -613,6 +648,7 @@ def authenticate_api_token(conn: sqlite3.Connection, raw_token: str) -> dict[str
         "role": role,
         "role_label": f"API Token ({row['name']})",
         "allowed_profiles": allowed_profiles,
+        "allowed_channels": allowed_channels,
         "allowed_tabs": tabs,
         "is_active": True,
         "is_api_token": True,

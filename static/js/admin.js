@@ -60,16 +60,24 @@
                       const chs = (p.channels || []).filter(c => c.active !== false);
                       return `
                         <div style="background:#0f121c;border:1px solid var(--border-subtle);border-radius:7px;padding:6px 8px;display:flex;flex-direction:column;gap:5px;">
-                          <label class="perm-chip" style="font-weight:600;">
-                            <input type="checkbox" class="adm-new-shop-cb" value="${esc(p.id)}">
-                            <span>📁 ${esc(p.name)}</span>
-                          </label>
-                          ${chs.length > 1 ? `
+                          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                            <label class="perm-chip" style="font-weight:600;">
+                              <input type="checkbox" class="adm-new-shop-cb" data-shop-id="${esc(p.id)}" value="${esc(p.id)}">
+                              <span>📁 ${esc(p.name)}</span>
+                            </label>
+                            ${chs.length >= 1 ? `
+                              <div style="display:flex;gap:4px;">
+                                <button type="button" class="btn-notion" style="font-size:10px;padding:2px 6px;" onclick="toggleAllShopChannels('${esc(p.id)}', true, 'adm-new')">Chọn hết Page</button>
+                                <button type="button" class="btn-notion" style="font-size:10px;padding:2px 6px;" onclick="toggleAllShopChannels('${esc(p.id)}', false, 'adm-new')">Bỏ</button>
+                              </div>
+                            ` : ''}
+                          </div>
+                          ${chs.length >= 1 ? `
                             <div style="display:flex;gap:5px;flex-wrap:wrap;padding-left:14px;">
                               ${chs.map(c => `
                                 <label class="perm-chip" style="font-size:10.5px;padding:2px 6px;">
-                                  <input type="checkbox" class="adm-new-ch-cb" value="${esc(c.id)}">
-                                  <span>${c.platform === 'threads' ? '🧵' : (c.platform === 'tiktok' ? '🎬' : '📘')} ${esc(String(c.name || c.id).slice(0, 26))}</span>
+                                  <input type="checkbox" class="adm-new-ch-cb" data-shop-id="${esc(p.id)}" value="${esc(c.id)}" onchange="syncShopFromChannel(this, 'adm-new')">
+                                  <span>${c.platform === 'threads' ? '🧵' : (c.platform === 'tiktok' ? '🎬' : '📘')} ${esc(String(c.name || c.id).slice(0, 40))}</span>
                                 </label>
                               `).join('')}
                             </div>
@@ -116,7 +124,8 @@
                         <td>${u.is_active ? '<span class="pill status-approved">Đang hoạt động</span>' : '<span class="pill prio-high">Đã khóa</span>'}</td>
                         <td style="text-align:right;">
                           <div style="display:inline-flex;gap:5px;">
-                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="openEditPermModal('${u.id}')"><i data-lucide="sliders-horizontal" style="width:12px;height:12px;"></i> Sửa quyền</button>
+                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="openEditPermModal('${u.id}')"><i data-lucide="sliders-horizontal" style="width:12px;height:12px;"></i> Phân Page &amp; Quyền</button>
+                            <button class="btn-notion" style="font-size:11px;padding:4px 8px;color:#93c5fd;" onclick="issueUserMcpToken('${u.id}', '${esc(u.username)}')">🔑 Token MCP</button>
                             <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="resetStaffPassword('${u.id}', '${esc(u.username)}')">Đổi MK</button>
                             <button class="btn-notion" style="font-size:11px;padding:4px 8px;" onclick="toggleStaffActive('${u.id}', ${u.is_active ? 'false' : 'true'})">${u.is_active ? 'Khóa' : 'Mở'}</button>
                             <button class="btn-notion danger" style="font-size:11px;padding:4px 8px;" onclick="deleteStaffUser('${u.id}', '${esc(u.username)}')">Xóa</button>
@@ -186,16 +195,24 @@
             const chs = (p.channels || []).filter(c => c.active !== false);
             return `
               <div style="background:#0f121c;border:1px solid var(--border-subtle);border-radius:7px;padding:7px 9px;display:flex;flex-direction:column;gap:5px;">
-                <label class="perm-chip" style="font-weight:600;">
-                  <input type="checkbox" class="edit-perm-shop-cb" value="${esc(p.id)}" ${(u.allowed_profiles || []).includes(p.id) ? 'checked' : ''}>
-                  <span>📁 ${esc(p.name)}</span>
-                </label>
-                ${chs.length > 1 ? `
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <label class="perm-chip" style="font-weight:600;">
+                    <input type="checkbox" class="edit-perm-shop-cb" data-shop-id="${esc(p.id)}" value="${esc(p.id)}" ${(u.allowed_profiles || []).includes(p.id) ? 'checked' : ''}>
+                    <span>📁 ${esc(p.name)}</span>
+                  </label>
+                  ${chs.length >= 1 ? `
+                    <div style="display:flex;gap:4px;">
+                      <button type="button" class="btn-notion" style="font-size:10px;padding:2px 6px;" onclick="toggleAllShopChannels('${esc(p.id)}', true, 'edit-perm')">Chọn hết Page</button>
+                      <button type="button" class="btn-notion" style="font-size:10px;padding:2px 6px;" onclick="toggleAllShopChannels('${esc(p.id)}', false, 'edit-perm')">Bỏ</button>
+                    </div>
+                  ` : ''}
+                </div>
+                ${chs.length >= 1 ? `
                   <div style="display:flex;gap:5px;flex-wrap:wrap;padding-left:14px;">
                     ${chs.map(c => `
                       <label class="perm-chip" style="font-size:10.5px;padding:2px 6px;">
-                        <input type="checkbox" class="edit-perm-ch-cb" value="${esc(c.id)}" ${(u.allowed_channels || []).includes(c.id) ? 'checked' : ''}>
-                        <span>${c.platform === 'threads' ? '🧵' : (c.platform === 'tiktok' ? '🎬' : '📘')} ${esc(String(c.name || c.id).slice(0, 28))}</span>
+                        <input type="checkbox" class="edit-perm-ch-cb" data-shop-id="${esc(p.id)}" value="${esc(c.id)}" ${(u.allowed_channels || []).includes(c.id) ? 'checked' : ''} onchange="syncShopFromChannel(this, 'edit-perm')">
+                        <span>${c.platform === 'threads' ? '🧵' : (c.platform === 'tiktok' ? '🎬' : '📘')} ${esc(String(c.name || c.id).slice(0, 40))}</span>
                       </label>
                     `).join('')}
                   </div>
@@ -207,6 +224,44 @@
       `;
       $('editPermModalBackdrop').style.display = 'flex';
       refreshIcons();
+    };
+
+    window.syncShopFromChannel = (cb, prefix) => {
+      if (!cb || !cb.checked) return;
+      const pid = cb.getAttribute('data-shop-id');
+      if (!pid) return;
+      const shopCb = document.querySelector(`.${prefix}-shop-cb[data-shop-id="${CSS.escape(pid)}"]`);
+      if (shopCb) shopCb.checked = true;
+    };
+
+    window.toggleAllShopChannels = (pid, checked, prefix) => {
+      document.querySelectorAll(`.${prefix}-ch-cb[data-shop-id="${CSS.escape(pid)}"]`).forEach(cb => { cb.checked = checked; });
+      if (checked) {
+        const shopCb = document.querySelector(`.${prefix}-shop-cb[data-shop-id="${CSS.escape(pid)}"]`);
+        if (shopCb) shopCb.checked = true;
+      }
+    };
+
+    window.issueUserMcpToken = async (uid, username) => {
+      const u = ADMIN_USERS_CACHE.find(x => x.id === uid);
+      if (!u) return;
+      try {
+        const res = await req('/api/tokens', {
+          method: 'POST',
+          body: JSON.stringify({
+            name: `MCP @${username}`,
+            scopes: ['content:read', 'content:write'],
+            allowed_profiles: u.allowed_profiles || [],
+            allowed_channels: u.allowed_channels || [],
+            user_id: uid,
+          }),
+        });
+        if (navigator.clipboard && res.token) {
+          await navigator.clipboard.writeText(res.token).catch(() => {});
+        }
+        window.prompt(`🔑 Token MCP cá nhân cho @${username} (chỉ thấy đúng Page được phân — copy lưu lại ngay):`, res.token || '');
+        toast(`✅ Đã cấp Token MCP cá nhân cho @${username}!`);
+      } catch (e) { toast(e.message); }
     };
 
     window.closeEditPermModal = () => { $('editPermModalBackdrop').style.display = 'none'; };
