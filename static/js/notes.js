@@ -3,6 +3,8 @@
     let NOTES_CACHE = [];
     let ACTIVE_NOTE_ID = null;
     let NOTE_PEEK_OPEN = false;
+    let NOTE_PEEK_FULLSCREEN = false;
+    let NOTE_PEEK_WIDTH = Number(localStorage.getItem('kh_note_peek_w') || 780);
     let NOTES_CTX = { scope: 'personal', profileId: '' };
     let NOTE_VIEW_MODE = 'read'; // 'read' | 'edit'
     const NOTE_CAT_LABELS = { note: '📝 Ghi chú', structure: '📐 Cấu trúc', checklist: '☑️ Checklist', sop: '📘 Quy trình / SOP' };
@@ -151,7 +153,10 @@
 
         ${active ? `
           <div id="noteSidePeekBackdrop" onclick="closeNoteSidePeek()" style="position:fixed;inset:0;background:rgba(2,6,23,0.62);backdrop-filter:blur(2px);z-index:1200;display:flex;justify-content:flex-end;">
-            <aside id="noteSidePeekDrawer" onclick="event.stopPropagation()" style="width:min(780px, 92vw);height:100vh;background:#0b0e17;border-left:1px solid var(--border);box-shadow:-16px 0 48px rgba(0,0,0,0.65);display:flex;flex-direction:column;padding:20px 24px;gap:14px;overflow:hidden;">
+            <aside id="noteSidePeekDrawer" onclick="event.stopPropagation()" style="position:relative;width:${NOTE_PEEK_FULLSCREEN ? '100vw' : `min(${Math.max(420, NOTE_PEEK_WIDTH)}px, 96vw)`};height:100vh;background:#0b0e17;border-left:${NOTE_PEEK_FULLSCREEN ? 'none' : '1px solid var(--border)'};box-shadow:-16px 0 48px rgba(0,0,0,0.65);display:flex;flex-direction:column;padding:${NOTE_PEEK_FULLSCREEN ? '22px max(24px, calc((100vw - 980px)/2))' : '20px 24px'};gap:14px;overflow:hidden;transition:width .12s ease;">
+              ${!NOTE_PEEK_FULLSCREEN ? `
+                <div id="notePeekResizeHandle" onmousedown="startNotePeekResize(event)" title="Kéo sang trái/phải để chỉnh độ rộng" style="position:absolute;left:0;top:0;bottom:0;width:8px;cursor:ew-resize;z-index:10;background:transparent;" onmouseover="this.style.background='rgba(59,130,246,0.35)'" onmouseout="this.style.background='transparent'"></div>
+              ` : ''}
               <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border);padding-bottom:12px;flex-wrap:wrap;">
                 <div style="display:flex;align-items:center;gap:8px;">
                   <div style="display:inline-flex;background:#131726;border:1px solid var(--border);border-radius:7px;padding:2px;">
@@ -163,6 +168,7 @@
                   </select>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
+                  <button type="button" class="btn-notion" onclick="toggleNotePeekFullscreen()" title="${NOTE_PEEK_FULLSCREEN ? 'Thu gọn về Side Peek' : 'Phóng to toàn màn hình'}">${NOTE_PEEK_FULLSCREEN ? '◫ Side Peek' : '⛶ Toàn màn hình'}</button>
                   <button type="button" class="btn-notion" onclick="togglePinActiveNote()">${active.is_pinned ? '📌 Bỏ ghim' : '📌 Ghim'}</button>
                   <button type="button" class="btn-notion danger" onclick="deleteActiveNote()"><i data-lucide="trash-2" style="width:13px;height:13px;"></i></button>
                   <button type="button" class="btn-notion" onclick="closeNoteSidePeek()" style="font-weight:700;">✕ Đóng</button>
@@ -196,7 +202,34 @@
 
     window.closeNoteSidePeek = () => {
       NOTE_PEEK_OPEN = false;
+      NOTE_PEEK_FULLSCREEN = false;
       drawNotesSplitUI($('dbViewMount'));
+    };
+
+    window.toggleNotePeekFullscreen = () => {
+      NOTE_PEEK_FULLSCREEN = !NOTE_PEEK_FULLSCREEN;
+      drawNotesSplitUI($('dbViewMount'));
+    };
+
+    window.startNotePeekResize = ev => {
+      if (NOTE_PEEK_FULLSCREEN) return;
+      ev.preventDefault();
+      const drawer = $('noteSidePeekDrawer');
+      if (!drawer) return;
+      drawer.style.transition = 'none';
+      const onMove = moveEv => {
+        const nextW = Math.round(Math.max(420, Math.min(window.innerWidth * 0.96, window.innerWidth - moveEv.clientX)));
+        NOTE_PEEK_WIDTH = nextW;
+        drawer.style.width = `${nextW}px`;
+      };
+      const onUp = () => {
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+        drawer.style.transition = 'width .12s ease';
+        try { localStorage.setItem('kh_note_peek_w', String(NOTE_PEEK_WIDTH)); } catch (_) {}
+      };
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
     };
 
     window.selectWorkspaceNote = nid => {
