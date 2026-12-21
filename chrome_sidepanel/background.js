@@ -621,25 +621,7 @@ async function executeRemoteCommand(cmd, cfg) {
     });
   }
 
-  // Resolve target tab for page-level commands
-  let targetTabId = payload.tab_id;
-  if (!targetTabId) {
-    const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (activeTab) targetTabId = activeTab.id;
-  }
-  if (!targetTabId) throw new Error("Không tìm thấy tab Chrome đang mở.");
-
-  if (action === "inspect_dom") {
-    let tid = targetTabId;
-    if (payload.url) {
-      const sw = await switchOrOpenUrl(payload.url);
-      tid = sw.tab_id;
-      await waitForTabComplete(tid, 12000);
-      await waitMs(2000);
-    }
-    return await sendTabMessage(tid, { action: "INSPECT_DOM", payload });
-  }
-
+  // Gemini Web orchestrator commands work even when Chrome currently has 0 open windows!
   if (action === "gemini_publish_to_threads") {
     return await publishFromGeminiToThreads(cfg, payload);
   }
@@ -658,6 +640,25 @@ async function executeRemoteCommand(cmd, cfg) {
 
   if (action === "read_gemini_response") {
     return await readGeminiResponseTab(payload);
+  }
+
+  // Resolve target tab for page-level commands
+  let targetTabId = payload.tab_id;
+  if (!targetTabId) {
+    const [activeTab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (activeTab) targetTabId = activeTab.id;
+  }
+  if (!targetTabId) throw new Error("Không tìm thấy tab Chrome đang mở.");
+
+  if (action === "inspect_dom") {
+    let tid = targetTabId;
+    if (payload.url) {
+      const sw = await switchOrOpenUrl(payload.url);
+      tid = sw.tab_id;
+      await waitForTabComplete(tid, 12000);
+      await waitMs(2000);
+    }
+    return await sendTabMessage(tid, { action: "INSPECT_DOM", payload });
   }
 
   if (action === "read_page") {
@@ -1294,8 +1295,15 @@ async function sendPromptToGeminiTab(opts = {}) {
     if (cur?.windowId) await chrome.windows.update(cur.windowId, { focused: true }).catch(() => {});
     await waitMs(450);
   } else {
-    const created = await chrome.tabs.create({ url: targetUrl, active: true });
-    tabId = created.id;
+    const normalWins = await chrome.windows.getAll({ windowTypes: ["normal"] }).catch(() => []);
+    if (normalWins && normalWins.length > 0) {
+      const created = await chrome.tabs.create({ url: targetUrl, active: true });
+      tabId = created.id;
+    } else {
+      const win = await chrome.windows.create({ url: targetUrl, focused: true });
+      tabId = win?.tabs?.[0]?.id;
+    }
+    if (!tabId) return { ok: false, error: "Không mở được cửa sổ/tab Gemini Web mới." };
     openedNew = true;
     await waitForTabComplete(tabId, 16000);
     await waitMs(2300);
