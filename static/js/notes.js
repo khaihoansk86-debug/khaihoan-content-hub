@@ -2,6 +2,7 @@
     // =================================================================
     let NOTES_CACHE = [];
     let ACTIVE_NOTE_ID = null;
+    let NOTE_PEEK_OPEN = false;
     let NOTES_CTX = { scope: 'personal', profileId: '' };
     let NOTE_VIEW_MODE = 'read'; // 'read' | 'edit'
     const NOTE_CAT_LABELS = { note: '📝 Ghi chú', structure: '📐 Cấu trúc', checklist: '☑️ Checklist', sop: '📘 Quy trình / SOP' };
@@ -77,7 +78,8 @@
         NOTES_CACHE = res.notes || [];
         if (scope === 'personal') $('countPersonalNotes').textContent = NOTES_CACHE.length;
         if (!NOTES_CACHE.some(n => n.id === ACTIVE_NOTE_ID)) {
-          ACTIVE_NOTE_ID = NOTES_CACHE[0]?.id || null;
+          ACTIVE_NOTE_ID = null;
+          NOTE_PEEK_OPEN = false;
         }
         drawNotesSplitUI(mount);
       } catch (e) {
@@ -85,64 +87,103 @@
       }
     }
 
+    function _notePreviewSnippet(raw) {
+      const clean = String(raw || '').replace(/[#>*`]/g, '').replace(/\s+/g, ' ').trim();
+      return clean.length > 110 ? clean.slice(0, 110) + '...' : clean;
+    }
+
     function drawNotesSplitUI(mount) {
-      const active = NOTES_CACHE.find(n => n.id === ACTIVE_NOTE_ID) || null;
+      const active = NOTE_PEEK_OPEN ? (NOTES_CACHE.find(n => n.id === ACTIVE_NOTE_ID) || null) : null;
       const badgeLabel = NOTES_CTX.scope === 'personal' ? '🔒 Riêng tư cá nhân' : '📁 Nội bộ Tiệm';
 
       mount.innerHTML = `
-        <div class="notes-split">
-          <div class="notes-list-pane">
-            <button class="btn-notion primary" style="justify-content:center;" onclick="createWorkspaceNote()">
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;">
+            <div style="display:flex;align-items:center;gap:10px;">
+              <span style="font-size:13px;font-weight:700;color:var(--text);">${badgeLabel}</span>
+              <span class="pill" style="font-size:11px;">${NOTES_CACHE.length} trang</span>
+              <span style="font-size:11.5px;color:var(--text-dim);">Bấm vào từng dòng để mở Side Peek đọc &amp; chỉnh sửa</span>
+            </div>
+            <button class="btn-notion primary" onclick="createWorkspaceNote()">
               <i data-lucide="plus"></i> Tạo ghi chú / cấu trúc mới
             </button>
-            <div style="font-size:11px;color:var(--text-dim);padding:4px 2px;">${badgeLabel} · ${NOTES_CACHE.length} trang</div>
-            ${NOTES_CACHE.map(n => `
-              <div class="note-list-item ${n.id === ACTIVE_NOTE_ID ? 'active' : ''}" onclick="selectWorkspaceNote('${n.id}')">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-                  <strong style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${n.is_pinned ? '📌 ' : ''}${esc(n.title)}</strong>
-                </div>
-                <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--text-dim);">
-                  <span>${NOTE_CAT_LABELS[n.category] || n.category}</span>
-                  <span>${esc((n.updated_at || '').slice(5, 16).replace('T', ' '))}</span>
-                </div>
-              </div>
-            `).join('') || '<div style="font-size:12px;color:var(--text-dim);padding:16px;text-align:center;">Chưa có trang nào. Bấm nút bên trên để tạo mới.</div>'}
           </div>
 
-          <div class="notes-editor-pane">
-            ${active ? `
-              <div style="display:flex;align-items:center;gap:10px;justify-content:space-between;border-bottom:1px solid var(--border);padding-bottom:12px;">
-                <input id="noteTitleInput" class="doc-title-input" style="font-size:20px;margin:0;" value="${esc(active.title)}" placeholder="Tiêu đề ghi chú / cấu trúc..." oninput="scheduleNoteAutoSave()">
-                <div style="display:flex;gap:6px;flex-shrink:0;align-items:center;">
-                  <div style="display:inline-flex;background:#0f121c;border:1px solid var(--border);border-radius:7px;padding:2px;">
-                    <button type="button" class="btn-notion ${NOTE_VIEW_MODE === 'read' ? 'primary' : ''}" style="font-size:11px;padding:3px 9px;" onclick="setNoteViewMode('read')">📖 Đọc</button>
-                    <button type="button" class="btn-notion ${NOTE_VIEW_MODE === 'edit' ? 'primary' : ''}" style="font-size:11px;padding:3px 9px;" onclick="setNoteViewMode('edit')">✏️ Sửa</button>
+          <div class="notion-table-wrap">
+            <table class="notion-table">
+              <thead>
+                <tr>
+                  <th>Tiêu đề &amp; Tóm tắt</th>
+                  <th style="width:150px;">Phân loại</th>
+                  <th style="width:130px;">Cập nhật</th>
+                  <th style="width:170px;text-align:right;">Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${NOTES_CACHE.map(n => `
+                  <tr style="cursor:pointer;" onclick="selectWorkspaceNote('${n.id}')">
+                    <td>
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <strong style="font-size:13.5px;color:#f8fafc;">${n.is_pinned ? '📌 ' : ''}${esc(n.title)}</strong>
+                      </div>
+                      <div style="font-size:11.5px;color:var(--text-dim);margin-top:3px;">${esc(_notePreviewSnippet(n.content) || 'Chưa có nội dung')}</div>
+                    </td>
+                    <td><span class="pill" style="font-size:11px;">${NOTE_CAT_LABELS[n.category] || n.category}</span></td>
+                    <td style="font-size:11.5px;color:var(--text-muted);">${esc((n.updated_at || '').slice(5, 16).replace('T', ' '))}</td>
+                    <td style="text-align:right;" onclick="event.stopPropagation()">
+                      <div style="display:inline-flex;gap:5px;">
+                        <button type="button" class="btn-notion primary" style="font-size:11px;padding:4px 9px;" onclick="selectWorkspaceNote('${n.id}')">📖 Mở</button>
+                        <button type="button" class="btn-notion danger" style="font-size:11px;padding:4px 8px;" onclick="deleteNoteById('${n.id}')"><i data-lucide="trash-2" style="width:12px;height:12px;"></i></button>
+                      </div>
+                    </td>
+                  </tr>
+                `).join('') || `
+                  <tr>
+                    <td colspan="4" style="text-align:center;padding:42px 20px;color:var(--text-muted);">
+                      Chưa có ghi chú nào. Bấm <b>+ Tạo ghi chú / cấu trúc mới</b> để bắt đầu.
+                    </td>
+                  </tr>
+                `}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        ${active ? `
+          <div id="noteSidePeekBackdrop" onclick="closeNoteSidePeek()" style="position:fixed;inset:0;background:rgba(2,6,23,0.62);backdrop-filter:blur(2px);z-index:1200;display:flex;justify-content:flex-end;">
+            <aside id="noteSidePeekDrawer" onclick="event.stopPropagation()" style="width:min(780px, 92vw);height:100vh;background:#0b0e17;border-left:1px solid var(--border);box-shadow:-16px 0 48px rgba(0,0,0,0.65);display:flex;flex-direction:column;padding:20px 24px;gap:14px;overflow:hidden;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border);padding-bottom:12px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <div style="display:inline-flex;background:#131726;border:1px solid var(--border);border-radius:7px;padding:2px;">
+                    <button type="button" class="btn-notion ${NOTE_VIEW_MODE === 'read' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 11px;" onclick="setNoteViewMode('read')">📖 Đọc</button>
+                    <button type="button" class="btn-notion ${NOTE_VIEW_MODE === 'edit' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 11px;" onclick="setNoteViewMode('edit')">✏️ Sửa</button>
                   </div>
                   <select id="noteCategorySelect" class="filter-select" onchange="saveActiveNoteNow()">
                     ${Object.entries(NOTE_CAT_LABELS).map(([k, v]) => `<option value="${k}" ${active.category === k ? 'selected' : ''}>${v}</option>`).join('')}
                   </select>
-                  <button class="btn-notion" onclick="togglePinActiveNote()" title="Ghim lên đầu">${active.is_pinned ? '📌 Bỏ ghim' : '📌 Ghim'}</button>
-                  <button class="btn-notion danger" onclick="deleteActiveNote()"><i data-lucide="trash-2"></i></button>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;">
+                  <button type="button" class="btn-notion" onclick="togglePinActiveNote()">${active.is_pinned ? '📌 Bỏ ghim' : '📌 Ghim'}</button>
+                  <button type="button" class="btn-notion danger" onclick="deleteActiveNote()"><i data-lucide="trash-2" style="width:13px;height:13px;"></i></button>
+                  <button type="button" class="btn-notion" onclick="closeNoteSidePeek()" style="font-weight:700;">✕ Đóng</button>
                 </div>
               </div>
+
+              <input id="noteTitleInput" class="doc-title-input" style="font-size:21px;font-weight:800;margin:0;width:100%;padding:4px 2px;" value="${esc(active.title)}" placeholder="Tiêu đề ghi chú / cấu trúc..." oninput="scheduleNoteAutoSave()">
+
               ${NOTE_VIEW_MODE === 'edit' ? `
-                <textarea id="noteContentTextarea" class="notion-textarea-canvas" style="min-height:420px;flex:1;" placeholder="Viết cấu trúc làm việc, dàn ý, checklist, link tài liệu tại đây... (hỗ trợ Markdown: ## Tiêu đề, **in đậm**, - gạch đầu dòng)" oninput="scheduleNoteAutoSave()">${esc(active.content || '')}</textarea>
+                <textarea id="noteContentTextarea" class="notion-textarea-canvas" style="flex:1;min-height:0;line-height:1.7;" placeholder="Viết cấu trúc làm việc, dàn ý, checklist... (hỗ trợ Markdown: ## Tiêu đề, **in đậm**, - gạch đầu dòng)" oninput="scheduleNoteAutoSave()">${esc(active.content || '')}</textarea>
               ` : `
-                <div id="noteReadCanvas" style="flex:1;min-height:420px;max-height:68vh;overflow-y:auto;padding:14px 18px;background:#0f121c;border:1px solid var(--border-subtle);border-radius:10px;" ondblclick="setNoteViewMode('edit')" title="Nhấp đúp để chỉnh sửa">${_renderNoteMarkdown(active.content || '')}</div>
+                <div id="noteReadCanvas" style="flex:1;min-height:0;overflow-y:auto;padding:16px 20px;background:#0f121c;border:1px solid var(--border-subtle);border-radius:10px;" ondblclick="setNoteViewMode('edit')" title="Nhấp đúp để chỉnh sửa">${_renderNoteMarkdown(active.content || '')}</div>
               `}
-              <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-dim);">
+
+              <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-dim);padding-top:4px;border-top:1px solid var(--border-subtle);">
                 <span>${NOTES_CTX.scope === 'personal' ? '🔒 Chỉ duy nhất tài khoản của bạn thấy nội dung này' : '👥 Chia sẻ cho nhân sự được phân quyền Tiệm này'}</span>
                 <span id="noteSaveStatus" style="color:var(--tag-green);">● Đã lưu</span>
               </div>
-            ` : `
-              <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--text-muted);padding:60px 20px;">
-                <i data-lucide="notebook-pen" style="width:36px;height:36px;color:var(--text-dim);"></i>
-                <div>Chọn 1 trang bên trái hoặc tạo mới để bắt đầu ghi chú & xây cấu trúc làm việc.</div>
-                <button class="btn-notion primary" onclick="createWorkspaceNote()"><i data-lucide="plus"></i> Tạo trang đầu tiên</button>
-              </div>
-            `}
+            </aside>
           </div>
-        </div>
+        ` : ''}
       `;
       refreshIcons();
     }
@@ -153,8 +194,14 @@
       if (NOTE_VIEW_MODE === 'edit') setTimeout(() => $('noteContentTextarea')?.focus(), 30);
     };
 
+    window.closeNoteSidePeek = () => {
+      NOTE_PEEK_OPEN = false;
+      drawNotesSplitUI($('dbViewMount'));
+    };
+
     window.selectWorkspaceNote = nid => {
       ACTIVE_NOTE_ID = nid;
+      NOTE_PEEK_OPEN = true;
       const picked = NOTES_CACHE.find(n => n.id === nid);
       NOTE_VIEW_MODE = (picked && String(picked.content || '').trim()) ? 'read' : 'edit';
       drawNotesSplitUI($('dbViewMount'));
@@ -173,6 +220,7 @@
           }),
         });
         ACTIVE_NOTE_ID = created.id;
+        NOTE_PEEK_OPEN = true;
         NOTE_VIEW_MODE = 'edit';
         await renderNotesWorkspace(NOTES_CTX.scope, NOTES_CTX.profileId);
         setTimeout(() => $('noteTitleInput')?.select(), 40);
@@ -218,15 +266,20 @@
       await renderNotesWorkspace(NOTES_CTX.scope, NOTES_CTX.profileId);
     };
 
-    window.deleteActiveNote = async () => {
-      if (!ACTIVE_NOTE_ID || !confirm('Xóa trang ghi chú này?')) return;
+    window.deleteNoteById = async nid => {
+      if (!nid || !confirm('Xóa trang ghi chú này?')) return;
       try {
-        await req(`/api/notes/${ACTIVE_NOTE_ID}`, { method: 'DELETE' });
-        ACTIVE_NOTE_ID = null;
+        await req(`/api/notes/${nid}`, { method: 'DELETE' });
+        if (ACTIVE_NOTE_ID === nid) {
+          ACTIVE_NOTE_ID = null;
+          NOTE_PEEK_OPEN = false;
+        }
         toast('Đã xóa ghi chú');
         await renderNotesWorkspace(NOTES_CTX.scope, NOTES_CTX.profileId);
       } catch (e) { toast(e.message); }
     };
+
+    window.deleteActiveNote = () => deleteNoteById(ACTIVE_NOTE_ID);
 
 loadData();
     setupSSE();
