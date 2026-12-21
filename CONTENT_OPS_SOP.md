@@ -88,14 +88,33 @@ PHOTO_BRIEF:
 
 ---
 
-## 5. Bộ Luật Nội Dung E-E-A-T & Chuẩn Hình Ảnh Bắt Buộc
+## 5. Bộ Luật Nội Dung E-E-A-T, Format Sáng Tạo & Bố Cục Đa Ảnh Mobile Facebook
+
+- **Quy trình viết từng bước có đánh giá (CẤM làm ào ào):**
+  1. **Bước 1 (Đề xuất Format & Bố cục):** Gemini Web chủ động đề xuất góc khai thác + định dạng sáng tạo (*Kể chuyện ca thật, Bóc lầm tưởng, So sánh 2 lựa chọn, Checklist 4 bước, Hậu trường vô khuẩn Clinic...*) + chọn **Preset bố cục ảnh Mobile** phù hợp (xoay vòng đa dạng giữa các Page, không để cả 4 Page cùng đăng 1 ảnh đơn).
+  2. **Bước 2 (Viết nháp 1–2 bài/nhịp):** Viết sâu từng bài (hoặc từng cặp) gắn chặt câu chữ với từng ô ảnh `SLOT_1..N`.
+  3. **Bước 3 (Vòng Phản biện & Mài sắc):** Bắt buộc tự chấm điểm 5 tiêu chí (*Hook `<125` ký tự · Độ đời thực đúng vai Page · E-E-A-T y khoa · Khớp chữ & ảnh · First Comment*) và **viết lại bản FINAL** nếu bất kỳ tiêu chí nào `< 8.5/10` — không đẩy bản nháp đầu tiên lên Hub.
+  4. **Bước 4 (Anti bốc & xử lý ảnh Eagle):** Anti chỉ phụ trách bốc ảnh thật từ Eagle đúng số lượng & vai trò từng ô `SLOT_1..N` (chống trùng 30 ngày), soi mắt toàn độ phân giải, crop đúng tỷ lệ Preset Mobile, dựng **ảnh preview lưới Mobile** kiểm duyệt trước khi upload, xóa 100% metadata AI/C2PA/EXIF.
+  5. **Bước 5 (Nghiệm thu đẩy Hub):** Upload đúng thứ tự `media[0..N-1]` lên Xeon (`hub.py` Graph API hỗ trợ tối đa 10 ảnh/bài), đẩy `status="review"` kèm ghi chú kiểm duyệt cho Annie.
+
+- **Bảng Preset Bố Cục Ảnh Facebook Chuẩn Mobile (Vùng an toàn 80% chính giữa mỗi ảnh):**
+  - **`1V`** (`1080×1350`, 1 ảnh dọc `4:5`): Bài tư vấn sâu, chân dung Dược sĩ, 1 điểm nhấn lớn trên ĐT.
+  - **`1S`** (`1080×1080`, 1 ảnh vuông `1:1`): Infographic, Routine, cận cảnh sản phẩm.
+  - **`2A`** (2 ảnh Trái | Phải — cả 2 tấm `1080×1080` hoặc `1080×1350`): Before/After, So sánh 2 hoạt chất, Đúng vs Sai.
+  - **`2B`** (2 ảnh Trên / Dưới — cả 2 tấm `1600×800` ngang `2:1`): Toàn cảnh trên + cận cảnh dưới.
+  - **`3A`** (1 Ngang trên `1600×800` + 2 Vuông dưới `1080×1080`): Toàn cảnh phòng Clinic + 2 góc thao tác.
+  - **`3B`** (1 Dọc trái `1000×1500` + 2 Vuông phải `1080×1080`): Dược sĩ tư vấn trái + 2 ảnh cận sản phẩm/da phải.
+  - **`4A`** (Lưới 2×2 — cả 4 tấm `1080×1080`): An toàn 100% mọi màn hình, hợp 4 bước quy trình / 4 sai lầm.
+  - **`4B`** (1 Ngang trên `1500×1000` + 3 Vuông dưới `1080×1080`): Banner/Hero trên + 3 bước hoặc 3 sản phẩm dưới.
+  - **`4C`** (1 Dọc trái `1000×1500` + 3 Vuông phải `1080×1080`): Rất hút mắt trên ĐT & Ads (1 Hero đứng + 3 bằng chứng).
+  - **`5A`** (2 Lớn trên + 3 Nhỏ dưới — tất cả `1080×1080`, từ ảnh #6 có `+N`): Case Study / Album kích thích bấm mở ảnh.
 
 - **Y khoa & E-E-A-T:** Tuyệt đối cấm từ cam kết tuyệt đối (*"trị khỏi 100%"*, *"hết mụn vĩnh viễn"*, *"dứt điểm sau 1 lần"*, *"thần tốc"*). Dùng ngôn ngữ chuẩn y khoa: *"hỗ trợ giảm viêm"*, *"cải thiện nền da"*, *"theo dõi đáp ứng"*, *"tư vấn trực tiếp bởi Dược sĩ/chuyên môn"*.
 - **Facebook:** Hook 2 dòng đầu `< 125` ký tự (trước nút *Xem thêm*); **không chèn link ngoài** trong Caption (đẩy sang `FIRST_COMMENT`); 3–4 hashtag **không dấu** cuối bài (`#KhaiHoanDerma`, `#NhaThuocKhaiHoanPhanThiet`...).
 - **Hình ảnh Eagle (Anti xử lý):**
   1. Chỉ dùng ảnh thật trong kho Eagle chưa dùng trong 30 ngày gần nhất; luôn soi mắt toàn độ phân giải (loại ngay ảnh AI upscaled lỗi chữ, ảnh mờ, ảnh lộ chi tiết nhạy cảm/kém chuyên nghiệp).
-  2. Tỷ lệ tối ưu Facebook: **`4:5` (`1080×1350`)** cho ảnh dọc phòng khám/dược sĩ/sản phẩm, **`1:1` (`1080×1080`)** cho infographic/routine.
-  3. Xử lý ảnh sạch bằng Pillow: chuẩn hóa hướng EXIF, crop khung đẹp, cân sáng/tương phản nhẹ tự nhiên, **dựng lại buffer pixel RGB thuần** (`0` byte EXIF/IPTC/XMP/C2PA/`caBX`) để tuyệt đối không bị Meta gắn nhãn *"AI info"*.
+  2. Nếu kho Eagle chưa đủ ảnh đẹp cho bố cục 4–5 tấm thì **tuyệt đối không nhét ảnh xấu cho đủ số** — chủ động hạ về bố cục ít ảnh hơn và báo rõ cho Annie.
+  3. Xử lý ảnh sạch bằng Pillow: chuẩn hóa hướng EXIF, crop khung đúng Preset Mobile, cân sáng/tương phản đồng đều giữa các tấm trong cùng 1 bài, **dựng lại buffer pixel RGB thuần** (`0` byte EXIF/IPTC/XMP/C2PA/`caBX`) để tuyệt đối không bị Meta gắn nhãn *"AI info"*.
 
 ---
 
