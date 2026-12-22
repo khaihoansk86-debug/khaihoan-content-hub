@@ -202,8 +202,9 @@ async function renderOperationHubView() {
             : (OPS_SUBTAB === 'keyword_tool' ? buildOpsKeywordToolHtml() : buildOpsProductsHtml()))));
 
     const hideKpiAndPick = OPS_SUBTAB === 'ads_fb' || OPS_SUBTAB === 'keyword_tool' || OPS_SUBTAB === 'shopee' || OPS_SUBTAB === 'campaigns';
+    const isFullWidthTab = OPS_SUBTAB === 'keyword_tool';
     mount.innerHTML = `
-      <div class="home-wrap">
+      <div class="home-wrap" style="${isFullWidthTab ? 'max-width:none;width:100%;padding:8px 14px;gap:8px;' : ''}">
         ${hideKpiAndPick ? '' : `
           <div class="home-kpi-grid">
             <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='pending';renderOperationHubView();">
@@ -456,26 +457,46 @@ function buildOpsHandoffHtml(pMap) {
   `;
 }
 
+let KEYWORD_TOOL_FULLSCREEN = false;
+window.toggleKeywordToolFullscreen = () => {
+  KEYWORD_TOOL_FULLSCREEN = !KEYWORD_TOOL_FULLSCREEN;
+  const wrap = $('kwToolWrap');
+  const btn = $('kwToolFsBtn');
+  const frame = $('kwToolIframe');
+  if (wrap) {
+    wrap.style.position = KEYWORD_TOOL_FULLSCREEN ? 'fixed' : 'static';
+    wrap.style.inset = KEYWORD_TOOL_FULLSCREEN ? '0' : 'auto';
+    wrap.style.zIndex = KEYWORD_TOOL_FULLSCREEN ? '1300' : 'auto';
+    wrap.style.background = KEYWORD_TOOL_FULLSCREEN ? '#0b0e17' : 'transparent';
+    wrap.style.padding = KEYWORD_TOOL_FULLSCREEN ? '10px 14px' : '0';
+  }
+  if (frame) {
+    frame.style.height = KEYWORD_TOOL_FULLSCREEN ? 'calc(100vh - 58px)' : 'calc(100vh - 165px)';
+  }
+  if (btn) btn.textContent = KEYWORD_TOOL_FULLSCREEN ? '◫ Thu gọn' : '⛶ Toàn màn hình';
+};
+
 function buildOpsKeywordToolHtml() {
   const lanUrl = (KEYWORD_TOOL_URL || 'http://shopeepc:8080/').trim();
   const embedSrc = '/ext-tool/keyword/';
 
   return `
-    <div class="home-panel" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+    <div id="kwToolWrap" style="display:flex;flex-direction:column;gap:8px;width:100%;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:9px;">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <strong style="font-size:14px;color:var(--text);">🔑 Tool Hỗ Trợ Từ Khóa Shopee (Scraping Tool Keyword - Pro)</strong>
-          <span class="pill" style="font-size:10.5px;background:rgba(16,185,129,0.16);color:#6ee7b7;border:1px solid rgba(16,185,129,0.35);">● Ánh xạ trực tiếp từ shopeepc:8080</span>
+          <strong style="font-size:13px;color:var(--text);">🔑 Tool Từ Khóa Shopee (Scraping Tool Keyword - Pro)</strong>
+          <span class="pill" style="font-size:10px;background:rgba(16,185,129,0.16);color:#6ee7b7;border:1px solid rgba(16,185,129,0.35);">● Live từ shopeepc:8080</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
-          <button type="button" class="btn-notion" style="font-size:11.5px;padding:5px 10px;" onclick="const f=$('kwToolIframe');if(f)f.src='/ext-tool/keyword/?_t='+Date.now()">🔄 Tải lại</button>
-          <a href="${esc(lanUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:11.5px;padding:5px 11px;">
-            🚀 Mở tab riêng (LAN) ↗
+          <button id="kwToolFsBtn" type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="toggleKeywordToolFullscreen()">⛶ Toàn màn hình</button>
+          <button type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="const f=$('kwToolIframe');if(f)f.src='/ext-tool/keyword/?_t='+Date.now()">🔄 Tải lại</button>
+          <a href="${esc(lanUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:11.5px;padding:4px 11px;">
+            🚀 Mở tab riêng ↗
           </a>
         </div>
       </div>
 
-      <iframe id="kwToolIframe" src="${embedSrc}" style="width:100%;height:calc(100vh - 220px);min-height:600px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
+      <iframe id="kwToolIframe" src="${embedSrc}" style="width:100%;height:calc(100vh - 165px);min-height:680px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
     </div>
   `;
 }
@@ -754,8 +775,10 @@ window.deleteOpsProductItem = async (prodId, name) => {
 const OPS_CAMP_KIND_META = {
   seeding: { label: '💬 Seeding BL', cls: 'pillar-lifestyle' },
   traffic_tiktok: { label: '🚀 Traffic TikTok', cls: 'tiktok' },
+  tiktok_ops: { label: '🎬 Công việc TikTok', cls: 'tiktok' },
   google_ads: { label: '📣 Camp Google Ads', cls: 'pillar-promo' },
   google_ads_report: { label: '📊 Báo cáo Google Ads', cls: 'fb' },
+  research: { label: '🔍 Chủ đề Research', cls: 'pillar-knowledge' },
 };
 
 function buildOpsCampaignsHtml() {
@@ -803,9 +826,12 @@ function buildOpsCampaignsHtml() {
             <option value="all" ${OPS_CAMP_KIND === 'all' ? 'selected' : ''}>Tất cả (${(OPS_CACHE.campaigns || []).length})</option>
             <option value="seeding" ${OPS_CAMP_KIND === 'seeding' ? 'selected' : ''}>💬 Seeding BL (${cntSeeding})</option>
             <option value="traffic_tiktok" ${OPS_CAMP_KIND === 'traffic_tiktok' ? 'selected' : ''}>🚀 Traffic TikTok (${cntTraffic})</option>
+            <option value="tiktok_ops" ${OPS_CAMP_KIND === 'tiktok_ops' ? 'selected' : ''}>🎬 Công việc TikTok (${(OPS_CACHE.campaigns || []).filter(x => x.kind === 'tiktok_ops').length})</option>
             <option value="google_ads" ${OPS_CAMP_KIND === 'google_ads' ? 'selected' : ''}>📣 Camp Google Ads (${cntGads})</option>
             <option value="google_ads_report" ${OPS_CAMP_KIND === 'google_ads_report' ? 'selected' : ''}>📊 Báo cáo Google Ads (${cntGrep})</option>
+            <option value="research" ${OPS_CAMP_KIND === 'research' ? 'selected' : ''}>🔍 Chủ đề Research (${(OPS_CACHE.campaigns || []).filter(x => x.kind === 'research').length})</option>
           </select>
+          <button class="btn-notion" onclick="openFullOpsNotionImportModal()" title="Đồng bộ lại toàn bộ dữ liệu Operation từ Notion gốc"><i data-lucide="download-cloud"></i> Đồng bộ Notion</button>
           <button class="btn-notion primary" onclick="openOpsCampaignModal('')"><i data-lucide="plus"></i> Thêm mục mới</button>
         </div>
       </div>
@@ -923,4 +949,42 @@ window.deleteOpsCampaignItem = async cid => {
     toast('Đã xóa');
     renderOperationHubView();
   } catch (e) { toast(e.message); }
+};
+
+window.openFullOpsNotionImportModal = () => {
+  openQuickModal('📥 Đồng Bộ Toàn Bộ Operation Từ Notion Gốc', `
+    <div style="font-size:12px;color:var(--text-muted);">
+      Dán <strong>Notion Integration Token</strong> (<code>ntn_...</code>) để kéo &amp; cập nhật toàn bộ 17 bảng Operation (Shopee Hub, Web Derma/Pharma, Meta Ads, Google Ads, Traffic TikTok, Seeding, Research) về Content Hub:
+    </div>
+    <input id="qmFullOpsTok" type="password" class="brand-input" placeholder="ntn_...">
+    <div id="qmFullOpsMsg" style="font-size:11.5px;color:#93c5fd;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn-notion" onclick="closeQuickModal()">Đóng</button>
+      <button class="btn-notion primary" id="qmFullOpsBtn" onclick="runFullOpsNotionImport()">⚡ Đồng bộ ngay</button>
+    </div>
+  `);
+};
+
+window.runFullOpsNotionImport = async () => {
+  const token = ($('qmFullOpsTok')?.value || '').trim();
+  if (!token) return toast('Nhập Notion Token!');
+  if ($('qmFullOpsBtn')) $('qmFullOpsBtn').disabled = true;
+  if ($('qmFullOpsMsg')) $('qmFullOpsMsg').textContent = '⏳ Đang đồng bộ 17 database Operation từ Notion...';
+  try {
+    const res = await req('/api/operation/import-notion', {
+      method: 'POST',
+      body: JSON.stringify({ notion_token: token }),
+    });
+    const sp = res.shopee || {};
+    const msg = `✅ Xong! Shopee (${sp.products||0} SP gốc, ${sp.insights||0} Insight, ${sp.returns||0} Hoàn, ${sp.inventory||0} Kho) · Web (${(res.web_derma||0)+(res.web_pharma||0)}) · Meta Ads (${res.meta_ads_board||0}) · GAds (${(res.google_ads||0)+(res.google_ads_report||0)}) · TikTok (${(res.traffic_tiktok||0)+(res.tiktok_ops||0)}) · Seeding (${res.seeding||0})`;
+    toast('✅ Đã đồng bộ xong toàn bộ Operation!');
+    if ($('qmFullOpsMsg')) $('qmFullOpsMsg').textContent = msg;
+    ADS_BOARD_CACHE = null;
+    renderOperationHubView();
+  } catch (e) {
+    if ($('qmFullOpsMsg')) $('qmFullOpsMsg').textContent = '❌ ' + e.message;
+    toast(e.message);
+  } finally {
+    if ($('qmFullOpsBtn')) $('qmFullOpsBtn').disabled = false;
+  }
 };

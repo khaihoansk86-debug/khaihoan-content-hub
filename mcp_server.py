@@ -6440,6 +6440,15 @@ async def api_proxy_keyword_tool(request):
         txt = txt.replace("'/api/", "'/ext-tool/keyword/api/").replace('"/api/', '"/ext-tool/keyword/api/')
         if "<base " not in txt.lower() and "<head>" in txt.lower():
             txt = txt.replace("<head>", "<head>\n<base href=\"/ext-tool/keyword/\">", 1)
+        inject_css = (
+            "<style>"
+            "body,.container,.main-container,.app-container,.wrapper{max-width:100%!important;width:100%!important;box-sizing:border-box!important;}"
+            ".nav-tabs,.nav-tab,header button,header a,nav button,nav a{white-space:nowrap!important;flex-shrink:0!important;}"
+            "</style>"
+        )
+        if "</head>" in txt.lower():
+            idx_h = txt.lower().rfind("</head>")
+            txt = txt[:idx_h] + inject_css + txt[idx_h:]
         return HTMLResponse(txt, status_code=status_code, headers=out_headers)
     return Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
 
