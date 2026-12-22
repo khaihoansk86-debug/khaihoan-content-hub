@@ -3286,6 +3286,49 @@ async def api_operation_import_notion(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_agent_rules(request):
+    """Notion-style self-documenting data contract & guardrails for external Agents / Anti."""
+    user, err = _require_user(request)
+    if err:
+        return err
+    base = f"http://{request.url.hostname or HOST}:{PORT}"
+    return JSONResponse({
+        "mode": "data_only_api",
+        "actor": user.get("display_name"),
+        "scopes": user.get("api_scopes") or ["session_user"],
+        "strict_rules": [
+            "CHỈ đọc/thêm/sửa bản ghi dữ liệu qua REST API được cấp quyền bên dưới.",
+            "KHÔNG sửa code backend/frontend, KHÔNG sửa schema DB, KHÔNG đổi cấu trúc dự án/kênh/skill.",
+            "KHÔNG xóa bản ghi (DELETE bị chặn ở tầng server); muốn đóng/ẩn thì cập nhật cột status.",
+            "Mọi thao tác ghi đều tự động lưu vào activity_logs và đồng bộ realtime lên giao diện Web Hub.",
+        ],
+        "endpoints": {
+            "operation_overview": f"GET {base}/api/operation/overview",
+            "operation_products": f"POST/PATCH {base}/api/operation/products",
+            "operation_campaigns": f"POST/PATCH {base}/api/operation/campaigns",
+            "operation_post_handoff": f"PATCH {base}/api/operation/posts/{{post_id}}",
+            "shopee_overview": f"GET {base}/api/shopee/overview",
+            "shopee_master_products": f"GET/POST/PATCH {base}/api/shopee/master-products",
+            "shopee_distribute": f"POST {base}/api/shopee/master-products/{{mp_id}}/distribute",
+            "shopee_insights": f"GET/POST/PATCH {base}/api/shopee/insights",
+            "shopee_listing_pack": f"GET {base}/api/shopee/listing-pack?shop_key=dermaskin86&status_post=S%E1%BA%B5n%20s%C3%A0ng",
+            "shopee_returns_bulk": f"POST {base}/api/shopee/returns/bulk-upsert",
+            "shopee_return_patch": f"PATCH {base}/api/shopee/returns/{{order_sn}}",
+            "shopee_inventory_bulk": f"POST {base}/api/shopee/inventory/bulk-upsert",
+            "shopee_replacements_next": f"GET {base}/api/shopee/replacements/next",
+            "shopee_replacements_result": f"POST {base}/api/shopee/replacements/{{rep_id}}/result",
+            "content_posts": f"GET/POST/PATCH {base}/api/posts",
+        },
+        "enums": {
+            "ops_product_channels": list(hub.OPS_PRODUCT_CHANNELS.keys()),
+            "ops_product_statuses": list(hub.OPS_PRODUCT_STATUSES),
+            "ops_campaign_kinds": list(ops_notion_bridge.CAMPAIGN_KINDS),
+            "shopee_shops": list(shopee_hub.SHOPEE_SHOPS.keys()),
+            "shopee_return_handle_statuses": list(shopee_hub.RETURN_HANDLE_STATUSES),
+        },
+    })
+
+
 async def api_operation_post_patch(request):
     user, err = _require_user(request)
     if err:
@@ -3346,6 +3389,353 @@ async def api_operation_products_delete(request):
         res = hub.delete_ops_product(pid)
         hub.log_activity(user["display_name"], "ops_product_delete", "ops_product", pid, f"Xóa sản phẩm bàn giao {pid}", user_id=user["id"])
         await broadcast_event("operation_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+# ---------------------------------------------------------------------------
+# Shopee Hub API (Master Products, Insights, Returns, Inventory, Replacements)
+# ---------------------------------------------------------------------------
+
+def _require_ops_user(request):
+    user, err = _require_user(request)
+    if err:
+        return None, err
+    if not auth.can_access_tab(user, "operation") and not user.get("is_api_token"):
+        return None, JSONResponse({"error": "Bạn không có quyền truy cập Shopee Hub (Operation)."}, status_code=403)
+    return user, None
+
+
+async def api_shopee_overview(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    return JSONResponse(shopee_hub.get_shopee_overview())
+
+
+async def api_shopee_returns_list(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    items = shopee_hub.list_returns(
+        profile_name=qp.get("profile_name", ""),
+        handle_status=qp.get("handle_status", ""),
+        color_flag=qp.get("color_flag", ""),
+        q=qp.get("q", ""),
+    )
+    return JSONResponse({"returns": items, "count": len(items)})
+
+
+async def api_shopee_returns_bulk_upsert(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        items = body.get("items") if isinstance(body, dict) else body
+        if not isinstance(items, list):
+            return JSONResponse({"error": "Cần truyền mảng items (list)."}, status_code=400)
+        source = str(body.get("source", "bot")) if isinstance(body, dict) else "bot"
+        res = shopee_hub.bulk_upsert_returns(items, source=source)
+        hub.log_activity(user["display_name"], "shopee_returns_sync", "shopee", "returns", f"Bulk upsert {res['upserted']} đơn hoàn huỷ ({source})", user_id=user["id"])
+        await broadcast_event("operation_updated", {"shopee": "returns", "upserted": res["upserted"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_return_patch(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        order_sn = request.path_params["order_sn"]
+        body = await request.json()
+        res = shopee_hub.update_return(order_sn, body)
+        hub.log_activity(user["display_name"], "shopee_return_update", "shopee", order_sn, f"Đơn {order_sn} -> {res.get('handle_status')}", user_id=user["id"])
+        await broadcast_event("operation_updated", {"shopee": "returns", "order_sn": order_sn})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_return_delete(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        order_sn = request.path_params["order_sn"]
+        res = shopee_hub.delete_return(order_sn)
+        await broadcast_event("operation_updated", {"shopee": "returns", "deleted": order_sn})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_inventory_list(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    items = shopee_hub.list_inventory(shop_name=qp.get("shop_name", ""), needs_replace=qp.get("needs_replace", ""), q=qp.get("q", ""))
+    return JSONResponse({"inventory": items, "count": len(items)})
+
+
+async def api_shopee_inventory_bulk_upsert(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        items = body.get("items") if isinstance(body, dict) else body
+        if not isinstance(items, list):
+            return JSONResponse({"error": "Cần truyền mảng items (list)."}, status_code=400)
+        res = shopee_hub.bulk_upsert_inventory(items)
+        hub.log_activity(user["display_name"], "shopee_inventory_sync", "shopee", "inventory", f"Bulk upsert {res['upserted']} SP kho Shopee", user_id=user["id"])
+        await broadcast_event("operation_updated", {"shopee": "inventory", "upserted": res["upserted"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_inventory_patch(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        inv_id = urllib.parse.unquote(request.path_params["inv_id"])
+        body = await request.json()
+        res = shopee_hub.update_inventory(inv_id, body)
+        await broadcast_event("operation_updated", {"shopee": "inventory", "id": inv_id})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_replacements_list(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    items = shopee_hub.list_replacements(shop_name=qp.get("shop_name", ""), status=qp.get("status", ""))
+    return JSONResponse({"replacements": items, "count": len(items)})
+
+
+async def api_shopee_replacements_upsert(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        rid = request.path_params.get("rep_id") or body.get("id", "")
+        res = shopee_hub.upsert_replacement(
+            rep_id=rid,
+            task_code=body.get("task_code", ""),
+            shop_name=body.get("shop_name", ""),
+            item_id=body.get("item_id", ""),
+            model_id=body.get("model_id", ""),
+            original_product=body.get("original_product", ""),
+            source_product=body.get("source_product", ""),
+            new_product_name=body.get("new_product_name", ""),
+            price=float(body.get("price") or 0),
+            image_folder_url=body.get("image_folder_url", ""),
+            status=body.get("status", "queued"),
+            result_url=body.get("result_url", ""),
+            error=body.get("error", ""),
+            created_by=user["display_name"],
+        )
+        await broadcast_event("operation_updated", {"shopee": "replacements", "id": res["id"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_replacements_next(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    task = shopee_hub.claim_next_replacement(shop_name=request.query_params.get("shop_name", ""))
+    if task:
+        await broadcast_event("operation_updated", {"shopee": "replacements", "id": task["id"]})
+    return JSONResponse({"task": task})
+
+
+async def api_shopee_replacements_result(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        rid = request.path_params["rep_id"]
+        body = await request.json()
+        res = shopee_hub.complete_replacement(rep_id=rid, status=body.get("status", "done"), result_url=body.get("result_url", ""), error=body.get("error", ""))
+        await broadcast_event("operation_updated", {"shopee": "replacements", "id": rid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_replacements_delete(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        rid = request.path_params["rep_id"]
+        res = shopee_hub.delete_replacement(rid)
+        await broadcast_event("operation_updated", {"shopee": "replacements", "deleted": rid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_insights_list(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    items = shopee_hub.list_insights(shop_key=qp.get("shop_key", ""), status_post=qp.get("status_post", ""), status_approve=qp.get("status_approve", ""), master_product_id=qp.get("master_product_id", ""), q=qp.get("q", ""))
+    return JSONResponse({"insights": items, "count": len(items)})
+
+
+async def api_shopee_insights_upsert(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        iid = request.path_params.get("ins_id") or body.get("id", "")
+        res = shopee_hub.upsert_insight(
+            insight_id=iid,
+            master_product_id=body.get("master_product_id", ""),
+            shop_key=body.get("shop_key", "dermaskin86"),
+            product_name=body.get("product_name", ""),
+            post_title=body.get("post_title", ""),
+            record_type=body.get("record_type", "insight"),
+            insight=body.get("insight", ""),
+            angle=body.get("angle", ""),
+            hook=body.get("hook", ""),
+            keywords=body.get("keywords", ""),
+            content_body=body.get("content_body", ""),
+            prompt_img=body.get("prompt_img", ""),
+            drive_folder_url=body.get("drive_folder_url", ""),
+            product_url=body.get("product_url", ""),
+            format_type=body.get("format_type", ""),
+            status_img=body.get("status_img", "Chưa tạo"),
+            status_approve=body.get("status_approve", "Nháp"),
+            status_post=body.get("status_post", "Chưa đăng"),
+            notes=body.get("notes", ""),
+            assignee=body.get("assignee", ""),
+            created_by=user["display_name"],
+        )
+        await broadcast_event("operation_updated", {"shopee": "insights", "id": res["id"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_insights_delete(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        iid = request.path_params["ins_id"]
+        res = shopee_hub.delete_insight(iid)
+        await broadcast_event("operation_updated", {"shopee": "insights", "deleted": iid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_master_products_list(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    items = shopee_hub.list_master_products(shop_key=qp.get("shop_key", ""), status=qp.get("status", ""), q=qp.get("q", ""))
+    return JSONResponse({"master_products": items, "count": len(items)})
+
+
+async def api_shopee_master_products_upsert(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        mp_id = request.path_params.get("mp_id") or body.get("id", "")
+        res = shopee_hub.upsert_master_product(
+            product_id=mp_id,
+            name=body.get("name", ""),
+            sku=body.get("sku", ""),
+            category=body.get("category", "Dược mỹ phẩm"),
+            brand=body.get("brand", ""),
+            variants_text=body.get("variants_text", ""),
+            price_min=float(body.get("price_min") or 0),
+            price_max=float(body.get("price_max") or 0),
+            keywords=body.get("keywords", ""),
+            drive_folder_url=body.get("drive_folder_url", ""),
+            target_shops=body.get("target_shops") or [],
+            shop_folders=body.get("shop_folders") or {},
+            status=body.get("status", "Đang bán"),
+            notes=body.get("notes", ""),
+            created_by=user["display_name"],
+        )
+        await broadcast_event("operation_updated", {"shopee": "master_products", "id": res["id"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_master_products_distribute(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        mp_id = request.path_params["mp_id"]
+        body = await request.json()
+        res = shopee_hub.distribute_master_product_to_shops(
+            product_id=mp_id,
+            shop_keys=body.get("shop_keys") or [],
+            create_starter_insights=bool(body.get("create_starter_insights", True)),
+            created_by=user["display_name"],
+        )
+        await broadcast_event("operation_updated", {"shopee": "master_products", "distributed": mp_id})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_master_products_delete(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        mp_id = request.path_params["mp_id"]
+        res = shopee_hub.delete_master_product(mp_id)
+        await broadcast_event("operation_updated", {"shopee": "master_products", "deleted": mp_id})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_shopee_listing_pack(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    return JSONResponse(shopee_hub.get_listing_pack(shop_key=qp.get("shop_key", ""), status_post=qp.get("status_post", ""), master_product_id=qp.get("master_product_id", "")))
+
+
+async def api_shopee_import_notion(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        token = str(body.get("notion_token") or os.environ.get("NOTION_TOKEN", "")).strip()
+        targets = body.get("targets") or ["products", "returns", "inventory", "insights"]
+        res = await asyncio.to_thread(shopee_hub.sync_from_notion, token, targets)
+        await broadcast_event("operation_updated", {"shopee": "notion_import", **res})
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -6442,8 +6832,15 @@ async def api_proxy_keyword_tool(request):
             txt = txt.replace("<head>", "<head>\n<base href=\"/ext-tool/keyword/\">", 1)
         inject_css = (
             "<style>"
-            "body,.container,.main-container,.app-container,.wrapper{max-width:100%!important;width:100%!important;box-sizing:border-box!important;}"
-            ".nav-tabs,.nav-tab,header button,header a,nav button,nav a{white-space:nowrap!important;flex-shrink:0!important;}"
+            "html,body{margin:0!important;padding:0!important;overflow-x:hidden!important;}"
+            ".container,.main-container,.app-container,.wrapper{max-width:100%!important;width:100%!important;padding:10px 14px!important;box-sizing:border-box!important;}"
+            ".navbar{padding:8px 14px!important;gap:8px!important;flex-wrap:wrap!important;align-items:center!important;}"
+            ".brand-box{gap:8px!important;flex-shrink:0!important;}"
+            ".brand-title{font-size:13px!important;white-space:nowrap!important;gap:6px!important;}"
+            ".brand-subtitle{display:none!important;}"
+            ".nav-tabs{gap:4px!important;flex-wrap:nowrap!important;overflow-x:auto!important;}"
+            ".nav-btn{padding:6px 10px!important;font-size:12px!important;white-space:nowrap!important;flex-shrink:0!important;display:inline-flex!important;align-items:center!important;gap:5px!important;}"
+            ".tab-label,.model-badge{white-space:nowrap!important;}"
             "</style>"
         )
         if "</head>" in txt.lower():
@@ -6587,6 +6984,32 @@ routes = [
     Route("/api/operation/campaigns/{cid}", api_operation_campaigns_upsert, methods=["PATCH"]),
     Route("/api/operation/campaigns/{cid}", api_operation_campaigns_delete, methods=["DELETE"]),
     Route("/api/operation/import-notion", api_operation_import_notion, methods=["POST"]),
+    Route("/api/agent/rules", api_agent_rules, methods=["GET"]),
+    Route("/api/shopee/overview", api_shopee_overview, methods=["GET"]),
+    Route("/api/shopee/returns", api_shopee_returns_list, methods=["GET"]),
+    Route("/api/shopee/returns/bulk-upsert", api_shopee_returns_bulk_upsert, methods=["POST"]),
+    Route("/api/shopee/returns/{order_sn}", api_shopee_return_patch, methods=["PATCH"]),
+    Route("/api/shopee/returns/{order_sn}", api_shopee_return_delete, methods=["DELETE"]),
+    Route("/api/shopee/inventory", api_shopee_inventory_list, methods=["GET"]),
+    Route("/api/shopee/inventory/bulk-upsert", api_shopee_inventory_bulk_upsert, methods=["POST"]),
+    Route("/api/shopee/inventory/{inv_id:path}", api_shopee_inventory_patch, methods=["PATCH"]),
+    Route("/api/shopee/replacements", api_shopee_replacements_list, methods=["GET"]),
+    Route("/api/shopee/replacements", api_shopee_replacements_upsert, methods=["POST"]),
+    Route("/api/shopee/replacements/next", api_shopee_replacements_next, methods=["GET"]),
+    Route("/api/shopee/replacements/{rep_id}/result", api_shopee_replacements_result, methods=["POST"]),
+    Route("/api/shopee/replacements/{rep_id}", api_shopee_replacements_upsert, methods=["PATCH"]),
+    Route("/api/shopee/replacements/{rep_id}", api_shopee_replacements_delete, methods=["DELETE"]),
+    Route("/api/shopee/insights", api_shopee_insights_list, methods=["GET"]),
+    Route("/api/shopee/insights", api_shopee_insights_upsert, methods=["POST"]),
+    Route("/api/shopee/insights/{ins_id}", api_shopee_insights_upsert, methods=["PATCH"]),
+    Route("/api/shopee/insights/{ins_id}", api_shopee_insights_delete, methods=["DELETE"]),
+    Route("/api/shopee/master-products", api_shopee_master_products_list, methods=["GET"]),
+    Route("/api/shopee/master-products", api_shopee_master_products_upsert, methods=["POST"]),
+    Route("/api/shopee/master-products/{mp_id}", api_shopee_master_products_upsert, methods=["PATCH"]),
+    Route("/api/shopee/master-products/{mp_id}", api_shopee_master_products_delete, methods=["DELETE"]),
+    Route("/api/shopee/master-products/{mp_id}/distribute", api_shopee_master_products_distribute, methods=["POST"]),
+    Route("/api/shopee/listing-pack", api_shopee_listing_pack, methods=["GET"]),
+    Route("/api/shopee/import-notion", api_shopee_import_notion, methods=["POST"]),
     Route("/api/dev/tasks", api_dev_tasks_list, methods=["GET"]),
     Route("/api/dev/tasks", api_dev_tasks_create, methods=["POST"]),
     Route("/api/dev/tasks/{tid}", api_dev_tasks_patch, methods=["PATCH"]),

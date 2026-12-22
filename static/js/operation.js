@@ -204,7 +204,7 @@ async function renderOperationHubView() {
     const hideKpiAndPick = OPS_SUBTAB === 'ads_fb' || OPS_SUBTAB === 'keyword_tool' || OPS_SUBTAB === 'shopee' || OPS_SUBTAB === 'campaigns';
     const isFullWidthTab = OPS_SUBTAB === 'keyword_tool';
     mount.innerHTML = `
-      <div class="home-wrap" style="${isFullWidthTab ? 'max-width:none;width:100%;padding:8px 14px;gap:8px;' : ''}">
+      <div class="home-wrap" style="${isFullWidthTab ? 'max-width:none;width:100%;padding:4px 6px;gap:8px;margin:0;' : ''}">
         ${hideKpiAndPick ? '' : `
           <div class="home-kpi-grid">
             <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='pending';renderOperationHubView();">
