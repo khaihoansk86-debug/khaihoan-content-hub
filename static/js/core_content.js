@@ -204,7 +204,7 @@ const $ = id => document.getElementById(id);
       const canDev = hasTab('dev');
       const canAdmin = hasTab('admin');
       const canPrivate = hasTab('private_notes');
-      const canFleet = canContent || canDev;
+      const canFleet = isMgr || canDev;
 
       if (CURRENT_USER) {
         $('sidebarUserCard').style.display = 'flex';
