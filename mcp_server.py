@@ -1211,6 +1211,8 @@ async def _dispatch_async(name: str, args: dict) -> object:
             posts = [p for p in posts if auth.can_access_channel(mcp_u, p["profile_id"], p.get("channel_id", ""), require_channel=True)]
         return posts
     if name == "hub_upsert_post":
+        mcp_u = _CURRENT_MCP_USER.get()
+        eff_ch_id = _resolve_user_channel(mcp_u, args["profile_id"], args.get("channel_id", ""))
         res = hub.upsert_post(
             profile_id=args["profile_id"],
             platform_name=args["platform"],
@@ -1224,8 +1226,8 @@ async def _dispatch_async(name: str, args: dict) -> object:
             scheduled_date=args.get("scheduled_date", ""),
             scheduled_time=args.get("scheduled_time", "09:00"),
             status=args.get("status", "draft"),
-            owner_agent=args.get("owner_agent", "anti"),
-            channel_id=args.get("channel_id", ""),
+            owner_agent=args.get("owner_agent", mcp_u["username"] if mcp_u else "anti"),
+            channel_id=eff_ch_id,
             next_actor=args.get("next_actor", ""),
             handoff_note=args.get("handoff_note", ""),
             angle_note=args.get("angle_note", ""),
@@ -1360,12 +1362,19 @@ async def _dispatch_async(name: str, args: dict) -> object:
         await broadcast_event("profiles_updated", res.get("skill") or {"skill_id": args["skill_id"]})
         return res
     if name == "hub_list_hot_threads":
-        return hub.list_hot_threads(
+        res = hub.list_hot_threads(
             profile_id=str(args.get("profile_id") or ""),
             status=str(args.get("status", "new")),
             limit=int(args.get("limit", 20) or 20),
             include_unassigned=True,
         )
+        mcp_u = _CURRENT_MCP_USER.get()
+        if mcp_u and mcp_u.get("role") not in ("admin", "manager"):
+            res["items"] = [
+                it for it in (res.get("items") or [])
+                if it.get("profile_id") and _user_has_platform_channel(mcp_u, it["profile_id"], "threads")
+            ]
+        return res
     if name == "hub_save_hot_thread_reply":
         res = hub.save_hot_thread_reply(
             hot_id=str(args["id"]),
@@ -1748,6 +1757,9 @@ async def _dispatch_async(name: str, args: dict) -> object:
 
         existing = hub.get_post(pid_in) if pid_in else None
         prof = hub.get_profile(existing["profile_id"] if existing else prof_id)
+        mcp_u = _CURRENT_MCP_USER.get()
+        if existing and mcp_u and not auth.can_access_channel(mcp_u, existing["profile_id"], existing.get("channel_id", ""), require_channel=True):
+            raise PermissionError("Bạn không có quyền sửa bài của Page / Dự án này.")
         _, _, raw_chs = hub._get_raw_profile_channels(prof["id"])
         fb_raw = [c for c in raw_chs if c.get("platform") == "fb" and c.get("active", True)]
 
@@ -1788,12 +1800,13 @@ async def _dispatch_async(name: str, args: dict) -> object:
                 handoff_note = f"📸 Đề xuất ảnh/clip: {photo_brief}"
             next_actor = str(args.get("next_actor") or (existing or {}).get("next_actor") or "").strip()
             has_media = bool((existing or {}).get("media") or (existing or {}).get("image_path") or (existing or {}).get("eagle_id"))
+            ch_id_in = _resolve_user_channel(mcp_u, prof["id"], str(args.get("channel_id") or (existing or {}).get("channel_id") or ch_id or ""))
             if not next_actor and not has_media and str(args.get("post_format") or (existing or {}).get("post_format") or "image_single") != "text_only" and not (publish_now or sched_meta):
                 next_actor = "anti"
             post = hub.upsert_post(
                 profile_id=prof["id"],
                 platform_name="fb",
-                channel_id=ch_id,
+                channel_id=ch_id_in or ch_id,
                 title=eff_title,
                 caption=raw_cap,
                 pillar=str(args.get("pillar") or (existing or {}).get("pillar") or "knowledge"),
@@ -1817,6 +1830,9 @@ async def _dispatch_async(name: str, args: dict) -> object:
 
         cloned_posts: list[dict[str, Any]] = []
         extra_cids = args.get("target_channel_ids") if isinstance(args.get("target_channel_ids"), list) else []
+        if extra_cids and mcp_u and mcp_u.get("role") not in ("admin", "manager") and (mcp_u.get("allowed_channels") or []) and "*" not in (mcp_u.get("allowed_channels") or []):
+            allowed_set = set(mcp_u.get("allowed_channels") or [])
+            extra_cids = [x for x in extra_cids if str(x) in allowed_set]
         if extra_cids:
             clone_res = hub.clone_fb_post_to_pages(
                 post_id=post["id"],
@@ -1855,7 +1871,18 @@ async def _dispatch_async(name: str, args: dict) -> object:
         }
 
     if name == "hub_clone_fb_post_variants":
+        mcp_u = _CURRENT_MCP_USER.get()
+        src_post = hub.get_post(str(args.get("post_id") or ""))
+        if mcp_u and not auth.can_access_channel(mcp_u, src_post["profile_id"], src_post.get("channel_id", ""), require_channel=True):
+            raise PermissionError("Bạn không có quyền nhân bản bài của Page / Dự án này.")
         target_ids = args.get("target_channel_ids") if isinstance(args.get("target_channel_ids"), list) else None
+        if mcp_u and mcp_u.get("role") not in ("admin", "manager") and (mcp_u.get("allowed_channels") or []) and "*" not in (mcp_u.get("allowed_channels") or []):
+            allowed_set = set(mcp_u.get("allowed_channels") or [])
+            if target_ids is not None:
+                target_ids = [str(x) for x in target_ids if str(x) in allowed_set]
+            else:
+                prof = hub.get_profile(src_post["profile_id"])
+                target_ids = [c["id"] for c in (prof.get("channels") or []) if c.get("platform") == "fb" and c.get("id") in allowed_set]
         res = await asyncio.to_thread(
             hub.clone_fb_post_to_pages,
             post_id=str(args.get("post_id") or ""),
