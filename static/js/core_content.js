@@ -625,6 +625,7 @@ const $ = id => document.getElementById(id);
         const curCh = typeof OPS_FILTERS !== 'undefined' ? OPS_FILTERS.channel : '';
         if ($('opsNavHandoffAll')) $('opsNavHandoffAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'handoff');
         if ($('opsNavAdsFb')) $('opsNavAdsFb').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'ads_fb');
+        if ($('opsNavKeywordTool')) $('opsNavKeywordTool').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'keyword_tool');
         if ($('opsNavProductsAll')) $('opsNavProductsAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'products' && !curCh);
         $('sidebarOpsChannelsList').innerHTML = Object.entries(OPS_CHANNEL_META).map(([chKey, meta]) => {
           const act = CURRENT_PAGE === 'operation' && curSub === 'products' && curCh === chKey;

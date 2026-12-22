@@ -1,7 +1,8 @@
 // =================================================================
 // OPERATION HUB (CONTENT <-> DEV / ADS / IT HANDOFF & PRODUCT PIPELINE)
 // =================================================================
-let OPS_SUBTAB = 'handoff'; // 'handoff' | 'ads_fb' | 'products'
+let OPS_SUBTAB = 'handoff'; // 'handoff' | 'ads_fb' | 'products' | 'keyword_tool'
+let KEYWORD_TOOL_URL = localStorage.getItem('kh_keyword_tool_url') || 'http://shopeepc:8080/';
 let ADS_BOARD_CACHE = null;
 let ADS_BOARD_EDIT_URL = false;
 const DEFAULT_ADS_TOOL_URL = 'http://192.168.1.113:8000/';
@@ -190,11 +191,14 @@ async function renderOperationHubView() {
     if ($('countOpsAdsFb')) $('countOpsAdsFb').textContent = String(adsBoardCount);
     const bodyHtml = OPS_SUBTAB === 'handoff'
       ? buildOpsHandoffHtml(pMap)
-      : (OPS_SUBTAB === 'ads_fb' ? buildOpsAdsFbHtml(pMap) : buildOpsProductsHtml());
+      : (OPS_SUBTAB === 'ads_fb'
+        ? buildOpsAdsFbHtml(pMap)
+        : (OPS_SUBTAB === 'keyword_tool' ? buildOpsKeywordToolHtml() : buildOpsProductsHtml()));
 
+    const hideKpiAndPick = OPS_SUBTAB === 'ads_fb' || OPS_SUBTAB === 'keyword_tool';
     mount.innerHTML = `
       <div class="home-wrap">
-        ${OPS_SUBTAB === 'ads_fb' ? '' : `
+        ${hideKpiAndPick ? '' : `
           <div class="home-kpi-grid">
             <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='pending';renderOperationHubView();">
               <div class="kpi-top"><span>BÀI CHỜ NHẬN ADS / SEEDING</span><i data-lucide="megaphone" style="color:#fbbf24;"></i></div>
@@ -230,8 +234,11 @@ async function renderOperationHubView() {
             <div class="db-tab ${OPS_SUBTAB === 'products' ? 'active' : ''}" onclick="switchOpsSubTab('products')">
               <i data-lucide="package"></i> Bàn Giao Lên Sản Phẩm Web/Shopee (${(OPS_CACHE.products || []).length})
             </div>
+            <div class="db-tab ${OPS_SUBTAB === 'keyword_tool' ? 'active' : ''}" onclick="switchOpsSubTab('keyword_tool')">
+              <i data-lucide="search-code"></i> Tool Từ Khóa Shopee
+            </div>
           </div>
-          ${OPS_SUBTAB === 'ads_fb' ? '' : `
+          ${hideKpiAndPick ? '' : `
             <div style="display:flex;gap:8px;">
               ${OPS_SUBTAB === 'products'
                 ? `<button class="btn-notion primary" onclick="openOpsProductModal('')"><i data-lucide="plus"></i> Thêm Sản Phẩm Cần Lên</button>`
@@ -433,6 +440,49 @@ function buildOpsHandoffHtml(pMap) {
     </div>
   `;
 }
+
+function buildOpsKeywordToolHtml() {
+  const toolUrl = (KEYWORD_TOOL_URL || 'http://shopeepc:8080/').trim();
+  const isHttpsPage = window.location.protocol === 'https:';
+  const isHttpTarget = /^http:\/\//i.test(toolUrl);
+  const canEmbed = !isHttpsPage || !isHttpTarget;
+
+  return `
+    <div class="home-panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <strong style="font-size:14px;color:var(--text);">🔑 Tool Hỗ Trợ Từ Khóa Shopee (Scraping Tool Keyword - Pro)</strong>
+          <a href="${esc(toolUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:12px;padding:5px 12px;">
+            🚀 Mở Tool Từ Khóa Shopee ↗
+          </a>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <input id="kwToolUrlInput" class="brand-input" style="width:240px;font-size:12px;padding:5px 9px;" value="${esc(toolUrl)}" placeholder="http://shopeepc:8080/">
+          <button type="button" class="btn-notion" style="font-size:11.5px;padding:5px 10px;" onclick="saveKeywordToolUrl()">Lưu link</button>
+        </div>
+      </div>
+
+      ${canEmbed ? `
+        <iframe src="${esc(toolUrl)}" style="width:100%;height:calc(100vh - 245px);min-height:540px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
+      ` : `
+        <div style="padding:28px 20px;border:1px dashed var(--border);border-radius:10px;background:#0f121c;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;">
+          <div style="font-size:13px;color:var(--text);font-weight:600;">Tool đang chạy ở mạng nội bộ HTTP (<a href="${esc(toolUrl)}" target="_blank" rel="noopener" style="color:#60a5fa;">${esc(toolUrl)}</a>)</div>
+          <div style="font-size:12px;color:var(--text-muted);max-width:560px;line-height:1.6;">
+            Vì Hub đang mở qua <b>HTTPS</b>, trình duyệt chặn nhúng trực tiếp trang HTTP bên trong khung iframe. Bạn bấm nút <b>🚀 Mở Tool Từ Khóa Shopee ↗</b> ở trên để dùng ngay, hoặc mở Hub qua LAN (<code>http://192.168.1.140:8896</code>) / gắn link HTTPS cho <code>shopeepc</code> nếu muốn nhúng trực tiếp.
+          </div>
+        </div>
+      `}
+    </div>
+  `;
+}
+
+window.saveKeywordToolUrl = () => {
+  const val = ($('kwToolUrlInput')?.value || '').trim() || 'http://shopeepc:8080/';
+  KEYWORD_TOOL_URL = val;
+  try { localStorage.setItem('kh_keyword_tool_url', val); } catch (_) {}
+  toast('✅ Đã lưu link Tool Từ Khóa!');
+  renderOperationHubView();
+};
 
 function buildOpsProductsHtml() {
   let list = OPS_CACHE.products || [];
