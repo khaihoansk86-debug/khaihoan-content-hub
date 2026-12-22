@@ -1,7 +1,9 @@
 // =================================================================
 // OPERATION HUB (CONTENT <-> DEV / ADS / IT HANDOFF & PRODUCT PIPELINE)
 // =================================================================
-let OPS_SUBTAB = 'handoff'; // 'handoff' | 'ads_fb' | 'products' | 'keyword_tool'
+let OPS_SUBTAB = 'handoff'; // 'handoff' | 'ads_fb' | 'products' | 'shopee' | 'campaigns' | 'keyword_tool'
+let OPS_CAMP_KIND = 'all'; // 'all' | 'seeding' | 'traffic_tiktok' | 'google_ads' | 'google_ads_report'
+let OPS_CAMP_Q = '';
 let KEYWORD_TOOL_URL = localStorage.getItem('kh_keyword_tool_url') || 'http://shopeepc:8080/';
 let ADS_BOARD_CACHE = null;
 let ADS_BOARD_EDIT_URL = false;
@@ -193,9 +195,13 @@ async function renderOperationHubView() {
       ? buildOpsHandoffHtml(pMap)
       : (OPS_SUBTAB === 'ads_fb'
         ? buildOpsAdsFbHtml(pMap)
-        : (OPS_SUBTAB === 'keyword_tool' ? buildOpsKeywordToolHtml() : buildOpsProductsHtml()));
+        : (OPS_SUBTAB === 'shopee'
+          ? `<div id="shopeeHubHost"><div style="padding:20px;color:var(--text-dim);">Đang tải Shopee Hub...</div></div>`
+          : (OPS_SUBTAB === 'campaigns'
+            ? buildOpsCampaignsHtml()
+            : (OPS_SUBTAB === 'keyword_tool' ? buildOpsKeywordToolHtml() : buildOpsProductsHtml()))));
 
-    const hideKpiAndPick = OPS_SUBTAB === 'ads_fb' || OPS_SUBTAB === 'keyword_tool';
+    const hideKpiAndPick = OPS_SUBTAB === 'ads_fb' || OPS_SUBTAB === 'keyword_tool' || OPS_SUBTAB === 'shopee' || OPS_SUBTAB === 'campaigns';
     mount.innerHTML = `
       <div class="home-wrap">
         ${hideKpiAndPick ? '' : `
@@ -232,7 +238,13 @@ async function renderOperationHubView() {
               <i data-lucide="rocket"></i> Ads Facebook (${adsBoardCount})
             </div>
             <div class="db-tab ${OPS_SUBTAB === 'products' ? 'active' : ''}" onclick="switchOpsSubTab('products')">
-              <i data-lucide="package"></i> Bàn Giao Lên Sản Phẩm Web/Shopee (${(OPS_CACHE.products || []).length})
+              <i data-lucide="package"></i> Lên SP Web (${(OPS_CACHE.products || []).length})
+            </div>
+            <div class="db-tab ${OPS_SUBTAB === 'shopee' ? 'active' : ''}" onclick="switchOpsSubTab('shopee')">
+              <i data-lucide="shopping-bag"></i> Shopee Hub ${st.shopee_returns_pending ? `<span style="margin-left:4px;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(239,68,68,0.2);color:#fca5a5;">${st.shopee_returns_pending}</span>` : ''}
+            </div>
+            <div class="db-tab ${OPS_SUBTAB === 'campaigns' ? 'active' : ''}" onclick="switchOpsSubTab('campaigns')">
+              <i data-lucide="bar-chart-3"></i> Traffic · Seeding · GAds (${(OPS_CACHE.campaigns || []).length})
             </div>
             <div class="db-tab ${OPS_SUBTAB === 'keyword_tool' ? 'active' : ''}" onclick="switchOpsSubTab('keyword_tool')">
               <i data-lucide="search-code"></i> Tool Từ Khóa Shopee
@@ -252,6 +264,9 @@ async function renderOperationHubView() {
       </div>
     `;
     refreshIcons();
+    if (OPS_SUBTAB === 'shopee' && typeof renderShopeeHubPanel === 'function') {
+      renderShopeeHubPanel();
+    }
   } catch (e) {
     mount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
   }
@@ -442,36 +457,25 @@ function buildOpsHandoffHtml(pMap) {
 }
 
 function buildOpsKeywordToolHtml() {
-  const toolUrl = (KEYWORD_TOOL_URL || 'http://shopeepc:8080/').trim();
-  const isHttpsPage = window.location.protocol === 'https:';
-  const isHttpTarget = /^http:\/\//i.test(toolUrl);
-  const canEmbed = !isHttpsPage || !isHttpTarget;
+  const lanUrl = (KEYWORD_TOOL_URL || 'http://shopeepc:8080/').trim();
+  const embedSrc = '/ext-tool/keyword/';
 
   return `
-    <div class="home-panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:12px;">
+    <div class="home-panel" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
           <strong style="font-size:14px;color:var(--text);">🔑 Tool Hỗ Trợ Từ Khóa Shopee (Scraping Tool Keyword - Pro)</strong>
-          <a href="${esc(toolUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:12px;padding:5px 12px;">
-            🚀 Mở Tool Từ Khóa Shopee ↗
-          </a>
+          <span class="pill" style="font-size:10.5px;background:rgba(16,185,129,0.16);color:#6ee7b7;border:1px solid rgba(16,185,129,0.35);">● Ánh xạ trực tiếp từ shopeepc:8080</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
-          <input id="kwToolUrlInput" class="brand-input" style="width:240px;font-size:12px;padding:5px 9px;" value="${esc(toolUrl)}" placeholder="http://shopeepc:8080/">
-          <button type="button" class="btn-notion" style="font-size:11.5px;padding:5px 10px;" onclick="saveKeywordToolUrl()">Lưu link</button>
+          <button type="button" class="btn-notion" style="font-size:11.5px;padding:5px 10px;" onclick="const f=$('kwToolIframe');if(f)f.src='/ext-tool/keyword/?_t='+Date.now()">🔄 Tải lại</button>
+          <a href="${esc(lanUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:11.5px;padding:5px 11px;">
+            🚀 Mở tab riêng (LAN) ↗
+          </a>
         </div>
       </div>
 
-      ${canEmbed ? `
-        <iframe src="${esc(toolUrl)}" style="width:100%;height:calc(100vh - 245px);min-height:540px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
-      ` : `
-        <div style="padding:28px 20px;border:1px dashed var(--border);border-radius:10px;background:#0f121c;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center;">
-          <div style="font-size:13px;color:var(--text);font-weight:600;">Tool đang chạy ở mạng nội bộ HTTP (<a href="${esc(toolUrl)}" target="_blank" rel="noopener" style="color:#60a5fa;">${esc(toolUrl)}</a>)</div>
-          <div style="font-size:12px;color:var(--text-muted);max-width:560px;line-height:1.6;">
-            Vì Hub đang mở qua <b>HTTPS</b>, trình duyệt chặn nhúng trực tiếp trang HTTP bên trong khung iframe. Bạn bấm nút <b>🚀 Mở Tool Từ Khóa Shopee ↗</b> ở trên để dùng ngay, hoặc mở Hub qua LAN (<code>http://192.168.1.140:8896</code>) / gắn link HTTPS cho <code>shopeepc</code> nếu muốn nhúng trực tiếp.
-          </div>
-        </div>
-      `}
+      <iframe id="kwToolIframe" src="${embedSrc}" style="width:100%;height:calc(100vh - 220px);min-height:600px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
     </div>
   `;
 }
@@ -740,6 +744,183 @@ window.deleteOpsProductItem = async (prodId, name) => {
   try {
     await req(`/api/operation/products/${prodId}`, { method: 'DELETE' });
     toast('Đã xóa sản phẩm');
+    renderOperationHubView();
+  } catch (e) { toast(e.message); }
+};
+
+// =================================================================
+// TRAFFIC TIKTOK · SEEDING · GOOGLE ADS (MIGRATED FROM NOTION)
+// =================================================================
+const OPS_CAMP_KIND_META = {
+  seeding: { label: '💬 Seeding BL', cls: 'pillar-lifestyle' },
+  traffic_tiktok: { label: '🚀 Traffic TikTok', cls: 'tiktok' },
+  google_ads: { label: '📣 Camp Google Ads', cls: 'pillar-promo' },
+  google_ads_report: { label: '📊 Báo cáo Google Ads', cls: 'fb' },
+};
+
+function buildOpsCampaignsHtml() {
+  let list = OPS_CACHE.campaigns || [];
+  const cntSeeding = list.filter(x => x.kind === 'seeding').length;
+  const cntTraffic = list.filter(x => x.kind === 'traffic_tiktok').length;
+  const cntGads = list.filter(x => x.kind === 'google_ads').length;
+  const cntGrep = list.filter(x => x.kind === 'google_ads_report').length;
+
+  if (OPS_CAMP_KIND !== 'all') list = list.filter(x => x.kind === OPS_CAMP_KIND);
+  const q = (OPS_CAMP_Q || '').trim().toLowerCase();
+  if (q) list = list.filter(x => (`${x.title} ${x.source_channel} ${x.keywords_or_script} ${x.notes} ${x.status}`).toLowerCase().includes(q));
+
+  const fmtVnd = v => Number(v || 0) ? Number(v).toLocaleString('vi-VN') + 'đ' : '—';
+
+  return `
+    <div style="display:flex;flex-direction:column;gap:12px;">
+      <div class="home-kpi-grid">
+        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='seeding';renderOperationHubView();">
+          <div class="kpi-top"><span>SEEDING BÌNH LUẬN</span><i data-lucide="message-square" style="color:#34d399;"></i></div>
+          <div class="kpi-val" style="color:#34d399;">${cntSeeding}</div>
+          <div class="kpi-sub">Quản lý Seeding TikTok / FB</div>
+        </div>
+        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='traffic_tiktok';renderOperationHubView();">
+          <div class="kpi-top"><span>BƠM TRAFFIC TIKTOK</span><i data-lucide="trending-up" style="color:#f472b6;"></i></div>
+          <div class="kpi-val" style="color:#f472b6;">${cntTraffic}</div>
+          <div class="kpi-sub">Lịch từ khóa &amp; kênh mục tiêu</div>
+        </div>
+        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='google_ads';renderOperationHubView();">
+          <div class="kpi-top"><span>CAMP GOOGLE ADS</span><i data-lucide="megaphone" style="color:#fbbf24;"></i></div>
+          <div class="kpi-val" style="color:#fbbf24;">${cntGads}</div>
+          <div class="kpi-sub">Danh sách SP đang chạy Google Ads</div>
+        </div>
+        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='google_ads_report';renderOperationHubView();">
+          <div class="kpi-top"><span>BÁO CÁO GOOGLE ADS</span><i data-lucide="bar-chart-3" style="color:#60a5fa;"></i></div>
+          <div class="kpi-val" style="color:#60a5fa;">${cntGrep}</div>
+          <div class="kpi-sub">Click · Hiển thị · CPC · Chuyển đổi</div>
+        </div>
+      </div>
+
+      <div class="filter-bar">
+        <input class="filter-select" style="min-width:230px;" placeholder="🔍 Tìm chiến dịch, từ khóa, bài seeding..." value="${esc(OPS_CAMP_Q)}" oninput="OPS_CAMP_Q=this.value;renderOperationHubView();">
+        <div class="filter-controls" style="display:flex;gap:6px;flex-wrap:wrap;">
+          <select class="filter-select" onchange="OPS_CAMP_KIND=this.value;renderOperationHubView();">
+            <option value="all" ${OPS_CAMP_KIND === 'all' ? 'selected' : ''}>Tất cả (${(OPS_CACHE.campaigns || []).length})</option>
+            <option value="seeding" ${OPS_CAMP_KIND === 'seeding' ? 'selected' : ''}>💬 Seeding BL (${cntSeeding})</option>
+            <option value="traffic_tiktok" ${OPS_CAMP_KIND === 'traffic_tiktok' ? 'selected' : ''}>🚀 Traffic TikTok (${cntTraffic})</option>
+            <option value="google_ads" ${OPS_CAMP_KIND === 'google_ads' ? 'selected' : ''}>📣 Camp Google Ads (${cntGads})</option>
+            <option value="google_ads_report" ${OPS_CAMP_KIND === 'google_ads_report' ? 'selected' : ''}>📊 Báo cáo Google Ads (${cntGrep})</option>
+          </select>
+          <button class="btn-notion primary" onclick="openOpsCampaignModal('')"><i data-lucide="plus"></i> Thêm mục mới</button>
+        </div>
+      </div>
+
+      <div class="notion-table-wrap">
+        <table class="notion-table">
+          <thead>
+            <tr>
+              <th>Tên chiến dịch / Bài viết</th>
+              <th>Phân loại &amp; Kênh</th>
+              <th>Trạng thái</th>
+              <th>Chỉ số / Ngân sách / Tiến độ</th>
+              <th>Từ khóa / Ghi chú</th>
+              <th style="text-align:right;">Thao tác</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${list.map(c => {
+              const km = OPS_CAMP_KIND_META[c.kind] || { label: c.kind, cls: '' };
+              let metricHtml = '—';
+              if (c.kind === 'seeding') {
+                metricHtml = `<span style="font-weight:600;color:#34d399;">${c.done_count || 0} / ${c.target_count || 0} cmt</span>`;
+              } else if (c.kind === 'google_ads') {
+                metricHtml = `<span style="color:#fbbf24;font-weight:600;">NS: ${fmtVnd(c.budget)}/ngày</span>`;
+              } else if (c.kind === 'google_ads_report') {
+                metricHtml = `<div style="font-size:11px;line-height:1.4;">NS: <b>${fmtVnd(c.budget)}</b> · Click: <b>${c.clicks || 0}</b> · Imp: <b>${c.impressions || 0}</b><br>Chi phí: <b style="color:#fca5a5;">${fmtVnd(c.cost)}</b> · Conv: <b style="color:#34d399;">${c.conversions || 0}</b></div>`;
+              } else if (c.applied_date) {
+                metricHtml = `<span style="font-size:11.5px;color:#93c5fd;">Áp dụng: ${esc(c.applied_date.slice(0, 10))}</span>`;
+              }
+              return `
+                <tr>
+                  <td>
+                    <div style="font-weight:600;color:var(--text);cursor:pointer;" onclick="openOpsCampaignModal('${esc(c.id)}')">${esc(c.title)}</div>
+                    ${c.target_url ? `<a href="${esc(c.target_url)}" target="_blank" style="font-size:10.5px;color:#60a5fa;text-decoration:none;">🔗 Mở link đích ↗</a>` : ''}
+                  </td>
+                  <td>
+                    <span class="pill ${km.cls}" style="font-size:10px;">${km.label}</span>
+                    ${c.source_channel ? `<div style="font-size:11px;color:var(--text-dim);margin-top:3px;">${esc(c.source_channel)}</div>` : ''}
+                  </td>
+                  <td><span class="pill status-approved" style="font-size:10.5px;">${esc(c.status || '—')}</span></td>
+                  <td>${metricHtml}</td>
+                  <td>
+                    <div style="font-size:11px;color:var(--text-muted);max-width:260px;white-space:pre-wrap;max-height:56px;overflow:hidden;">${esc(c.keywords_or_script || c.notes || '—')}</div>
+                  </td>
+                  <td style="text-align:right;">
+                    <div style="display:inline-flex;gap:5px;">
+                      <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="openOpsCampaignModal('${esc(c.id)}')">Sửa</button>
+                      <button class="btn-notion danger" style="padding:4px 7px;font-size:11px;" onclick="deleteOpsCampaignItem('${esc(c.id)}')">✕</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join('') || `<tr><td colspan="6" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có dữ liệu Traffic / Seeding / Google Ads nào.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
+window.openOpsCampaignModal = cid => {
+  const c = cid ? (OPS_CACHE.campaigns || []).find(x => x.id === cid) : null;
+  openQuickModal(c ? '✏️ Cập Nhật Chiến Dịch / Seeding' : '➕ Thêm Mục Traffic · Seeding · Google Ads', `
+    <input id="qmCampId" type="hidden" value="${esc(c?.id || '')}">
+    <input id="qmCampTitle" class="brand-input" placeholder="Tên chiến dịch / lịch / bài seeding" value="${esc(c?.title || '')}">
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <select id="qmCampKind" class="filter-select" style="width:100%;">
+        ${Object.entries(OPS_CAMP_KIND_META).map(([k, m]) => `<option value="${k}" ${(c?.kind || (OPS_CAMP_KIND !== 'all' ? OPS_CAMP_KIND : 'seeding')) === k ? 'selected' : ''}>${m.label}</option>`).join('')}
+      </select>
+      <input id="qmCampSrc" class="brand-input" placeholder="Nguồn / Kênh (TikTok, Khải Hoàn Pharma...)" value="${esc(c?.source_channel || '')}">
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+      <input id="qmCampStatus" class="brand-input" placeholder="Trạng thái (Đang chạy, Hoàn thành...)" value="${esc(c?.status || 'Đang chạy')}">
+      <input id="qmCampBudget" type="number" class="brand-input" placeholder="Ngân sách ngày (VNĐ)" value="${esc(c?.budget || 0)}">
+    </div>
+    <input id="qmCampUrl" class="brand-input" placeholder="Link bài đăng / URL sản phẩm" value="${esc(c?.target_url || '')}">
+    <textarea id="qmCampKw" class="notion-textarea-canvas" style="min-height:80px;" placeholder="Từ khóa mục tiêu / Kịch bản Seeding...">${esc(c?.keywords_or_script || '')}</textarea>
+    <input id="qmCampNotes" class="brand-input" placeholder="Ghi chú thêm" value="${esc(c?.notes || '')}">
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+      <button class="btn-notion primary" onclick="saveOpsCampaignModal()">💾 Lưu</button>
+    </div>
+  `);
+};
+
+window.saveOpsCampaignModal = async () => {
+  const id = $('qmCampId')?.value || '';
+  const body = {
+    id,
+    title: ($('qmCampTitle')?.value || '').trim(),
+    kind: $('qmCampKind')?.value || 'seeding',
+    source_channel: ($('qmCampSrc')?.value || '').trim(),
+    status: ($('qmCampStatus')?.value || '').trim(),
+    budget: Number($('qmCampBudget')?.value || 0),
+    target_url: ($('qmCampUrl')?.value || '').trim(),
+    keywords_or_script: $('qmCampKw')?.value || '',
+    notes: ($('qmCampNotes')?.value || '').trim(),
+  };
+  if (!body.title) return toast('Nhập tiêu đề!');
+  try {
+    await req(id ? `/api/operation/campaigns/${id}` : '/api/operation/campaigns', {
+      method: id ? 'PATCH' : 'POST',
+      body: JSON.stringify(body),
+    });
+    closeQuickModal();
+    toast('✅ Đã lưu!');
+    renderOperationHubView();
+  } catch (e) { toast(e.message); }
+};
+
+window.deleteOpsCampaignItem = async cid => {
+  if (!confirm('Xóa mục này khỏi Operation Hub?')) return;
+  try {
+    await req(`/api/operation/campaigns/${cid}`, { method: 'DELETE' });
+    toast('Đã xóa');
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };

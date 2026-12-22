@@ -76,6 +76,8 @@ _load_dotenv(Path(__file__).resolve().parent / ".env")
 import auth
 import hub
 import media
+import ops_notion_bridge
+import shopee_hub
 import zalo_notify
 
 HOST = os.environ.get("CONTENT_HUB_HOST", "0.0.0.0")
@@ -3209,6 +3211,7 @@ async def api_operation_overview(request):
         return JSONResponse({"error": "Bạn không có quyền truy cập Khu Vận Hành (Operation)."}, status_code=403)
     handoff_posts = hub.list_ops_handoff_posts()
     products = hub.list_ops_products()
+    campaigns = ops_notion_bridge.list_ops_campaigns()
     # Also return approved/posted posts not yet handed off so team can pick them in 1 click
     pickable = [
         p for p in hub.list_posts()
@@ -3217,9 +3220,70 @@ async def api_operation_overview(request):
     return JSONResponse({
         "handoff_posts": handoff_posts,
         "products": products,
+        "campaigns": campaigns,
         "pickable_posts": pickable[:50],
         "stats": hub.get_ops_summary_stats(),
     })
+
+
+async def api_operation_campaigns_upsert(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        cid = request.path_params.get("cid") or body.get("id", "")
+        res = ops_notion_bridge.upsert_ops_campaign(
+            campaign_id=cid,
+            kind=body.get("kind", "seeding"),
+            title=body.get("title", ""),
+            source_channel=body.get("source_channel", ""),
+            target_url=body.get("target_url", ""),
+            status=body.get("status", ""),
+            budget=float(body.get("budget") or 0),
+            clicks=int(body.get("clicks") or 0),
+            impressions=int(body.get("impressions") or 0),
+            cpc=float(body.get("cpc") or 0),
+            cost=float(body.get("cost") or 0),
+            conversions=int(body.get("conversions") or 0),
+            target_count=int(body.get("target_count") or 0),
+            done_count=int(body.get("done_count") or 0),
+            keywords_or_script=body.get("keywords_or_script", ""),
+            notes=body.get("notes", ""),
+            applied_date=body.get("applied_date", ""),
+        )
+        await broadcast_event("operation_updated", {"campaign": res["id"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_operation_campaigns_delete(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        cid = request.path_params["cid"]
+        res = ops_notion_bridge.delete_ops_campaign(cid)
+        await broadcast_event("operation_updated", {"campaign_deleted": cid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_operation_import_notion(request):
+    user, err = _require_ops_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        token = str(body.get("notion_token") or os.environ.get("NOTION_TOKEN", "")).strip()
+        res = await asyncio.to_thread(ops_notion_bridge.migrate_all_operation_from_notion, token)
+        hub.log_activity(user["display_name"], "ops_full_notion_import", "operation", "notion", f"Đồng bộ toàn bộ Operation từ Notion", user_id=user["id"])
+        await broadcast_event("operation_updated", {"full_notion_import": True})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
 
 
 async def api_operation_post_patch(request):
@@ -6313,8 +6377,77 @@ async def api_local_stub(request):
     return JSONResponse({"ok": False, "found": False, "profiles": [], "local_agent": False})
 
 
+async def api_proxy_keyword_tool(request):
+    """Reverse proxy LAN Scraping Tool Keyword - Pro (shopeepc:8080) onto Hub origin so HTTPS iframe works cleanly."""
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "operation"):
+        return JSONResponse({"error": "Không có quyền truy cập Tool Từ khóa."}, status_code=403)
+
+    subpath = str(request.path_params.get("subpath") or "").lstrip("/")
+    qs = request.url.query
+    suffix = f"/{subpath}" if subpath else "/"
+    if qs:
+        suffix = f"{suffix}?{qs}"
+
+    method = request.method.upper()
+    req_body = await request.body() if method in ("POST", "PUT", "PATCH") else None
+    req_ct = request.headers.get("content-type", "")
+
+    def _forward():
+        import urllib.error
+        import urllib.request
+
+        bases = [
+            os.environ.get("KEYWORD_TOOL_UPSTREAM", "").strip().rstrip("/"),
+            "http://shopeepc:8080",
+            "http://192.168.1.67:8080",
+        ]
+        last_err = None
+        for base in [b for b in bases if b]:
+            url = f"{base}{suffix}"
+            headers = {"Accept": request.headers.get("accept", "*/*")}
+            if req_ct:
+                headers["Content-Type"] = req_ct
+            r = urllib.request.Request(url, data=req_body, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(r, timeout=60) as resp:
+                    raw = resp.read()
+                    ct = resp.headers.get("Content-Type", "application/octet-stream")
+                    cd = resp.headers.get("Content-Disposition", "")
+                    return resp.status, raw, ct, cd
+            except urllib.error.HTTPError as he:
+                return he.code, he.read(), he.headers.get("Content-Type", "text/plain"), ""
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise ConnectionError(f"Không kết nối được shopeepc:8080 ({last_err})")
+
+    try:
+        status_code, raw_bytes, ct, cd = await asyncio.to_thread(_forward)
+    except Exception as exc:
+        return HTMLResponse(
+            f"<div style='font-family:sans-serif;padding:24px;color:#fca5a5;background:#0b0e17;'><h3>Không kết nối được shopeepc:8080</h3><p>{html.escape(str(exc))}</p></div>",
+            status_code=502,
+        )
+
+    out_headers = {"Cache-Control": "no-store"}
+    if cd:
+        out_headers["Content-Disposition"] = cd
+    if "text/html" in ct.lower():
+        txt = raw_bytes.decode("utf-8", errors="replace")
+        txt = txt.replace("'/api/", "'/ext-tool/keyword/api/").replace('"/api/', '"/ext-tool/keyword/api/')
+        if "<base " not in txt.lower() and "<head>" in txt.lower():
+            txt = txt.replace("<head>", "<head>\n<base href=\"/ext-tool/keyword/\">", 1)
+        return HTMLResponse(txt, status_code=status_code, headers=out_headers)
+    return Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
+
+
 routes = [
     Route("/", ui_index, methods=["GET"]),
+    Route("/ext-tool/keyword", api_proxy_keyword_tool, methods=["GET", "POST", "PUT", "DELETE"]),
+    Route("/ext-tool/keyword/{subpath:path}", api_proxy_keyword_tool, methods=["GET", "POST", "PUT", "DELETE"]),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
     Route("/health", api_health, methods=["GET"]),
     Route("/.well-known/oauth-protected-resource", oauth_protected_resource_metadata, methods=["GET"]),
@@ -6441,6 +6574,10 @@ routes = [
     Route("/api/operation/products", api_operation_products_upsert, methods=["POST"]),
     Route("/api/operation/products/{pid}", api_operation_products_upsert, methods=["PATCH"]),
     Route("/api/operation/products/{pid}", api_operation_products_delete, methods=["DELETE"]),
+    Route("/api/operation/campaigns", api_operation_campaigns_upsert, methods=["POST"]),
+    Route("/api/operation/campaigns/{cid}", api_operation_campaigns_upsert, methods=["PATCH"]),
+    Route("/api/operation/campaigns/{cid}", api_operation_campaigns_delete, methods=["DELETE"]),
+    Route("/api/operation/import-notion", api_operation_import_notion, methods=["POST"]),
     Route("/api/dev/tasks", api_dev_tasks_list, methods=["GET"]),
     Route("/api/dev/tasks", api_dev_tasks_create, methods=["POST"]),
     Route("/api/dev/tasks/{tid}", api_dev_tasks_patch, methods=["PATCH"]),
