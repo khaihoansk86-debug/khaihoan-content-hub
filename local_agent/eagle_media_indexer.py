@@ -991,9 +991,10 @@ def render_mobile_grid_preview(preset: str, processed_paths: list[Path], preview
         canvas.paste(ImageOps.fit(imgs[1], (bot_s, bot_s)), (0, top_h + gap))
         canvas.paste(ImageOps.fit(imgs[2], (bot_s, bot_s)), (bot_s + gap, top_h + gap))
     elif preset == "3B" and len(imgs) >= 3:
-        right_s = W // 3
-        left_w = W - right_s - gap
+        # True Facebook 3B Mobile ratio: Left slot is 2:3 vertical, Right column has two 1:1 squares
+        right_s = int(W * 3 / 7)
         H = right_s * 2 + gap
+        left_w = W - right_s - gap
         canvas = Image.new("RGB", (W, H), bg)
         canvas.paste(ImageOps.fit(imgs[0], (left_w, H)), (0, 0))
         canvas.paste(ImageOps.fit(imgs[1], (right_s, right_s)), (left_w + gap, 0))
