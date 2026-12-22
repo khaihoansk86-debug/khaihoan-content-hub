@@ -15,6 +15,7 @@ const CAT_QUEUE_STATE = {
   mode: 'review', // 'review' | 'approved' | 'posted' | 'threads_replies'
   platform: '',
   profileId: '',
+  channelId: '',
   pageSearch: '',
   selectedDate: '',
   onlyAnti: false,
@@ -22,6 +23,8 @@ const CAT_QUEUE_STATE = {
   threadsChannelFilter: '',
   threadsFeedCache: null,
   showCalendar: true,
+  calMode: 'week', // 'week' (Page x Day matrix) | 'month'
+  weekOffset: 0,
   calYear: new Date().getFullYear(),
   calMonth: new Date().getMonth(), // 0-11
   selectedIds: new Set(),
@@ -163,6 +166,15 @@ function _catRenderModeTabs(activeMode) {
 window.catSelectPlatform = plat => {
   CAT_QUEUE_STATE.platform = plat;
   CAT_QUEUE_STATE.profileId = '';
+  CAT_QUEUE_STATE.channelId = '';
+  CAT_QUEUE_STATE.selectedDate = '';
+  CAT_QUEUE_STATE.selectedIds.clear();
+  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
+};
+
+window.catSelectChannel = (cid, pid = '') => {
+  CAT_QUEUE_STATE.channelId = cid;
+  CAT_QUEUE_STATE.profileId = pid;
   CAT_QUEUE_STATE.selectedDate = '';
   CAT_QUEUE_STATE.selectedIds.clear();
   renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
@@ -170,21 +182,20 @@ window.catSelectPlatform = plat => {
 
 window.catSelectProfile = pid => {
   CAT_QUEUE_STATE.profileId = pid;
+  CAT_QUEUE_STATE.channelId = '';
   CAT_QUEUE_STATE.selectedDate = '';
   CAT_QUEUE_STATE.selectedIds.clear();
-  // Jump calendar to the month of the first post for this page if any
-  const modePosts = _catQueuePostsForMode(CAT_QUEUE_STATE.mode);
-  const filtered = modePosts.filter(p =>
-    (!CAT_QUEUE_STATE.platform || p.platform === CAT_QUEUE_STATE.platform) &&
-    (!pid || p.profile_id === pid)
-  );
-  const firstWithDate = filtered.find(p => p.scheduled_date && /^\d{4}-\d{2}-\d{2}$/.test(p.scheduled_date));
-  if (firstWithDate) {
-    const [y, m] = firstWithDate.scheduled_date.split('-').map(n => parseInt(n, 10));
-    CAT_QUEUE_STATE.calYear = y;
-    CAT_QUEUE_STATE.calMonth = m - 1;
-  }
-  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, modePosts);
+  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
+};
+
+window.catSetCalMode = m => {
+  CAT_QUEUE_STATE.calMode = m === 'month' ? 'month' : 'week';
+  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
+};
+
+window.catShiftWeek = delta => {
+  CAT_QUEUE_STATE.weekOffset = delta === 0 ? 0 : (CAT_QUEUE_STATE.weekOffset || 0) + delta;
+  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
 };
 
 window.catToggleCalendar = () => {
@@ -271,6 +282,93 @@ window.catBulkUpdateStatus = async (ids, newStatus) => {
   } catch (e) { toast(e.message); }
 };
 
+function _renderCatWeekMatrix(allModePosts, pageEntries) {
+  const todayStr = getLocalDateStr();
+  const base = new Date();
+  const dow = (base.getDay() + 6) % 7; // Monday = 0
+  const monday = new Date(base.getFullYear(), base.getMonth(), base.getDate() - dow + ((CAT_QUEUE_STATE.weekOffset || 0) * 7));
+  const dayNames = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+  const days = [];
+  for (let i = 0; i < 7; i++) {
+    const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    days.push({ ds, label: `${dayNames[i]} ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`, isToday: ds === todayStr });
+  }
+
+  // Use all posts across statuses (except trash) to show real daily coverage per Page!
+  const allActive = (STATE.all_posts || STATE.posts || []).filter(p => !CAT_QUEUE_STATE.platform || p.platform === CAT_QUEUE_STATE.platform);
+  const targetPages = CAT_QUEUE_STATE.channelId
+    ? pageEntries.filter(e => e.cid === CAT_QUEUE_STATE.channelId)
+    : pageEntries;
+
+  const statusColor = st => {
+    if (st === 'posted') return { bg: 'rgba(16,185,129,0.16)', fg: '#6ee7b7', bd: 'rgba(16,185,129,0.35)', icon: '🚀' };
+    if (st === 'approved') return { bg: 'rgba(59,130,246,0.18)', fg: '#93c5fd', bd: 'rgba(59,130,246,0.38)', icon: '✅' };
+    if (st === 'review') return { bg: 'rgba(245,158,11,0.18)', fg: '#fcd34d', bd: 'rgba(245,158,11,0.38)', icon: '⏳' };
+    return { bg: 'rgba(148,163,184,0.12)', fg: '#cbd5e1', bd: 'rgba(148,163,184,0.25)', icon: '📝' };
+  };
+
+  const rowsHtml = targetPages.map(e => {
+    const rowCells = days.map(d => {
+      const cellPosts = allActive.filter(p =>
+        (p.channel_id || p.profile_id) === e.cid && p.scheduled_date === d.ds
+      ).sort((a, b) => (a.scheduled_time || '').localeCompare(b.scheduled_time || ''));
+      const isSelDay = CAT_QUEUE_STATE.selectedDate === d.ds;
+      const pills = cellPosts.map(p => {
+        const sc = statusColor(p.status);
+        return `
+          <div onclick="event.stopPropagation();openSidePeek('${p.id}')" title="${esc((p.scheduled_time || '') + ' · ' + (p.title || ''))}"
+               style="background:${sc.bg};color:${sc.fg};border:1px solid ${sc.bd};border-radius:5px;padding:2px 5px;font-size:10.5px;line-height:1.3;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+            ${sc.icon} <b>${esc(p.scheduled_time || '09:00')}</b> ${esc((p.title || '').replace(/^\[[^\]]+\]\s*/, '').slice(0, 18) || p.ref_code || 'Bài')}
+          </div>
+        `;
+      }).join('');
+      return `
+        <td onclick="catSelectDay('${d.ds}')" style="vertical-align:top;padding:6px;min-width:118px;max-width:150px;cursor:pointer;${d.isToday ? 'background:rgba(59,130,246,0.06);' : ''}${isSelDay ? 'outline:1px solid #3b82f6;' : ''}">
+          ${pills ? `<div style="display:flex;flex-direction:column;gap:4px;">${pills}</div>` : `<div style="font-size:10.5px;color:var(--text-dim);opacity:0.45;text-align:center;padding:6px 0;">— Trống</div>`}
+        </td>
+      `;
+    }).join('');
+    return `
+      <tr>
+        <td style="padding:7px 10px;min-width:175px;max-width:210px;vertical-align:middle;cursor:pointer;" onclick="catSelectChannel('${esc(e.cid)}', '${esc(e.pid)}')">
+          <div style="font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${e.platIcon} ${esc(e.name)}</div>
+          <div style="font-size:10px;color:var(--text-dim);">${esc(e.profName)}</div>
+        </td>
+        ${rowCells}
+      </tr>
+    `;
+  }).join('') || `<tr><td colspan="8" style="text-align:center;padding:16px;color:var(--text-dim);font-size:12px;">Chưa có Page nào trong bộ lọc hiện tại.</td></tr>`;
+
+  return `
+    <div class="home-panel" style="padding:12px;">
+      <div class="home-panel-head" style="margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:13px;">📅 Toàn cảnh Kế hoạch Theo Ngày (${days[0].label.slice(3)} – ${days[6].label.slice(3)})</strong>
+          ${CAT_QUEUE_STATE.selectedDate ? `<button class="btn-notion" style="padding:2px 8px;font-size:11px;color:#93c5fd;" onclick="catSelectDay('')">Đang lọc: ${esc(CAT_QUEUE_STATE.selectedDate)} ✕</button>` : `<span style="font-size:11px;color:var(--text-dim);">Bấm vào ngày để lọc bảng · ⏳ Chờ duyệt · ✅ Đã duyệt · 🚀 Đã đăng</span>`}
+        </div>
+        <div style="display:flex;gap:5px;align-items:center;">
+          <button class="btn-notion" style="padding:2px 8px;font-size:11px;" onclick="catShiftWeek(-1)">‹ Tuần trước</button>
+          <button class="btn-notion" style="padding:2px 8px;font-size:11px;" onclick="catShiftWeek(0)">Tuần này</button>
+          <button class="btn-notion" style="padding:2px 8px;font-size:11px;" onclick="catShiftWeek(1)">Tuần sau ›</button>
+          <button class="btn-notion" style="padding:2px 8px;font-size:11px;" onclick="catSetCalMode('month')">📆 Lịch tháng</button>
+        </div>
+      </div>
+      <div class="notion-table-wrap" style="overflow-x:auto;">
+        <table class="notion-table ov-compact-table" style="width:100%;">
+          <thead>
+            <tr>
+              <th>Page / Kênh</th>
+              ${days.map(d => `<th onclick="catSelectDay('${d.ds}')" style="cursor:pointer;text-align:center;${d.isToday ? 'color:#60a5fa;' : ''}${CAT_QUEUE_STATE.selectedDate === d.ds ? 'background:rgba(59,130,246,0.14);' : ''}">${d.label}${d.isToday ? ' •' : ''}</th>`).join('')}
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    </div>
+  `;
+}
+
 function _renderCatMiniCalendar(posts) {
   const year = CAT_QUEUE_STATE.calYear;
   const month = CAT_QUEUE_STATE.calMonth;
@@ -354,27 +452,61 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
     ? modePosts.filter(p => p.platform === CAT_QUEUE_STATE.platform)
     : modePosts;
 
-  // 2. Group by Page (Profile) within active Platform
-  const pageCountMap = {};
-  platPosts.forEach(p => { pageCountMap[p.profile_id] = (pageCountMap[p.profile_id] || 0) + 1; });
+  // 2. Group by real Channel / Page (channel_id) within active Platform
+  const chMetaMap = {};
+  profiles.forEach(prof => {
+    (prof.channels || []).forEach(ch => {
+      if (ch.active === false) return;
+      chMetaMap[ch.id] = {
+        cid: ch.id,
+        pid: prof.id,
+        profName: prof.name,
+        name: ch.name || prof.name,
+        platform: ch.platform || 'fb',
+        platIcon: ch.platform === 'threads' ? '🧵' : (ch.platform === 'tiktok' ? '🎬' : (ch.platform === 'ig' ? '📸' : '📘')),
+        chromeDir: prof.chrome_profile_dir || '',
+      };
+    });
+  });
+
+  const chCountMap = {};
+  // Include all active channels matching platform filter even if 0 posts in this mode so planner sees empty Pages!
+  Object.values(chMetaMap).forEach(meta => {
+    if (!CAT_QUEUE_STATE.platform || meta.platform === CAT_QUEUE_STATE.platform) {
+      chCountMap[meta.cid] = 0;
+    }
+  });
+  platPosts.forEach(p => {
+    const key = p.channel_id || p.profile_id;
+    if (!chMetaMap[key]) {
+      const prof = pMap[p.profile_id] || { id: p.profile_id, name: p.profile_id, chrome_profile_dir: '' };
+      chMetaMap[key] = {
+        cid: key,
+        pid: prof.id,
+        profName: prof.name,
+        name: prof.name,
+        platform: p.platform || 'fb',
+        platIcon: p.platform === 'threads' ? '🧵' : (p.platform === 'tiktok' ? '🎬' : '📘'),
+        chromeDir: prof.chrome_profile_dir || '',
+      };
+    }
+    chCountMap[key] = (chCountMap[key] || 0) + 1;
+  });
 
   const q = (CAT_QUEUE_STATE.pageSearch || '').toLowerCase();
-  const pageEntries = Object.entries(pageCountMap)
-    .map(([pid, count]) => ({ pid, count, prof: pMap[pid] || { id: pid, name: pid, chrome_profile_dir: '', channels: [] } }))
-    .filter(e => !q || e.prof.name.toLowerCase().includes(q) || e.pid.toLowerCase().includes(q))
-    .sort((a, b) => b.count - a.count);
+  const pageEntries = Object.entries(chCountMap)
+    .map(([cid, count]) => ({ cid, count, ...chMetaMap[cid] }))
+    .filter(e => !q || e.name.toLowerCase().includes(q) || e.profName.toLowerCase().includes(q))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 
-  // Auto-select first page if current selected page has 0 posts in this platform
-  if (CAT_QUEUE_STATE.profileId && !pageCountMap[CAT_QUEUE_STATE.profileId]) {
-    CAT_QUEUE_STATE.profileId = '';
-  }
-  if (!CAT_QUEUE_STATE.profileId && pageEntries.length > 0) {
-    CAT_QUEUE_STATE.profileId = pageEntries[0].pid;
+  if (CAT_QUEUE_STATE.channelId && !chCountMap.hasOwnProperty(CAT_QUEUE_STATE.channelId)) {
+    CAT_QUEUE_STATE.channelId = '';
   }
 
-  const activeProfile = CAT_QUEUE_STATE.profileId ? (pMap[CAT_QUEUE_STATE.profileId] || { id: CAT_QUEUE_STATE.profileId, name: CAT_QUEUE_STATE.profileId }) : null;
-  const pagePostsRaw = CAT_QUEUE_STATE.profileId
-    ? platPosts.filter(p => p.profile_id === CAT_QUEUE_STATE.profileId)
+  const activeEntry = CAT_QUEUE_STATE.channelId ? (chMetaMap[CAT_QUEUE_STATE.channelId] || null) : null;
+  const activeProfile = activeEntry ? (pMap[activeEntry.pid] || { id: activeEntry.pid, name: activeEntry.profName }) : null;
+  const pagePostsRaw = CAT_QUEUE_STATE.channelId
+    ? platPosts.filter(p => (p.channel_id || p.profile_id) === CAT_QUEUE_STATE.channelId)
     : platPosts;
   const pagePosts = (isReview && CAT_QUEUE_STATE.onlyAnti)
     ? pagePostsRaw.filter(p => p.next_actor === 'anti')
@@ -405,22 +537,22 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
     `;
   }).join('');
 
-  // Render Level 2: Page Category List
+  // Render Level 2: Real Page / Channel Category List
   const pageListHtml = pageEntries.length ? `
-    <div class="cat-page-item ${!CAT_QUEUE_STATE.profileId ? 'active' : ''}" onclick="catSelectProfile('')">
+    <div class="cat-page-item ${!CAT_QUEUE_STATE.channelId ? 'active' : ''}" onclick="catSelectChannel('', '')">
       <span style="font-size:12.5px;font-weight:600;">📚 Tất cả Page (${pageEntries.length})</span>
       <span class="badge-cnt ${isReview ? '' : 'green'}">${platPosts.length}</span>
     </div>
     ${pageEntries.map(e => `
-      <div class="cat-page-item ${CAT_QUEUE_STATE.profileId === e.pid ? 'active' : ''}" onclick="catSelectProfile('${esc(e.pid)}')">
+      <div class="cat-page-item ${CAT_QUEUE_STATE.channelId === e.cid ? 'active' : ''}" onclick="catSelectChannel('${esc(e.cid)}', '${esc(e.pid)}')">
         <div style="min-width:0;flex:1;">
-          <div style="font-size:12.5px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(e.prof.name)}</div>
-          <div style="font-size:10.5px;color:var(--text-dim);">${esc(e.prof.chrome_profile_dir || '')}</div>
+          <div style="font-size:12px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(e.name)}">${e.platIcon} ${esc(e.name)}</div>
+          <div style="font-size:10px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(e.profName)}</div>
         </div>
-        <span class="badge-cnt ${isReview ? '' : 'green'}">${e.count}</span>
+        <span class="badge-cnt ${isReview ? '' : 'green'}" style="${e.count === 0 ? 'opacity:0.4;' : ''}">${e.count}</span>
       </div>
     `).join('')}
-  ` : `<div style="font-size:12px;color:var(--text-dim);padding:12px 4px;text-align:center;">Không có Page nào đang ${isReview ? 'chờ duyệt' : 'sẵn sàng'} ở nền tảng này.</div>`;
+  ` : `<div style="font-size:12px;color:var(--text-dim);padding:12px 4px;text-align:center;">Không có Page nào ở nền tảng này.</div>`;
 
   // Render Level 3: Table rows
   const tableRowsHtml = tablePosts.map(p => {
@@ -494,7 +626,7 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
           <div class="home-panel" style="padding:11px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
             <div>
               <div style="font-size:14px;font-weight:700;color:var(--text);display:flex;align-items:center;gap:8px;">
-                <span>${activeProfile ? `🏪 ${esc(activeProfile.name)}` : '📚 Tất cả Page'}</span>
+                <span>${activeEntry ? `${activeEntry.platIcon} ${esc(activeEntry.name)}` : '📚 Tất cả Page'}</span>
                 <span class="pill ${CAT_QUEUE_STATE.platform || 'status-review'}" style="font-size:10px;padding:2px 7px;">
                   ${CAT_QUEUE_STATE.platform ? CAT_QUEUE_STATE.platform.toUpperCase() : 'ĐA NỀN TẢNG'} · ${pagePosts.length} bài
                 </span>
@@ -525,13 +657,18 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
             </div>
           </div>
 
-          <!-- BLOCK A: CALENDAR OF SELECTED PAGE -->
-          ${CAT_QUEUE_STATE.showCalendar ? _renderCatMiniCalendar(pagePosts) : ''}
+          <!-- BLOCK A: 7-DAY PAGE x DAY MATRIX OR MONTH CALENDAR -->
+          ${CAT_QUEUE_STATE.showCalendar ? (CAT_QUEUE_STATE.calMode === 'month' ? `
+            <div style="display:flex;justify-content:flex-end;margin-bottom:-4px;">
+              <button class="btn-notion" style="padding:2px 8px;font-size:11px;" onclick="catSetCalMode('week')">📊 Quay về Ma trận 7 ngày (Page × Ngày)</button>
+            </div>
+            ${_renderCatMiniCalendar(pagePosts)}
+          ` : _renderCatWeekMatrix(pagePosts, pageEntries)) : ''}
 
           <!-- BLOCK B: CONTENT TABLE OF SELECTED PAGE -->
           <div class="home-panel" style="padding:12px;">
             <div class="home-panel-head" style="margin-bottom:8px;">
-              <strong style="font-size:13px;">📋 Bảng Content ${activeProfile ? `— ${esc(activeProfile.name)}` : ''} (${tablePosts.length} bài)</strong>
+              <strong style="font-size:13px;">📋 Bảng Content ${activeEntry ? `— ${esc(activeEntry.name)}` : ''} (${tablePosts.length} bài)</strong>
               ${CAT_QUEUE_STATE.selectedDate ? `<span style="font-size:11.5px;color:#93c5fd;">Đang xem ngày ${esc(CAT_QUEUE_STATE.selectedDate)}</span>` : ''}
             </div>
             <div class="notion-table-wrap">
