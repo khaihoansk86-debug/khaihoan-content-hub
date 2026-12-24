@@ -201,62 +201,30 @@ async function renderOperationHubView() {
             ? buildOpsCampaignsHtml()
             : (OPS_SUBTAB === 'keyword_tool' ? buildOpsKeywordToolHtml() : buildOpsProductsHtml()))));
 
-    const hideKpiAndPick = OPS_SUBTAB === 'ads_fb' || OPS_SUBTAB === 'keyword_tool' || OPS_SUBTAB === 'shopee' || OPS_SUBTAB === 'campaigns';
-    const isFullWidthTab = OPS_SUBTAB === 'keyword_tool';
+    const isFullWidthTab = OPS_SUBTAB === 'keyword_tool' || (OPS_SUBTAB === 'shopee' && typeof SHOPEE_TAB !== 'undefined' && SHOPEE_TAB === 'keyword_tool');
+    const secMeta = {
+      handoff: { icon: 'megaphone', title: `Bài chạy Ads & Seeding (${(OPS_CACHE.handoff_posts || []).length})`, sub: `${st.handoff_pending || 0} chờ nhận · ${st.handoff_running || 0} đang chạy` },
+      products: { icon: 'globe', title: `Sản phẩm lên Web (${(OPS_CACHE.products || []).length})`, sub: `${st.products_waiting_it || 0} chờ IT đăng · ${st.products_published || 0} đã lên web` },
+    }[OPS_SUBTAB];
     mount.innerHTML = `
       <div class="home-wrap" style="${isFullWidthTab ? 'max-width:none;width:100%;padding:4px 6px;gap:8px;margin:0;' : ''}">
-        ${hideKpiAndPick ? '' : `
-          <div class="home-kpi-grid">
-            <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='pending';renderOperationHubView();">
-              <div class="kpi-top"><span>BÀI CHỜ NHẬN ADS / SEEDING</span><i data-lucide="megaphone" style="color:#fbbf24;"></i></div>
-              <div class="kpi-val" style="color:${st.handoff_pending ? '#fbbf24' : 'var(--text)'};">${st.handoff_pending || 0}</div>
-              <div class="kpi-sub">Ánh xạ trực tiếp từ Content Hub</div>
+        ${secMeta ? `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:9px;">
+              <i data-lucide="${secMeta.icon}" style="width:17px;height:17px;color:#60a5fa;"></i>
+              <div>
+                <div style="font-size:14.5px;font-weight:700;color:var(--text);">${secMeta.title}</div>
+                <div style="font-size:11.5px;color:var(--text-dim);">${secMeta.sub}</div>
+              </div>
             </div>
-            <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='handoff';OPS_FILTERS.status='running';renderOperationHubView();">
-              <div class="kpi-top"><span>ĐANG CHẠY ADS / TRAFFIC</span><i data-lucide="activity" style="color:#60a5fa;"></i></div>
-              <div class="kpi-val" style="color:#60a5fa;">${st.handoff_running || 0}</div>
-              <div class="kpi-sub">Đang được team Ads / IT thực thi</div>
-            </div>
-            <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='products';OPS_FILTERS.prodStatus='waiting_it';renderOperationHubView();">
-              <div class="kpi-top"><span>SẢN PHẨM CHỜ IT ĐĂNG</span><i data-lucide="package-plus" style="color:#f87171;"></i></div>
-              <div class="kpi-val" style="color:${st.products_waiting_it ? '#f87171' : 'var(--text)'};">${st.products_waiting_it || 0}</div>
-              <div class="kpi-sub">Content đã xong → chờ lên Web/Shopee</div>
-            </div>
-            <div class="home-kpi-card clickable" onclick="OPS_SUBTAB='products';OPS_FILTERS.prodStatus='published';renderOperationHubView();">
-              <div class="kpi-top"><span>SẢN PHẨM ĐÃ LÊN SÀN</span><i data-lucide="check-circle-2" style="color:#34d399;"></i></div>
-              <div class="kpi-val" style="color:#34d399;">${st.products_published || 0}</div>
-              <div class="kpi-sub">Tổng ${(OPS_CACHE.products || []).length} sản phẩm theo dõi</div>
-            </div>
-          </div>
-        `}
-
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-          <div class="db-tabs-capsule">
-            <div class="db-tab ${OPS_SUBTAB === 'handoff' ? 'active' : ''}" onclick="switchOpsSubTab('handoff')">
-              <i data-lucide="megaphone"></i> Ánh Xạ Ads, Traffic &amp; Seeding (${(OPS_CACHE.handoff_posts || []).length})
-            </div>
-            <div class="db-tab ${OPS_SUBTAB === 'ads_fb' ? 'active' : ''}" onclick="switchOpsSubTab('ads_fb')">
-              <i data-lucide="rocket"></i> Ads Facebook (${adsBoardCount})
-            </div>
-            <div class="db-tab ${OPS_SUBTAB === 'products' ? 'active' : ''}" onclick="switchOpsSubTab('products')">
-              <i data-lucide="package"></i> Lên SP Web (${(OPS_CACHE.products || []).length})
-            </div>
-            <div class="db-tab ${OPS_SUBTAB === 'campaigns' ? 'active' : ''}" onclick="switchOpsSubTab('campaigns')">
-              <i data-lucide="bar-chart-3"></i> Traffic · Seeding · GAds (${(OPS_CACHE.campaigns || []).length})
-            </div>
-            <div class="db-tab ${OPS_SUBTAB === 'shopee' ? 'active' : ''}" onclick="switchOpsSubTab('shopee')">
-              <i data-lucide="shopping-bag" style="color:#fb923c;"></i> Shopee ${st.shopee_returns_pending ? `<span style="margin-left:4px;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(239,68,68,0.2);color:#fca5a5;">${st.shopee_returns_pending}</span>` : ''}
-            </div>
-          </div>
-          ${hideKpiAndPick ? '' : `
             <div style="display:flex;gap:8px;">
               ${OPS_SUBTAB === 'products'
                 ? `<button class="btn-notion primary" onclick="openOpsProductModal('')"><i data-lucide="plus"></i> Thêm Sản Phẩm Cần Lên</button>`
                 : `<button class="btn-notion primary" onclick="openPickContentForOpsModal()"><i data-lucide="link-2"></i> Kéo bài từ Content Hub</button>`
               }
             </div>
-          `}
-        </div>
+          </div>
+        ` : ''}
 
         ${bodyHtml}
       </div>

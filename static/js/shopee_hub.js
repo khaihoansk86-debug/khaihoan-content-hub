@@ -118,61 +118,36 @@ async function renderShopeeHubPanel() {
             ? `<button class="btn-notion primary" onclick="openShopeeReturnManualModal()"><i data-lucide="plus"></i> Thêm Đơn Hoàn Huỷ</button>`
             : '')));
 
-    host.innerHTML = `
-      <div style="display:flex;flex-direction:column;gap:14px;">
-        <div class="home-kpi-grid">
-          <div class="home-kpi-card clickable" onclick="switchShopeeTab('products')">
-            <div class="kpi-top"><span>SẢN PHẨM GỐC (MASTER)</span><i data-lucide="layers" style="color:#a78bfa;"></i></div>
-            <div class="kpi-val" style="color:#a78bfa;">${st.master_products_total || 0}</div>
-            <div class="kpi-sub">1 nguồn gốc → đổ sang 3 shop &amp; Drive</div>
-          </div>
-          <div class="home-kpi-card clickable" onclick="switchShopeeTab('insights')">
-            <div class="kpi-top"><span>SHOPEE INSIGHT LIBRARY</span><i data-lucide="sparkles" style="color:#34d399;"></i></div>
-            <div class="kpi-val" style="color:#34d399;">${st.insights_total || 0}</div>
-            <div class="kpi-sub">${st.insights_pending || 0} bài chưa đăng / sẵn sàng</div>
-          </div>
-          <div class="home-kpi-card clickable" onclick="switchShopeeTab('returns')">
-            <div class="kpi-top"><span>HOÀN HUỶ CHƯA XỬ LÝ</span><i data-lucide="rotate-ccw" style="color:#f87171;"></i></div>
-            <div class="kpi-val" style="color:${st.returns_pending ? '#f87171' : 'var(--text)'};">${st.returns_pending || 0}</div>
-            <div class="kpi-sub">${st.returns_red_pending || 0} đơn cờ Đỏ · Tổng ${st.returns_total || 0} đơn</div>
-          </div>
-          <div class="home-kpi-card clickable" onclick="switchShopeeTab('inventory')">
-            <div class="kpi-top"><span>KHO SP &amp; HÀNG ĐỢI THAY THẾ</span><i data-lucide="boxes" style="color:#60a5fa;"></i></div>
-            <div class="kpi-val" style="color:#60a5fa;">${st.inventory_total || 0}</div>
-            <div class="kpi-sub">${st.replacements_queued || 0} tác vụ thay thế chờ bot chạy</div>
-          </div>
-        </div>
+    const viewMeta = {
+      products: { icon: 'package', title: `Sản phẩm gốc Shopee (${(SHOPEE_CACHE.master_products || []).length})`, sub: 'Quản lý 1 nguồn gốc → phân bổ sang 3 shop & thư mục Drive' },
+      insights: { icon: 'sparkles', title: `Insight sản phẩm (${(SHOPEE_CACHE.insights || []).length})`, sub: `${st.insights_pending || 0} bài chưa đăng / sẵn sàng${SHOPEE_FILTERS.shop ? ' · Shop: ' + SHOPEE_FILTERS.shop : ''}` },
+      returns: { icon: 'rotate-ccw', title: `Hoàn huỷ đơn Shopee (${(SHOPEE_CACHE.returns || []).length})`, sub: `${st.returns_pending || 0} chưa xử lý · ${st.returns_red_pending || 0} đơn cờ Đỏ` },
+      inventory: { icon: 'boxes', title: `Kho sản phẩm Shopee (${(SHOPEE_CACHE.inventory || []).length})`, sub: `${st.inventory_needs_replace || 0} sản phẩm đánh dấu cần thay thế` },
+      replacements: { icon: 'repeat', title: `Hàng đợi SP Thay thế (${(SHOPEE_CACHE.replacements || []).length})`, sub: `${st.replacements_queued || 0} tác vụ đang chờ / đang chạy qua bot` },
+      keyword_tool: { icon: 'search-code', title: 'Từ khóa Shopee', sub: 'Nghiên cứu từ khóa, kho vàng & sản phẩm Thuốc Sỉ' },
+    }[SHOPEE_TAB] || { icon: 'shopping-bag', title: 'Shopee Hub', sub: '' };
 
+    host.innerHTML = `
+      <div style="display:flex;flex-direction:column;gap:12px;">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <div class="db-tabs-capsule">
-            <div class="db-tab ${SHOPEE_TAB === 'products' ? 'active' : ''}" onclick="switchShopeeTab('products')">
-              <i data-lucide="layers"></i> Sản phẩm (${(SHOPEE_CACHE.master_products || []).length})
-            </div>
-            <div class="db-tab ${SHOPEE_TAB === 'insights' ? 'active' : ''}" onclick="switchShopeeTab('insights')">
-              <i data-lucide="sparkles"></i> Insight sản phẩm (${(SHOPEE_CACHE.insights || []).length})
-            </div>
-            <div class="db-tab ${SHOPEE_TAB === 'returns' ? 'active' : ''}" onclick="switchShopeeTab('returns')">
-              <i data-lucide="rotate-ccw"></i> Hoàn huỷ (${(SHOPEE_CACHE.returns || []).length})
-            </div>
-            <div class="db-tab ${SHOPEE_TAB === 'inventory' ? 'active' : ''}" onclick="switchShopeeTab('inventory')">
-              <i data-lucide="boxes"></i> Kho SP (${(SHOPEE_CACHE.inventory || []).length})
-            </div>
-            <div class="db-tab ${SHOPEE_TAB === 'replacements' ? 'active' : ''}" onclick="switchShopeeTab('replacements')">
-              <i data-lucide="repeat"></i> SP Thay thế (${(SHOPEE_CACHE.replacements || []).length})
-            </div>
-            <div class="db-tab ${SHOPEE_TAB === 'keyword_tool' ? 'active' : ''}" onclick="switchShopeeTab('keyword_tool')">
-              <i data-lucide="search-code"></i> Từ khóa Shopee
+          <div style="display:flex;align-items:center;gap:9px;">
+            <i data-lucide="${viewMeta.icon}" style="width:17px;height:17px;color:#fb923c;"></i>
+            <div>
+              <div style="font-size:14.5px;font-weight:700;color:var(--text);">${viewMeta.title}</div>
+              <div style="font-size:11.5px;color:var(--text-dim);">${viewMeta.sub}</div>
             </div>
           </div>
-          <div style="display:flex;gap:7px;flex-wrap:wrap;">
-            <button class="btn-notion" onclick="openShopeeApiContractModal()" title="Lấy URL &amp; JSON mẫu để nối bot Shopee ngoài">
-              <i data-lucide="plug"></i> API Nối Tool
-            </button>
-            <button class="btn-notion" onclick="openShopeeNotionImportModal()" title="Kéo dữ liệu lịch sử từ Notion gốc">
-              <i data-lucide="download-cloud"></i> Kéo từ Notion
-            </button>
-            ${addBtnHtml}
-          </div>
+          ${SHOPEE_TAB === 'keyword_tool' ? '' : `
+            <div style="display:flex;gap:7px;flex-wrap:wrap;">
+              <button class="btn-notion" onclick="openShopeeApiContractModal()" title="Lấy URL &amp; JSON mẫu để nối bot Shopee ngoài">
+                <i data-lucide="plug"></i> API Nối Tool
+              </button>
+              <button class="btn-notion" onclick="openShopeeNotionImportModal()" title="Kéo dữ liệu lịch sử từ Notion gốc">
+                <i data-lucide="download-cloud"></i> Kéo từ Notion
+              </button>
+              ${addBtnHtml}
+            </div>
+          `}
         </div>
 
         ${bodyHtml}
