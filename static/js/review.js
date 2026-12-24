@@ -331,7 +331,7 @@ function _renderCatWeekMatrix(allModePosts, pageEntries) {
     }).join('');
     return `
       <tr>
-        <td style="padding:7px 10px;min-width:175px;max-width:210px;vertical-align:middle;cursor:pointer;" onclick="catSelectChannel('${esc(e.cid)}', '${esc(e.pid)}')">
+        <td style="padding:7px 10px;min-width:175px;max-width:210px;vertical-align:middle;cursor:pointer;" data-tip="${esc(e.name)}" onclick="catSelectChannel('${esc(e.cid)}', '${esc(e.pid)}')">
           <div style="font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${e.platIcon} ${esc(e.name)}</div>
           <div style="font-size:10px;color:var(--text-dim);">${esc(e.profName)}</div>
         </td>
@@ -544,9 +544,9 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
       <span class="badge-cnt ${isReview ? '' : 'green'}">${platPosts.length}</span>
     </div>
     ${pageEntries.map(e => `
-      <div class="cat-page-item ${CAT_QUEUE_STATE.channelId === e.cid ? 'active' : ''}" onclick="catSelectChannel('${esc(e.cid)}', '${esc(e.pid)}')">
+      <div class="cat-page-item ${CAT_QUEUE_STATE.channelId === e.cid ? 'active' : ''}" data-tip="${esc(e.name)}" onclick="catSelectChannel('${esc(e.cid)}', '${esc(e.pid)}')">
         <div style="min-width:0;flex:1;">
-          <div style="font-size:12px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(e.name)}">${e.platIcon} ${esc(e.name)}</div>
+          <div style="font-size:12px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${e.platIcon} ${esc(e.name)}</div>
           <div style="font-size:10px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(e.profName)}</div>
         </div>
         <span class="badge-cnt ${isReview ? '' : 'green'}" style="${e.count === 0 ? 'opacity:0.4;' : ''}">${e.count}</span>

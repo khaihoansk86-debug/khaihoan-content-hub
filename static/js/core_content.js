@@ -449,14 +449,15 @@ const $ = id => document.getElementById(id);
     function _compactChannelName(rawName, maxLen = 32) {
       const s = String(rawName || '').trim().replace(/\s+/g, ' ');
       if (s.length <= maxLen) return s;
-      // Preserve both brand prefix & distinguishing suffix on word boundaries
+      // Give ~34% to brand prefix and ~66% to distinguishing suffix so shared prefixes never hide the specific Page
       const words = s.split(' ');
       if (words.length <= 2) {
-        const half = Math.max(6, Math.floor((maxLen - 1) / 2));
-        return `${s.slice(0, half)}…${s.slice(-half)}`;
+        const headLen = Math.max(5, Math.floor((maxLen - 1) * 0.36));
+        const tailLen = Math.max(6, maxLen - 1 - headLen);
+        return `${s.slice(0, headLen)}…${s.slice(-tailLen)}`;
       }
-      const headBudget = Math.max(9, Math.floor((maxLen - 1) * 0.52));
-      const tailBudget = Math.max(9, maxLen - 1 - headBudget);
+      const headBudget = Math.max(7, Math.floor((maxLen - 1) * 0.34));
+      const tailBudget = Math.max(10, maxLen - 1 - headBudget);
       let head = words[0];
       for (let i = 1; i < words.length - 1; i++) {
         if ((head + ' ' + words[i]).length <= headBudget) head += ' ' + words[i];
@@ -471,6 +472,129 @@ const $ = id => document.getElementById(id);
       tail = tail.replace(/^[-–—·,:]+/, '').trim();
       return `${head}…${tail}`;
     }
+
+    // Global 0ms Instant Tooltip for full Page names, chart elements & CSS-ellipsized labels
+    (function _initHubInstantTooltip() {
+      if (window.__HUB_TIP_READY) return;
+      window.__HUB_TIP_READY = true;
+      let tipEl = null;
+      let activeEl = null;
+      let trackMouse = false;
+
+      const ensureTip = () => {
+        if (tipEl && tipEl.isConnected) return tipEl;
+        tipEl = document.getElementById('hubHoverTip');
+        if (!tipEl && document.body) {
+          tipEl = document.createElement('div');
+          tipEl.id = 'hubHoverTip';
+          document.body.appendChild(tipEl);
+        }
+        return tipEl;
+      };
+
+      const hideTip = () => {
+        activeEl = null;
+        trackMouse = false;
+        if (tipEl) tipEl.style.display = 'none';
+      };
+
+      const placeTip = (clientX, clientY, anchorEl) => {
+        const el = ensureTip();
+        if (!el || el.style.display === 'none') return;
+        const tw = el.offsetWidth || 220;
+        const th = el.offsetHeight || 34;
+        const vw = window.innerWidth || 1280;
+        const vh = window.innerHeight || 800;
+        let left = clientX - tw / 2;
+        let top = clientY - th - 12;
+
+        if (!trackMouse && anchorEl && typeof anchorEl.getBoundingClientRect === 'function') {
+          const r = anchorEl.getBoundingClientRect();
+          left = r.left + Math.min(r.width, 260) / 2 - tw / 2;
+          top = r.top - th - 8;
+          if (top < 8) top = r.bottom + 8;
+        } else if (top < 8) {
+          top = clientY + 16;
+        }
+
+        left = Math.max(8, Math.min(vw - tw - 8, left));
+        top = Math.max(8, Math.min(vh - th - 8, top));
+        el.style.left = `${Math.round(left)}px`;
+        el.style.top = `${Math.round(top)}px`;
+      };
+
+      const resolveTipTarget = rawTarget => {
+        const start = rawTarget && rawTarget.nodeType === 1 ? rawTarget : (rawTarget && rawTarget.parentElement);
+        if (!start || typeof start.closest !== 'function') return null;
+
+        // 1. Explicit [data-tip] or [title] (auto-promoted to data-tip so slow OS native tooltip won't lag/overlap)
+        const hit = start.closest('[data-tip], [title]');
+        if (hit && hit.tagName !== 'IFRAME') {
+          if (!hit.hasAttribute('data-tip')) {
+            const rawTitle = (hit.getAttribute('title') || '').trim();
+            if (rawTitle) {
+              hit.setAttribute('data-tip', rawTitle);
+              hit.removeAttribute('title');
+            }
+          }
+          const txt = (hit.getAttribute('data-tip') || '').trim();
+          if (txt) return { el: hit, text: txt, isSvg: hit instanceof SVGElement };
+        }
+
+        // 2. SVG shape with child <title>
+        if (start instanceof SVGElement) {
+          const svgNode = start.closest('circle, rect, path, g') || start;
+          const tChild = svgNode.querySelector && svgNode.querySelector(':scope > title');
+          if (tChild && (tChild.textContent || '').trim()) {
+            const txt = tChild.textContent.trim();
+            svgNode.setAttribute('data-tip', txt);
+            tChild.remove();
+            return { el: svgNode, text: txt, isSvg: true };
+          }
+        }
+
+        // 3. Automatic fallback for any CSS-ellipsized element whose text overflows
+        if (!(start instanceof SVGElement) && start.children.length <= 1) {
+          const txt = (start.textContent || '').trim();
+          if (txt.length > 6 && txt.length <= 220 && start.scrollWidth > start.clientWidth + 1) {
+            const cs = window.getComputedStyle(start);
+            if (cs.textOverflow === 'ellipsis' || cs.overflow === 'hidden') {
+              return { el: start, text: txt, isSvg: false };
+            }
+          }
+        }
+        return null;
+      };
+
+      document.addEventListener('mouseover', e => {
+        const found = resolveTipTarget(e.target);
+        if (!found) {
+          if (activeEl) hideTip();
+          return;
+        }
+        const box = ensureTip();
+        if (!box) return;
+        activeEl = found.el;
+        trackMouse = Boolean(found.isSvg);
+        box.textContent = found.text;
+        box.style.display = 'block';
+        placeTip(e.clientX, e.clientY, found.el);
+      });
+
+      document.addEventListener('mousemove', e => {
+        if (activeEl && trackMouse) placeTip(e.clientX, e.clientY, activeEl);
+      });
+
+      document.addEventListener('mouseout', e => {
+        if (!activeEl) return;
+        const rel = e.relatedTarget;
+        if (rel && activeEl.contains && activeEl.contains(rel)) return;
+        hideTip();
+      });
+
+      document.addEventListener('mousedown', hideTip, true);
+      document.addEventListener('scroll', hideTip, true);
+    })();
 
     function _countPostsForChannel(ch, shopPosts, allChannels) {
       const samePlatCnt = (allChannels || []).filter(c => c.platform === ch.platform && c.active !== false).length;
@@ -790,7 +914,7 @@ const $ = id => document.getElementById(id);
           : '';
 
         return `
-          <div class="sb-tree-item ${isShopActive ? 'active' : ''}" onclick="selectShopPage('${esc(p.id)}')">
+          <div class="sb-tree-item ${isShopActive ? 'active' : ''}" data-tip="${esc(p.name)}" onclick="selectShopPage('${esc(p.id)}')">
             <span style="flex-shrink:0;">📁</span>
             <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</span>
             ${dotHtml}
@@ -1161,7 +1285,7 @@ const $ = id => document.getElementById(id);
           const isSel = SHOP_PLAN_SELECTED_DATE === d.ds;
           return `<td onclick="selectShopPlanDay('${d.ds}')" style="vertical-align:top;padding:6px;min-width:118px;max-width:155px;cursor:pointer;${d.isToday ? 'background:rgba(59,130,246,0.06);' : ''}${isSel ? 'outline:1px solid #3b82f6;' : ''}">${pills ? `<div style="display:flex;flex-direction:column;gap:4px;">${pills}</div>` : `<div style="font-size:10.5px;color:var(--text-dim);opacity:0.45;text-align:center;padding:5px 0;">— Trống</div>`}</td>`;
         }).join('');
-        return `<tr><td style="padding:7px 10px;min-width:175px;max-width:220px;"><div style="font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${icon} ${esc(_compactChannelName(c.name, 26))}</div></td>${cells}</tr>`;
+        return `<tr><td style="padding:7px 10px;min-width:175px;max-width:220px;" data-tip="${esc(c.name)}"><div style="font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${icon} ${esc(_compactChannelName(c.name, 26))}</div></td>${cells}</tr>`;
       }).join('') || `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text-dim);">Chưa có kênh nào.</td></tr>`;
 
       const listPosts = (SHOP_PLAN_SELECTED_DATE ? platPosts.filter(p => p.scheduled_date === SHOP_PLAN_SELECTED_DATE) : platPosts)
@@ -1210,7 +1334,7 @@ const $ = id => document.getElementById(id);
                     <td><span class="ref-code-pill">${esc(ref)}</span></td>
                     <td>
                       <div style="font-weight:600;font-size:13px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</div>
-                      <div style="font-size:11px;color:var(--text-dim);margin-top:2px;">${esc(_compactChannelName(chNameMap[p.channel_id] || p.platform.toUpperCase(), 32))}</div>
+                      <div style="font-size:11px;color:var(--text-dim);margin-top:2px;" data-tip="${esc(chNameMap[p.channel_id] || p.platform.toUpperCase())}">${esc(_compactChannelName(chNameMap[p.channel_id] || p.platform.toUpperCase(), 36))}</div>
                     </td>
                     <td style="font-size:12px;color:var(--text-muted);white-space:nowrap;">${esc(p.scheduled_date || '—')} ${esc(p.scheduled_time || '')}</td>
                     <td><span class="pill status-${esc(p.status)}"><span class="status-dot"></span> ${esc(st.label)}</span></td>
@@ -1608,9 +1732,9 @@ const $ = id => document.getElementById(id);
                 <option value="threads" ${OV_FILTER.platform === 'threads' ? 'selected' : ''}>🧵 Threads</option>
                 <option value="tiktok" ${OV_FILTER.platform === 'tiktok' ? 'selected' : ''}>🎬 TikTok</option>
               </select>
-              <select class="filter-select" style="padding:5px 9px;font-size:12px;max-width:240px;" onchange="setOvFilter('channelId', this.value)">
+              <select class="filter-select" style="padding:5px 9px;font-size:12px;max-width:260px;" onchange="setOvFilter('channelId', this.value)">
                 <option value="">Tất cả Page / Kênh (${platMetrics.length})</option>
-                ${platMetrics.map(c => `<option value="${esc(c.channel_id)}" ${OV_FILTER.channelId === c.channel_id ? 'selected' : ''}>${esc(_compactChannelName(c.channel_name || c.name, 34))}</option>`).join('')}
+                ${platMetrics.map(c => `<option value="${esc(c.channel_id)}" ${OV_FILTER.channelId === c.channel_id ? 'selected' : ''}>${esc(c.channel_name || c.name)}</option>`).join('')}
               </select>
               <select class="filter-select" style="padding:5px 9px;font-size:12px;" onchange="setOvFilter('days', this.value)">
                 <option value="7" ${nDays === 7 ? 'selected' : ''}>7 ngày</option>
@@ -1688,7 +1812,7 @@ const $ = id => document.getElementById(id);
                     <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                       <div style="display:flex;align-items:center;gap:6px;min-width:0;">
                         <span class="pill ${esc(p.platform)}" style="font-size:10px;">${esc(p.platform.toUpperCase())}</span>
-                        <span style="font-size:11.5px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(_compactChannelName(chTitle, 28))}</span>
+                        <span style="font-size:11.5px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-tip="${esc(chTitle)}">${esc(_compactChannelName(chTitle, 30))}</span>
                       </div>
                       ${isViral
                         ? `<span class="pill" style="background:rgba(16,185,129,0.2);color:#6ee7b7;font-size:10.5px;">🔥 Ăn đề xuất (${p._mult.toFixed(1)}x TB)</span>`
@@ -1727,7 +1851,7 @@ const $ = id => document.getElementById(id);
                     return `
                       <tr onclick="setOvFilter('channelId','${esc(c.channel_id)}')" style="cursor:pointer;">
                         <td>
-                          <strong style="font-size:12.5px;color:var(--text);">${esc(_compactChannelName(c.channel_name || c.name, 38))}</strong>
+                          <strong style="font-size:12.5px;color:var(--text);" data-tip="${esc(c.channel_name || c.name)}">${esc(c.channel_name || c.name)}</strong>
                           <div style="font-size:11px;color:var(--text-dim);">${esc(c.profile_name || '')}</div>
                         </td>
                         <td><span class="pill ${esc(c.platform)}" style="font-size:10px;">${esc((c.platform || '').toUpperCase())}</span></td>
@@ -3045,7 +3169,7 @@ const $ = id => document.getElementById(id);
             <div style="display:flex;flex-direction:column;gap:4px;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <strong style="font-size:12px;color:var(--text);">📘 ${esc(c.author_handle || 'Khách Fanpage')}</strong>
-                <span class="pill" style="font-size:10px;color:#93c5fd;">${esc(_compactChannelName(c.channel_name || '', 26))}</span>
+                <span class="pill" style="font-size:10px;color:#93c5fd;" data-tip="${esc(c.channel_name || '')}">${esc(_compactChannelName(c.channel_name || '', 26))}</span>
                 ${isPrio ? `<span class="pill" style="font-size:10px;background:rgba(239,68,68,0.2);color:#fca5a5;">🔥 ${esc((c.priority_keywords || 'TƯ VẤN').toUpperCase())}</span>` : ''}
                 ${isRep ? `<span class="pill" style="font-size:10px;background:rgba(16,185,129,0.18);color:#6ee7b7;">✓ Đã trả lời</span>` : ''}
               </div>
@@ -3905,7 +4029,7 @@ const $ = id => document.getElementById(id);
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn-notion ${!TK_MOD_CHANNEL_FILTER ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="TK_MOD_CHANNEL_FILTER='';renderTiktokModuleView()">Tất cả kênh TikTok (${tkChannels.length})</button>
           ${tkChannels.map(ch => `
-            <button type="button" class="btn-notion ${TK_MOD_CHANNEL_FILTER === ch.id ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="TK_MOD_CHANNEL_FILTER=(TK_MOD_CHANNEL_FILTER==='${esc(ch.id)}'?'':'${esc(ch.id)}');renderTiktokModuleView()">
+            <button type="button" class="btn-notion ${TK_MOD_CHANNEL_FILTER === ch.id ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" data-tip="${esc(ch.name)}" onclick="TK_MOD_CHANNEL_FILTER=(TK_MOD_CHANNEL_FILTER==='${esc(ch.id)}'?'':'${esc(ch.id)}');renderTiktokModuleView()">
               🎬 ${esc(_compactChannelName(ch.name, 26))}
             </button>
           `).join('')}
@@ -4274,45 +4398,50 @@ const $ = id => document.getElementById(id);
       if (total <= 0) {
         return `<div style="height:190px;display:flex;align-items:center;justify-content:center;color:var(--text-dim);font-size:12px;">Chưa có số liệu tỷ trọng trong giai đoạn này.</div>`;
       }
-      const R = 64;
+      const R = 54;
       const C = 2 * Math.PI * R;
       let acc = 0;
       const arcs = clean.map((s, idx) => {
         const col = s.color || palette[idx % palette.length];
         const frac = s.value / total;
-        const len = Math.max(0, frac * C - (clean.length > 1 ? 2.2 : 0));
+        const pctStr = (frac * 100).toFixed(1).replace('.', ',');
+        const fullLbl = s.fullLabel || s.label || '';
+        const tipTxt = `${fullLbl}\n${_fmtMetricNum(s.value)} lượt xem (${pctStr}%)`;
+        const len = Math.max(0, frac * C - (clean.length > 1 ? 2.0 : 0));
         const offset = -acc * C;
         acc += frac;
-        return `<circle cx="84" cy="84" r="${R}" fill="none" stroke="${col}" stroke-width="20" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 84 84)"><title>${esc(s.label)}: ${_fmtMetricNum(s.value)} (${(frac * 100).toFixed(1)}%)</title></circle>`;
+        return `<circle cx="72" cy="72" r="${R}" fill="none" stroke="${col}" stroke-width="17" stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" transform="rotate(-90 72 72)" data-tip="${esc(tipTxt)}" style="cursor:pointer;"/>`;
       }).join('');
 
       const legend = clean.slice(0, 6).map((s, idx) => {
         const col = s.color || palette[idx % palette.length];
         const pct = ((s.value / total) * 100).toFixed(1).replace('.', ',');
+        const fullLbl = s.fullLabel || s.label || '';
         const clickAttr = onClickAttrFn ? onClickAttrFn(s) : '';
+        const tipTxt = `${fullLbl}\nSố liệu: ${_fmtMetricNum(s.value)} (${pct}%)${clickAttr ? ' · Bấm để lọc riêng Page này' : ''}`;
         return `
-          <div ${clickAttr} style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:6px;${clickAttr ? 'cursor:pointer;' : ''}font-size:12px;">
-            <div style="display:flex;align-items:center;gap:7px;min-width:0;flex:1;">
-              <span style="width:9px;height:9px;border-radius:2px;background:${col};flex-shrink:0;"></span>
-              <span style="color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(s.label)}">${esc(s.label)}</span>
+          <div ${clickAttr} data-tip="${esc(tipTxt)}" style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:4px 6px;border-radius:6px;${clickAttr ? 'cursor:pointer;' : ''}font-size:11.8px;transition:background .12s;" onmouseover="this.style.background='rgba(255,255,255,0.04)'" onmouseout="this.style.background='transparent'">
+            <div style="display:flex;align-items:flex-start;gap:7px;min-width:0;flex:1;">
+              <span style="width:9px;height:9px;border-radius:2px;background:${col};flex-shrink:0;margin-top:3px;"></span>
+              <span style="color:var(--text);line-height:1.32;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${esc(fullLbl)}</span>
             </div>
             <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;font-variant-numeric:tabular-nums;">
               <strong style="color:var(--text);">${_fmtMetricNum(s.value)}</strong>
-              <span style="color:#94a3b8;min-width:42px;text-align:right;">${pct}%</span>
+              <span style="color:#94a3b8;min-width:40px;text-align:right;">${pct}%</span>
             </div>
           </div>
         `;
       }).join('');
 
       return `
-        <div style="display:flex;align-items:center;gap:16px;min-height:190px;flex-wrap:wrap;">
-          <svg width="168" height="168" viewBox="0 0 168 168" style="flex-shrink:0;margin:0 auto;">
-            <circle cx="84" cy="84" r="${R}" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="20"/>
+        <div style="display:flex;align-items:center;gap:14px;min-height:190px;flex-wrap:wrap;">
+          <svg width="144" height="144" viewBox="0 0 144 144" style="flex-shrink:0;margin:0 auto;">
+            <circle cx="72" cy="72" r="${R}" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="17"/>
             ${arcs}
-            <text x="84" y="80" text-anchor="middle" fill="#f8fafc" font-size="17" font-weight="700" style="font-variant-numeric:tabular-nums;">${esc(centerTop)}</text>
-            <text x="84" y="98" text-anchor="middle" fill="#94a3b8" font-size="10.5">${esc(centerSub)}</text>
+            <text x="72" y="69" text-anchor="middle" fill="#f8fafc" font-size="15.5" font-weight="700" style="font-variant-numeric:tabular-nums;">${esc(centerTop)}</text>
+            <text x="72" y="86" text-anchor="middle" fill="#94a3b8" font-size="10">${esc(centerSub)}</text>
           </svg>
-          <div style="flex:1;min-width:200px;display:flex;flex-direction:column;gap:3px;">
+          <div style="flex:1;min-width:215px;display:flex;flex-direction:column;gap:2px;">
             ${legend}
           </div>
         </div>
@@ -4604,12 +4733,16 @@ const $ = id => document.getElementById(id);
       let donutClickFn = null;
 
       if (donutMode === 'page') {
-        donutSlices = platMetrics.map(c => ({
-          id: c.channel_id,
-          label: _compactChannelName(c.channel_name || c.name || c.channel_id, 28),
-          value: Number((perChannelWindow[c.channel_id] || {}).views || 0),
-        }));
-        donutClickFn = s => `onclick="setAnalyticsScopeDropdown('${esc(shop.id)}','ch:${esc(s.id)}')" title="Bấm để lọc riêng Page này"`;
+        donutSlices = platMetrics.map(c => {
+          const fullName = c.channel_name || c.name || c.channel_id;
+          return {
+            id: c.channel_id,
+            label: fullName,
+            fullLabel: fullName,
+            value: Number((perChannelWindow[c.channel_id] || {}).views || 0),
+          };
+        });
+        donutClickFn = s => `onclick="setAnalyticsScopeDropdown('${esc(shop.id)}','ch:${esc(s.id)}')"`;
       } else if (donutMode === 'format') {
         const fmtMap = { video_reels: { label: 'Reels / Video ngắn', v: 0, color: '#8b5cf6' }, post: { label: 'Bài ảnh / Bài viết', v: 0, color: '#3b82f6' } };
         unifiedPosts.forEach(p => {
@@ -4632,19 +4765,24 @@ const $ = id => document.getElementById(id);
         donutCenterSub = 'Tuyến nội dung';
       }
 
-      const topPageShare = (() => {
-        if (!platMetrics.length || curViews <= 0) return 'Chưa có dữ liệu';
+      const topPageInfo = (() => {
+        if (!platMetrics.length || curViews <= 0) return { short: 'Chưa có dữ liệu', full: 'Chưa có dữ liệu lượt xem trong giai đoạn này' };
         const sorted = platMetrics.slice().sort((a, b) => ((perChannelWindow[b.channel_id]?.views || 0) - (perChannelWindow[a.channel_id]?.views || 0)));
         const lead = sorted[0];
+        const fullName = lead.channel_name || lead.name || lead.channel_id;
         const lv = perChannelWindow[lead.channel_id]?.views || 0;
         const pct = Math.min(100, Math.round((lv / Math.max(1, platMetrics.reduce((s, c) => s + (perChannelWindow[c.channel_id]?.views || 0), 0))) * 100));
-        return `${_compactChannelName(lead.channel_name || lead.name, 20)} (${pct}%)`;
+        return {
+          short: `${_compactChannelName(fullName, 22)} (${pct}%)`,
+          full: `Kênh dẫn đầu: ${fullName}\nLượt xem: ${_fmtMetricNum(lv)} (${pct}% tổng phạm vi)`,
+        };
       })();
 
       // Dropdown current value
       const curDropdownVal = chId ? `ch:${chId}` : (activePlat ? `plat:${activePlat}` : '');
+      const selectedChFullName = chId ? ((allShopMetrics.find(c => c.channel_id === chId) || {}).channel_name || chId) : '';
       const scopeLabel = chId
-        ? (_compactChannelName((allShopMetrics.find(c => c.channel_id === chId) || {}).channel_name || chId, 38))
+        ? selectedChFullName
         : (activePlat ? `Toàn bộ ${(_PLAT_META[activePlat] || { label: activePlat.toUpperCase() }).label} (${platMetrics.length} kênh)` : `Tổng hợp Dự án (${allShopMetrics.length} kênh)`);
 
       // Build Hierarchical Tree: Platform -> Page -> Expandable Top Live Posts of that Page
@@ -4675,7 +4813,7 @@ const $ = id => document.getElementById(id);
             <tr style="background:rgba(15,23,42,0.55);">
               <td colspan="6" style="padding:10px 16px 14px 34px;border-bottom:1px solid var(--border);">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
-                  <span style="font-size:12px;font-weight:600;color:#cbd5e1;">Bài đăng &amp; Reels nổi bật của ${esc(_compactChannelName(c.channel_name, 34))} (${pagePosts.length} bài có số liệu)</span>
+                  <span style="font-size:12px;font-weight:600;color:#cbd5e1;">Bài đăng &amp; Reels nổi bật của ${esc(c.channel_name)} (${pagePosts.length} bài có số liệu)</span>
                   <div style="display:flex;gap:6px;">
                     ${chId !== c.channel_id ? `<button type="button" class="btn-notion" style="padding:3px 9px;font-size:11px;color:#93c5fd;" onclick="setAnalyticsScopeDropdown('${esc(shop.id)}','ch:${esc(c.channel_id)}')">Lọc biểu đồ riêng Page này</button>` : `<button type="button" class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="setAnalyticsScopeDropdown('${esc(shop.id)}','plat:${esc(pl)}')">Bỏ lọc Page</button>`}
                     <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="openManualMetricsModal('${esc(shop.id)}', '${esc(c.channel_id)}')">Nhập số tay</button>
@@ -4714,7 +4852,7 @@ const $ = id => document.getElementById(id);
                 <div style="display:flex;align-items:center;gap:8px;">
                   <span style="display:inline-block;width:14px;color:#94a3b8;font-size:11px;transition:transform .15s;transform:rotate(${isPageOpen ? '90deg' : '0deg'});">▸</span>
                   <div style="min-width:0;flex:1;">
-                    <div style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(c.channel_name)}">${esc(_compactChannelName(c.channel_name, 38))}</div>
+                    <div style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-tip="${esc(c.channel_name)}">${esc(c.channel_name)}</div>
                     <div style="display:flex;align-items:center;gap:6px;margin-top:3px;">
                       <div style="width:72px;height:4px;background:rgba(255,255,255,0.07);border-radius:99px;overflow:hidden;">
                         <div style="width:${Math.max(2, sharePct)}%;height:100%;background:#3b82f6;"></div>
@@ -4789,7 +4927,7 @@ const $ = id => document.getElementById(id);
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 14px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
               <label for="anScopeSelect" style="font-size:12px;font-weight:600;color:#94a3b8;">Phạm vi báo cáo:</label>
-              <select id="anScopeSelect" class="filter-select" style="padding:6px 10px;font-size:12.5px;min-width:250px;font-weight:600;" onchange="setAnalyticsScopeDropdown('${esc(shop.id)}', this.value)">
+              <select id="anScopeSelect" class="filter-select" style="padding:6px 10px;font-size:12.5px;min-width:250px;max-width:440px;font-weight:600;" data-tip="${esc(scopeLabel)}" onchange="setAnalyticsScopeDropdown('${esc(shop.id)}', this.value)">
                 <option value="" ${curDropdownVal === '' ? 'selected' : ''}>Toàn bộ Dự án — ${esc(shop.name)} (${allShopMetrics.length} kênh)</option>
                 <optgroup label="Phân luồng theo Nền tảng">
                   ${availPlats.map(pl => {
@@ -4799,7 +4937,7 @@ const $ = id => document.getElementById(id);
                   }).join('')}
                 </optgroup>
                 <optgroup label="Đi sâu từng Page / Kênh">
-                  ${allShopMetrics.map(c => `<option value="ch:${esc(c.channel_id)}" ${curDropdownVal === `ch:${c.channel_id}` ? 'selected' : ''}>${esc((_PLAT_META[c.platform]?.short || c.platform).toUpperCase())} · ${esc(_compactChannelName(c.channel_name || c.name, 40))}</option>`).join('')}
+                  ${allShopMetrics.map(c => `<option value="ch:${esc(c.channel_id)}" ${curDropdownVal === `ch:${c.channel_id}` ? 'selected' : ''}>${esc((_PLAT_META[c.platform]?.short || c.platform).toUpperCase())} · ${esc(c.channel_name || c.name)}</option>`).join('')}
                 </optgroup>
               </select>
 
@@ -4829,7 +4967,7 @@ const $ = id => document.getElementById(id);
               </div>
               <div style="display:flex;justify-content:space-between;font-size:11.5px;color:#94a3b8;padding-top:6px;border-top:1px solid rgba(255,255,255,0.06);">
                 <span>TB ngày: <strong style="color:#cbd5e1;">${_fmtMetricNum(avgViewsDay)}</strong></span>
-                <span title="Kênh đóng góp cao nhất">${esc(topPageShare)}</span>
+                <span data-tip="${esc(topPageInfo.full)}" style="cursor:help;border-bottom:1px dotted rgba(148,163,184,0.4);">${esc(topPageInfo.short)}</span>
               </div>
             </div>
 
@@ -4997,7 +5135,7 @@ const $ = id => document.getElementById(id);
                   return `
                     <div onclick="${clickAct}" style="padding:10px 12px;border:1px solid ${isViral ? 'rgba(16,185,129,0.4)' : 'var(--border)'};border-radius:9px;background:${isViral ? 'rgba(16,185,129,0.05)' : 'rgba(255,255,255,0.02)'};cursor:${clickAct ? 'pointer' : 'default'};display:flex;flex-direction:column;gap:5px;">
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11px;">
-                        <span class="pill ${esc(p.platform)}" style="font-size:10px;">${esc(_compactChannelName(p.channel_name, 24))}</span>
+                        <span class="pill ${esc(p.platform)}" style="font-size:10px;" data-tip="${esc(p.channel_name)}">${esc(_compactChannelName(p.channel_name, 26))}</span>
                         ${isViral ? `<span style="color:#34d399;font-weight:600;">#${idx + 1} · Ăn đề xuất (${p.mult.toFixed(1)}x TB)</span>` : `<span style="color:#94a3b8;">#${idx + 1} · ${esc(p.date || '')}</span>`}
                       </div>
                       <div style="font-size:12.5px;font-weight:600;color:#f1f5f9;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.4;">
@@ -6046,8 +6184,7 @@ const $ = id => document.getElementById(id);
 
       const chOpts = channels.map(c => {
         const meta = _PLAT_META[c.platform] || { ico: '📱', short: c.platform.toUpperCase() };
-        const shortName = _compactChannelName(c.name, 28);
-        return `<option value="${esc(c.id)}" data-plat="${esc(c.platform)}" ${c.id === targetVal ? 'selected' : ''}>${meta.ico} ${meta.short}: ${esc(shortName)}</option>`;
+        return `<option value="${esc(c.id)}" data-plat="${esc(c.platform)}" ${c.id === targetVal ? 'selected' : ''}>${meta.ico} ${meta.short}: ${esc(c.name)}</option>`;
       }).join('');
 
       const platFallbackOpts = _PLAT_ORDER.map(pl => {
@@ -6209,10 +6346,11 @@ const $ = id => document.getElementById(id);
 
       if (bar) {
         const curPostObj = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID) || {};
-        const chText = ch ? _compactChannelName(ch.name, 34) : ((_PLAT_META[plat] || {}).label || plat.toUpperCase());
+        const chFull = ch ? ch.name : ((_PLAT_META[plat] || {}).label || plat.toUpperCase());
+        const chText = ch ? _compactChannelName(ch.name, 38) : chFull;
         const platLabel = (_PLAT_META[plat] || {}).label || plat.toUpperCase();
         const metaParts = [
-          `<strong style="color:var(--text);font-weight:600;">${esc(chText)}</strong>`,
+          `<strong style="color:var(--text);font-weight:600;" data-tip="${esc(chFull)}">${esc(chText)}</strong>`,
           `<span>${esc(platLabel)}</span>`,
           dStr ? `<span>${esc(dStr)}${tStr ? ` · ${esc(tStr)}` : ''}</span>` : '',
           `<span>${esc(pillarLabel)}</span>`,
@@ -6272,9 +6410,11 @@ const $ = id => document.getElementById(id);
       if ($('docHeaderRefPill')) $('docHeaderRefPill').textContent = postRef;
 
       if ($('docStudioTargetBadge')) {
-        const chName = ch ? _compactChannelName(ch.name, 26) : plat;
+        const chName = ch ? _compactChannelName(ch.name, 28) : plat;
         const targetLabel = `${prof ? prof.name : pid} → ${chName}${onlineDev ? ` · 🟢 ${getDeviceMachineName(onlineDev)}` : ''}`;
+        const targetFull = `${prof ? prof.name : pid} → ${ch ? ch.name : plat}${onlineDev ? ` · 🟢 ${getDeviceMachineName(onlineDev)}` : ''}`;
         $('docStudioTargetBadge').textContent = targetLabel;
+        $('docStudioTargetBadge').setAttribute('data-tip', targetFull);
       }
       _syncAutoDocFormat();
       renderDocReadonlyInfoBar();
