@@ -1388,6 +1388,7 @@ const $ = id => document.getElementById(id);
           ${isMgr ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="openAssignOwnersModal('${esc(shop.id)}', event)">✏️ Phân công</button>` : ''}
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+          ${isMgr ? `<button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="switchShopSubTab('brand_voice')" title="Cấu hình kênh &amp; giọng văn (Brand Voice)">⚙️ Cài đặt Kênh &amp; Voice</button>` : ''}
           ${isMgr ? `<button type="button" class="btn-notion danger" style="padding:4px 10px;font-size:11.5px;" onclick="deleteShopProfile('${esc(shop.id)}', event)"><i data-lucide="trash-2" style="width:12px;height:12px;"></i> Bỏ dự án</button>` : ''}
         </div>
       `;
