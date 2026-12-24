@@ -4126,24 +4126,29 @@ const $ = id => document.getElementById(id);
         d.setDate(d.getDate() - i);
         dateList.push(d.toISOString().slice(0, 10));
       }
-      const dailyMap = Object.fromEntries(dateList.map(d => [d, { date: d, followers: 0, views: 0, engagement: 0, posts: 0 }]));
+      const dailyMap = Object.fromEntries(dateList.map(d => [d, { date: d, followers: 0, views: 0, video_views: 0, engagement: 0, posts: 0 }]));
       scopedMetrics.forEach(ch => {
         const histMap = Object.fromEntries((ch.history || []).map(h => [h.date, h]));
-        let lastF = 0, lastV = 0;
+        let lastF = Number(ch.followers || 0);
+        const firstHistF = (ch.history || []).find(h => Number(h.followers || 0) > 0);
+        if (firstHistF) lastF = Number(firstHistF.followers);
         dateList.forEach(d => {
           if (histMap[d]) {
-            lastF = Number(histMap[d].followers || 0);
-            lastV = Number(histMap[d].views || 0);
+            if (Number(histMap[d].followers || 0) > 0) lastF = Number(histMap[d].followers);
+            dailyMap[d].views += Number(histMap[d].views || 0);
+            dailyMap[d].video_views += Number(histMap[d].video_views || 0);
+            dailyMap[d].engagement += Number(histMap[d].engagements || 0);
           }
           dailyMap[d].followers += lastF;
-          dailyMap[d].views += lastV;
         });
       });
       postedScoped.forEach(p => {
         const d = p.scheduled_date || (p.updated_at || '').slice(0, 10);
         if (dailyMap[d]) {
           dailyMap[d].posts += 1;
-          dailyMap[d].engagement += Number(p.metrics_likes || 0) + Number(p.metrics_replies || 0) + Number(p.metrics_reposts || 0);
+          if (dailyMap[d].engagement === 0) {
+            dailyMap[d].engagement += Number(p.metrics_likes || 0) + Number(p.metrics_replies || 0) + Number(p.metrics_reposts || 0);
+          }
           if (Number(p.metrics_views || 0) > 0 && dailyMap[d].views === 0) dailyMap[d].views += Number(p.metrics_views || 0);
         }
       });
@@ -4206,55 +4211,26 @@ const $ = id => document.getElementById(id);
           ${plat === 'fb' ? `<button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="syncAllFbInsightsFromOverview()">🔄 Đồng bộ FB</button>` : ''}
         </div>
 
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:12px;">
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;">
           <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong style="font-size:13px;color:var(--text);">📈 Tăng Trưởng Followers (${nDays} ngày)</strong>
-              <span style="font-size:11px;color:#60a5fa;">● Followers</span>
-            </div>
-            ${_buildMetaAreaChartSvg(chartSeries, [{ key: 'followers', label: 'Followers', color: '#3b82f6' }], 'shop_flw')}
-          </div>
-          <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong style="font-size:13px;color:var(--text);">🔥 Views &amp; Tương Tác Bài (${nDays} ngày)</strong>
+              <strong style="font-size:13px;color:var(--text);">👀 Lượt Xem &amp; Video 3s (${nDays} ngày)</strong>
               <div style="display:flex;gap:10px;font-size:11px;">
-                <span style="color:#a855f7;">● Views</span>
-                <span style="color:#10b981;">● Tương tác</span>
+                <span style="color:#a855f7;">● Lượt xem</span>
+                <span style="color:#38bdf8;">● Video 3s</span>
               </div>
             </div>
-            ${_buildMetaAreaChartSvg(chartSeries, [{ key: 'views', label: 'Views', color: '#a855f7' }, { key: 'engagement', label: 'Tương tác', color: '#10b981' }], 'shop_eng')}
+            ${_buildMetaAreaChartSvg(chartSeries, [{ key: 'views', label: 'Lượt xem', color: '#a855f7' }, { key: 'video_views', label: 'Video 3s', color: '#38bdf8' }], 'shop_vws')}
           </div>
           <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
             <div style="display:flex;justify-content:space-between;align-items:center;">
-              <strong style="font-size:13px;color:var(--text);">📅 Nhịp Đăng Bài Theo Ngày (${nDays} ngày)</strong>
-              <span style="font-size:11px;color:#34d399;">■ Số bài lên sóng</span>
+              <strong style="font-size:13px;color:var(--text);">💬 Lượt Tương Tác &amp; Theo Dõi (${nDays} ngày)</strong>
+              <div style="display:flex;gap:10px;font-size:11px;">
+                <span style="color:#10b981;">● Tương tác</span>
+                <span style="color:#3b82f6;">● Followers</span>
+              </div>
             </div>
-            ${_buildMetaBarChartSvg(chartSeries, 'posts', '#10b981', 'Bài đã đăng')}
-          </div>
-          <div class="brand-voice-card" style="padding:14px 16px;gap:10px;">
-            <strong style="font-size:13px;color:var(--text);">🎯 Hiệu Quả Theo Tuyến Bài &amp; Định Dạng</strong>
-            <div style="display:flex;flex-direction:column;gap:8px;">
-              ${Object.entries(pillarAgg).sort((a, b) => b[1].score - a[1].score).map(([k, v]) => {
-                const pct = Math.max(8, Math.round((v.score / maxPillarScore) * 100));
-                const col = PILLAR_COLORS[k] || '#60a5fa';
-                return `
-                  <div style="display:flex;flex-direction:column;gap:3px;">
-                    <div style="display:flex;justify-content:space-between;font-size:11.5px;">
-                      <span style="color:var(--text);">${esc(PILLAR_NAMES[k] || k)}</span>
-                      <span style="color:var(--text-dim);">${v.cnt} bài · điểm ${v.score}</span>
-                    </div>
-                    <div style="height:7px;background:rgba(255,255,255,0.06);border-radius:99px;overflow:hidden;">
-                      <div style="width:${pct}%;height:100%;background:${col};border-radius:99px;"></div>
-                    </div>
-                  </div>
-                `;
-              }).join('') || '<div style="font-size:12px;color:var(--text-dim);">Chưa có bài đã đăng để phân tích tuyến bài.</div>'}
-              ${Object.keys(fmtAgg).length ? `
-                <div style="display:flex;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px dashed var(--border);">
-                  ${Object.entries(fmtAgg).map(([fk, fv]) => `<span class="pill" style="font-size:11px;">${esc(FMT_NAMES[fk] || fk)}: <b>${fv.cnt}</b> bài</span>`).join('')}
-                </div>
-              ` : ''}
-            </div>
+            ${_buildMetaAreaChartSvg(chartSeries, [{ key: 'engagement', label: 'Tương tác', color: '#10b981' }, { key: 'followers', label: 'Followers', color: '#3b82f6' }], 'shop_eng')}
           </div>
         </div>
 
@@ -4303,13 +4279,14 @@ const $ = id => document.getElementById(id);
       const dMap = Object.fromEntries(devs.map(d => [d.device_id, d]));
 
       const totalFollowers = allMetrics.reduce((s, c) => s + Number(c.followers || 0), 0);
-      const folDelta7d = allMetrics.reduce((s, c) => s + Number((c.delta_7d || {}).followers || 0), 0);
-      const totalViews = allMetrics.reduce((s, c) => s + Number(c.views || 0), 0);
-      const viewsDelta7d = allMetrics.reduce((s, c) => s + Number((c.delta_7d || {}).views || 0), 0);
+      const folNew7d = allMetrics.reduce((s, c) => s + Number(c.sum_follows_7d || 0), 0);
+      const folUn7d = allMetrics.reduce((s, c) => s + Number(c.sum_unfollows_7d || 0), 0);
+      const folNet7d = (folNew7d || folUn7d) ? (folNew7d - folUn7d) : allMetrics.reduce((s, c) => s + Number((c.delta_7d || {}).followers || 0), 0);
+      const totalViews = allMetrics.reduce((s, c) => s + Number(c.sum_views_7d || c.views || 0), 0);
+      const totalVideoViews = allMetrics.reduce((s, c) => s + Number(c.sum_video_views_7d || 0), 0);
+      const totalEngagements = allMetrics.reduce((s, c) => s + Number(c.sum_engagements_7d || 0), 0);
       const totalPosts7d = allMetrics.reduce((s, c) => s + Number(c.posts_7d || 0), 0);
-      const growingCnt = allMetrics.filter(c => c.health === 'growing').length;
       const underPostingCnt = allMetrics.filter(c => c.health === 'under_posting').length;
-      const trackedCnt = allMetrics.filter(c => c.has_metrics).length;
 
       const HEALTH_META = {
         growing: { cls: 'growing', label: '🟢 Đang tăng' },
@@ -4401,24 +4378,24 @@ const $ = id => document.getElementById(id);
 
           <div class="home-kpi-grid">
             <div class="home-kpi-card">
-              <div class="kpi-top"><span>TỔNG FOLLOWERS CÁC PAGE</span><i data-lucide="users" style="color:#60a5fa;"></i></div>
-              <div class="kpi-val" style="color:#60a5fa;">${_fmtMetricNum(totalFollowers)}</div>
-              <div class="kpi-sub">7 ngày qua: ${_renderDeltaBadge(folDelta7d)}</div>
-            </div>
-            <div class="home-kpi-card">
-              <div class="kpi-top"><span>VIEWS / TIẾP CẬN GẦN ĐÂY</span><i data-lucide="eye" style="color:#c084fc;"></i></div>
+              <div class="kpi-top"><span>LƯỢT XEM (7 NGÀY)</span><i data-lucide="eye" style="color:#a855f7;"></i></div>
               <div class="kpi-val" style="color:#c084fc;">${_fmtMetricNum(totalViews)}</div>
-              <div class="kpi-sub">7 ngày qua: ${_renderDeltaBadge(viewsDelta7d)}</div>
+              <div class="kpi-sub">Video 3s: <strong style="color:#38bdf8;">${_fmtMetricNum(totalVideoViews)}</strong></div>
             </div>
             <div class="home-kpi-card">
-              <div class="kpi-top"><span>TẦN SUẤT LÊN SÓNG (7 NGÀY)</span><i data-lucide="send" style="color:#34d399;"></i></div>
-              <div class="kpi-val" style="color:#34d399;">${totalPosts7d} bài</div>
-              <div class="kpi-sub">${growingCnt} kênh đang tăng trưởng tốt</div>
+              <div class="kpi-top"><span>LƯỢT TƯƠNG TÁC (7 NGÀY)</span><i data-lucide="heart" style="color:#34d399;"></i></div>
+              <div class="kpi-val" style="color:#34d399;">${_fmtMetricNum(totalEngagements)}</div>
+              <div class="kpi-sub">Nhịp lên sóng: <b>${totalPosts7d} bài</b> / 7 ngày</div>
             </div>
             <div class="home-kpi-card">
-              <div class="kpi-top"><span>CẢNH BÁO KÊNH CHẬM BÀI</span><i data-lucide="activity" style="color:${underPostingCnt ? '#fbbf24' : '#34d399'};"></i></div>
-              <div class="kpi-val" style="color:${underPostingCnt ? '#fbbf24' : '#34d399'};">${underPostingCnt} kênh</div>
-              <div class="kpi-sub">${underPostingCnt ? 'Đăng < 2 bài trong 7 ngày qua' : 'Tất cả kênh đều giữ nhịp tốt'}</div>
+              <div class="kpi-top"><span>LƯỢT THEO DÕI</span><i data-lucide="users" style="color:#60a5fa;"></i></div>
+              <div class="kpi-val" style="color:#60a5fa;">${_fmtMetricNum(totalFollowers)}</div>
+              <div class="kpi-sub">7 ngày: ${_renderDeltaBadge(folNet7d)} ${folNew7d ? `(+${folNew7d} / -${folUn7d})` : ''}</div>
+            </div>
+            <div class="home-kpi-card">
+              <div class="kpi-top"><span>SỨC KHỎE PAGE</span><i data-lucide="activity" style="color:${underPostingCnt ? '#fbbf24' : '#34d399'};"></i></div>
+              <div class="kpi-val" style="color:${underPostingCnt ? '#fbbf24' : '#34d399'};">${underPostingCnt ? `${underPostingCnt} Page chậm` : 'Đều bài'}</div>
+              <div class="kpi-sub">${underPostingCnt ? 'Đăng < 2 bài trong 7 ngày' : 'Tất cả Page đều giữ nhịp tốt'}</div>
             </div>
           </div>
 

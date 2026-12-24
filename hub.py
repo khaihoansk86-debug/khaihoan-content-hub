@@ -4747,6 +4747,37 @@ def get_channel_metrics_dashboard(profile_id: str = "", days: int = 14, db_path:
             tot_delta_flw_7d += d7_flw
             tot_delta_views_7d += d7_vws
 
+            sum_views_7d = sum(int(s["views"]) for s in series if s["snapshot_date"] >= d7_str)
+            hist_items = []
+            sum_vv_7d = 0
+            sum_eng_7d = 0
+            sum_fol_7d = 0
+            sum_unfol_7d = 0
+            for s in series[-days:]:
+                try:
+                    ex = json.loads(s["extra_json"] or "{}") if "extra_json" in s.keys() else {}
+                except Exception:
+                    ex = {}
+                vv = int(ex.get("video_views") or 0)
+                eng = int(s["engagement"] or ex.get("engagements") or 0) if "engagement" in s.keys() else int(ex.get("engagements") or 0)
+                fol = int(ex.get("follows") or 0)
+                unfol = int(ex.get("unfollows") or 0)
+                if s["snapshot_date"] >= d7_str:
+                    sum_vv_7d += vv
+                    sum_eng_7d += eng
+                    sum_fol_7d += fol
+                    sum_unfol_7d += unfol
+                hist_items.append({
+                    "date": s["snapshot_date"],
+                    "followers": int(s["followers"]),
+                    "views": int(s["views"]),
+                    "likes": int(s["likes"]),
+                    "video_views": vv,
+                    "engagements": eng,
+                    "follows": fol,
+                    "unfollows": unfol,
+                })
+
             channel_cards.append({
                 "profile_id": pid,
                 "profile_name": pr["name"],
@@ -4762,8 +4793,13 @@ def get_channel_metrics_dashboard(profile_id: str = "", days: int = 14, db_path:
                 "is_chrome_online": bool(matched_dev and matched_dev.get("is_online")),
                 "has_metrics": bool(latest),
                 "followers": flw,
-                "views": vws,
+                "views": sum_views_7d if (ch.get("platform") == "fb" and sum_views_7d > 0) else vws,
                 "likes": lks,
+                "sum_views_7d": sum_views_7d,
+                "sum_video_views_7d": sum_vv_7d,
+                "sum_engagements_7d": sum_eng_7d,
+                "sum_follows_7d": sum_fol_7d,
+                "sum_unfollows_7d": sum_unfol_7d,
                 "delta_1d_followers": d1_flw,
                 "delta_1d_views": d1_vws,
                 "delta_7d_followers": d7_flw,
@@ -4777,10 +4813,7 @@ def get_channel_metrics_dashboard(profile_id: str = "", days: int = 14, db_path:
                 "latest_date": latest["snapshot_date"] if latest else "",
                 "last_snapshot_date": latest["snapshot_date"] if latest else "",
                 "updated_at": latest["updated_at"] if latest else "",
-                "history": [
-                    {"date": s["snapshot_date"], "followers": int(s["followers"]), "views": int(s["views"]), "likes": int(s["likes"])}
-                    for s in series[-days:]
-                ],
+                "history": hist_items,
             })
 
     return {
@@ -5864,28 +5897,47 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                     )
                     flw = int(info.get("followers_count") or 0)
                     lks = int(info.get("fan_count") or 0)
-                    page_views = 0
-                    try:
-                        ins = _graph_api_request(
-                            f"https://graph.facebook.com/v25.0/{page_id}/insights",
-                            method="GET",
-                            form_fields={"metric": "page_impressions_unique", "period": "day", "access_token": tok},
-                        )
-                        for m_item in (ins.get("data") or []):
-                            vals = m_item.get("values") or []
-                            if vals:
-                                page_views = int(vals[-1].get("value") or 0)
-                                break
-                    except Exception:
-                        pass
+                    since_str = (dt.date.today() - dt.timedelta(days=28)).isoformat()
+                    daily_map: dict[str, dict[str, int]] = {}
+                    for m_name, key_name in (
+                        ("page_media_view", "views"),
+                        ("page_video_views", "video_views"),
+                        ("page_post_engagements", "engagements"),
+                        ("page_daily_follows_unique", "follows"),
+                        ("page_daily_unfollows_unique", "unfollows"),
+                    ):
+                        try:
+                            ins = _graph_api_request(
+                                f"https://graph.facebook.com/v25.0/{page_id}/insights",
+                                method="GET",
+                                form_fields={
+                                    "metric": m_name,
+                                    "period": "day",
+                                    "since": since_str,
+                                    "until": today_str,
+                                    "access_token": tok,
+                                },
+                            )
+                            for m_item in (ins.get("data") or []):
+                                for v_row in (m_item.get("values") or []):
+                                    d_key = str(v_row.get("end_time") or "")[:10]
+                                    if len(d_key) == 10 and isinstance(v_row.get("value"), (int, float)):
+                                        bucket = daily_map.setdefault(d_key, {})
+                                        bucket[key_name] = int(v_row.get("value") or 0)
+                        except Exception:
+                            pass
 
-                    # Sync per-post engagement (reactions + comments + shares) for matched Hub posts
+                    # Sync per-post views + clicks + engagement for matched Hub posts
                     posts_updated = 0
                     try:
                         feed = _graph_api_request(
                             f"https://graph.facebook.com/v25.0/{page_id}/published_posts",
                             method="GET",
-                            form_fields={"fields": "id,shares,reactions.summary(total_count),comments.summary(total_count)", "limit": "15", "access_token": tok},
+                            form_fields={
+                                "fields": "id,shares,reactions.summary(total_count),comments.summary(total_count),insights.metric(post_media_view,post_clicks)",
+                                "limit": "30",
+                                "access_token": tok,
+                            },
                         )
                         p_rows = db.execute(
                             "SELECT id, post_url, platform_meta_json FROM posts WHERE profile_id=? AND platform='fb' AND status='posted' AND COALESCE(deleted_at,'')=''",
@@ -5898,12 +5950,19 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                             reacts = int(((fp.get("reactions") or {}).get("summary") or {}).get("total_count") or 0)
                             cmts = int(((fp.get("comments") or {}).get("summary") or {}).get("total_count") or 0)
                             shrs = int((fp.get("shares") or {}).get("count") or 0)
+                            p_ins = {
+                                str(x.get("name") or ""): int(((x.get("values") or [{}])[0].get("value") or 0))
+                                for x in ((fp.get("insights") or {}).get("data") or [])
+                                if isinstance(((x.get("values") or [{}])[0].get("value")), (int, float))
+                            }
                             for pr in p_rows:
                                 try:
                                     pm = json.loads(pr["platform_meta_json"] or "{}")
                                 except Exception:
                                     pm = {}
                                 if pm.get("fb_graph_post_id") == fb_pid or (fb_pid in str(pr["post_url"] or "")):
+                                    pm["metrics_views"] = p_ins.get("post_media_view", int(pm.get("metrics_views") or 0))
+                                    pm["metrics_clicks"] = p_ins.get("post_clicks", int(pm.get("metrics_clicks") or 0))
                                     pm["metrics_likes"] = reacts
                                     pm["metrics_replies"] = cmts
                                     pm["metrics_reposts"] = shrs
@@ -5913,11 +5972,41 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                     except Exception:
                         pass
 
+                    ch_name = ch.get("name") or info.get("name") or page_id
+                    if daily_map:
+                        for d_key, vals in sorted(daily_map.items()):
+                            _upsert_daily_metric_row(
+                                db, d_key, pid, ch["id"], ch_name,
+                                "fb", "graph_api",
+                                flw if d_key == today_str else 0,
+                                vals.get("views", 0),
+                                lks if d_key == today_str else 0,
+                                engagement=vals.get("engagements", 0),
+                                extra={
+                                    "source": "graph_api",
+                                    "video_views": vals.get("video_views", 0),
+                                    "engagements": vals.get("engagements", 0),
+                                    "follows": vals.get("follows", 0),
+                                    "unfollows": vals.get("unfollows", 0),
+                                    **({"posts_updated": posts_updated} if d_key == today_str else {}),
+                                },
+                            )
+                    today_vals = daily_map.get(today_str, {})
                     _upsert_daily_metric_row(
-                        db, today_str, pid, ch["id"], ch.get("name") or info.get("name") or page_id,
-                        "fb", "graph_api", flw, page_views, lks, extra={"source": "graph_api", "posts_updated": posts_updated},
+                        db, today_str, pid, ch["id"], ch_name,
+                        "fb", "graph_api", flw, today_vals.get("views", 0), lks,
+                        engagement=today_vals.get("engagements", 0),
+                        extra={
+                            "source": "graph_api",
+                            "video_views": today_vals.get("video_views", 0),
+                            "engagements": today_vals.get("engagements", 0),
+                            "follows": today_vals.get("follows", 0),
+                            "unfollows": today_vals.get("unfollows", 0),
+                            "posts_updated": posts_updated,
+                        },
                     )
-                    synced.append({"channel_id": ch["id"], "name": ch.get("name", ""), "followers": flw, "views": page_views, "likes": lks, "posts_updated": posts_updated})
+                    sum_v_7d = sum(v.get("views", 0) for dk, v in daily_map.items() if dk >= (dt.date.today() - dt.timedelta(days=7)).isoformat())
+                    synced.append({"channel_id": ch["id"], "name": ch.get("name", ""), "followers": flw, "views": sum_v_7d, "likes": lks, "posts_updated": posts_updated})
                 except Exception as exc:
                     errors.append({"channel_id": ch["id"], "name": ch.get("name", ""), "error": str(exc)})
     return {"ok": True, "profile_id": profile_id or "all", "synced_count": len(synced), "synced": synced, "errors": errors}
