@@ -577,6 +577,11 @@ def get_db(db_path: Path = DB_PATH):
         shopee_hub.init_shopee_tables(conn)
     except Exception:
         pass
+    try:
+        import ops_notion_bridge
+        ops_notion_bridge.init_ops_campaign_tables(conn)
+    except Exception:
+        pass
     _seed_default_platform_skills(conn)
     _seed_default_knowledge(conn)
     _backfill_ref_codes(conn)

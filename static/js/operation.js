@@ -241,14 +241,11 @@ async function renderOperationHubView() {
             <div class="db-tab ${OPS_SUBTAB === 'products' ? 'active' : ''}" onclick="switchOpsSubTab('products')">
               <i data-lucide="package"></i> Lên SP Web (${(OPS_CACHE.products || []).length})
             </div>
-            <div class="db-tab ${OPS_SUBTAB === 'shopee' ? 'active' : ''}" onclick="switchOpsSubTab('shopee')">
-              <i data-lucide="shopping-bag"></i> Shopee Hub ${st.shopee_returns_pending ? `<span style="margin-left:4px;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(239,68,68,0.2);color:#fca5a5;">${st.shopee_returns_pending}</span>` : ''}
-            </div>
             <div class="db-tab ${OPS_SUBTAB === 'campaigns' ? 'active' : ''}" onclick="switchOpsSubTab('campaigns')">
               <i data-lucide="bar-chart-3"></i> Traffic · Seeding · GAds (${(OPS_CACHE.campaigns || []).length})
             </div>
-            <div class="db-tab ${OPS_SUBTAB === 'keyword_tool' ? 'active' : ''}" onclick="switchOpsSubTab('keyword_tool')">
-              <i data-lucide="search-code"></i> Tool Từ Khóa Shopee
+            <div class="db-tab" onclick="switchHubPillar('shopee')" title="Mở tab lớn Shopee riêng biệt">
+              <i data-lucide="shopping-bag" style="color:#fb923c;"></i> Shopee Hub ↗
             </div>
           </div>
           ${hideKpiAndPick ? '' : `

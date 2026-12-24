@@ -504,7 +504,17 @@ def can_edit_post_status(user: dict[str, Any], new_status: str) -> bool:
 # Integration Access Tokens (API Keys for POS, Zalo, n8n, External Tools)
 # ---------------------------------------------------------------------------
 
-VALID_API_SCOPES = ("content:read", "content:write", "dev:read", "dev:write", "admin")
+VALID_API_SCOPES = (
+    "content:read",
+    "content:write",
+    "ops:read",
+    "ops:write",
+    "shopee:read",
+    "shopee:write",
+    "dev:read",
+    "dev:write",
+    "admin",
+)
 
 
 def _hash_api_token(raw_token: str) -> str:
@@ -635,12 +645,11 @@ def authenticate_api_token(conn: sqlite3.Connection, raw_token: str) -> dict[str
     else:
         if "content:read" in scopes or "content:write" in scopes:
             tabs.append("content")
+        if any(s in scopes for s in ("ops:read", "ops:write", "shopee:read", "shopee:write")):
             tabs.append("operation")
         if "dev:read" in scopes or "dev:write" in scopes:
             tabs.append("dev")
-            if "operation" not in tabs:
-                tabs.append("operation")
-    role = "admin" if "admin" in scopes else ("manager" if "content:write" in scopes else "content")
+    role = "admin" if "admin" in scopes else ("manager" if any(s in scopes for s in ("content:write", "ops:write", "shopee:write")) else "content")
     return {
         "id": f"api_{row['id']}",
         "username": f"api:{row['name']}",
@@ -661,21 +670,64 @@ def check_api_token_request(user: dict[str, Any], method: str, path: str) -> tup
     scopes = set(user.get("api_scopes") or [])
     if "admin" in scopes:
         return True, ""
-    is_write = method.upper() in ("POST", "PATCH", "PUT", "DELETE")
-    if path.startswith("/api/admin") or path.startswith("/api/users") or path.startswith("/api/logs"):
-        return False, "Access Token không có quyền 'admin' để truy cập quản trị."
-    if path.startswith("/api/notes"):
-        return False, "Access Token không được phép truy cập Ghi chú cá nhân."
+
+    m = method.upper()
+    is_write = m in ("POST", "PATCH", "PUT", "DELETE")
+
+    # 1. Self-documenting Agent rules endpoint is always readable by any valid token
+    if path == "/api/agent/rules" and m == "GET":
+        return True, ""
+
+    # 2. Hard-lock admin, user management, tokens, logs, private notes, system config, and bulk imports
+    blocked_prefixes = (
+        "/api/admin",
+        "/api/users",
+        "/api/logs",
+        "/api/tokens",
+        "/api/zalo",
+        "/api/git",
+        "/api/meta",
+        "/api/kit",
+        "/api/download",
+        "/api/notes",
+        "/api/operation/import-notion",
+        "/api/shopee/import-notion",
+    )
+    if any(path.startswith(p) for p in blocked_prefixes):
+        return False, "Access Token chỉ được phép thao tác dữ liệu bảng — bị khóa quyền quản trị/cấu hình hệ thống."
+
+    # 3. Hard-lock structural mutations (cannot alter Shop/Profile structure, Skills, or Knowledge categories)
+    if is_write and any(path.startswith(p) for p in ("/api/profiles", "/api/skills", "/api/knowledge/categories")):
+        return False, "Access Token không được thay đổi cấu trúc dự án/kênh/skill (chỉ được sửa dữ liệu bản ghi)."
+
+    # 4. Prevent accidental record deletion by non-admin agents (Notion-safe data rule: insert/update only)
+    if m == "DELETE":
+        return False, "Access Token chế độ dữ liệu không cho phép xóa bản ghi (DELETE). Hãy đổi trạng thái thay vì xóa."
+
+    # 5. Scoped routing by domain
+    if path.startswith("/api/shopee"):
+        needed = "shopee:write" if is_write else "shopee:read"
+        if needed in scopes or (not is_write and "shopee:write" in scopes):
+            return True, ""
+        return False, f"Access Token thiếu quyền '{needed}' cho Shopee Hub."
+
+    if path.startswith("/api/operation"):
+        needed = "ops:write" if is_write else "ops:read"
+        if needed in scopes or (not is_write and "ops:write" in scopes):
+            return True, ""
+        return False, f"Access Token thiếu quyền '{needed}' cho Operation Hub."
+
     if path.startswith("/api/dev"):
         needed = "dev:write" if is_write else "dev:read"
         if needed in scopes or (not is_write and "dev:write" in scopes):
             return True, ""
         return False, f"Access Token thiếu quyền '{needed}' cho mục Dev & IT."
-    # Default: Content Hub endpoints (/api/state, /api/posts, /api/profiles, /api/media, /api/messages, /api/eagle)
+
+    # Default: Content Hub data endpoints (/api/state, /api/posts, /api/media, /api/messages, /api/eagle)
     needed = "content:write" if is_write else "content:read"
     if needed in scopes or (not is_write and "content:write" in scopes):
         return True, ""
-    return False, f"Access Token thiếu quyền '{needed}' cho thao tác {method.upper()} {path}."
+    return False, f"Access Token thiếu quyền '{needed}' cho thao tác {m} {path}."
 
 
 # ---------------------------------------------------------------------------

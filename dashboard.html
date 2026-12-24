@@ -168,7 +168,7 @@
       </div>
 
       <!-- SUPPORT TAB SIDEBAR: PHỐI HỢP & LÊN SÀN (OPERATION) -->
-      <div id="sidebarOpsSection" style="display:none;flex-direction:column;gap:18px;">
+      <div id="sidebarOpsSection" style="display:none;flex-direction:column;gap:14px;">
         <div>
           <div class="sidebar-section-label"><span>LUỒNG PHỐI HỢP</span></div>
           <div style="display:flex;flex-direction:column;gap:2px;">
@@ -182,69 +182,83 @@
               <span>Ads Facebook</span>
               <span class="count" id="countOpsAdsFb" style="color:#60a5fa;">0</span>
             </div>
-            <div class="nav-item" id="opsNavProductsAll" onclick="selectOpsNav('products', '', '')">
-              <i data-lucide="package-check"></i>
-              <span>Sản phẩm lên Web</span>
-            </div>
             <div class="nav-item" id="opsNavCampaigns" onclick="selectOpsNav('campaigns', '', '')">
               <i data-lucide="bar-chart-3"></i>
               <span>Traffic · Seeding · Google Ads</span>
             </div>
           </div>
         </div>
+
+        <!-- COLLAPSIBLE TREE: SẢN PHẨM LÊN WEB -->
         <div>
-          <div class="sidebar-section-label"><span>KÊNH BÁN HÀNG</span></div>
-          <div id="sidebarOpsChannelsList" style="display:flex;flex-direction:column;gap:2px;"></div>
+          <div class="sb-tree-item" id="opsNavProductsAll" onclick="selectOpsNav('products', '', '')">
+            <span class="sb-tree-caret" onclick="toggleOpsTree('web', event)">▾</span>
+            <span>🌐</span>
+            <span style="flex:1;font-weight:600;">Sản phẩm lên Web</span>
+          </div>
+          <div id="opsTreeBranch_web" class="sb-tree-branch">
+            <div id="sidebarOpsChannelsList" style="display:flex;flex-direction:column;gap:2px;"></div>
+          </div>
+        </div>
+
+        <!-- COLLAPSIBLE TREE: SHOPEE (1 TAB DUY NHẤT XỔ SƠ ĐỒ CÂY) -->
+        <div>
+          <div class="sb-tree-item" id="opsNavShopeeRoot" onclick="selectShopeeNav('products', '')">
+            <span class="sb-tree-caret" onclick="toggleOpsTree('shopee_ops', event)">▾</span>
+            <span>🛒</span>
+            <span style="flex:1;font-weight:600;">Shopee</span>
+            <span class="sb-cnt-badge" id="countOpsShopeeBadge" style="color:#fca5a5;">0</span>
+          </div>
+          <div id="opsTreeBranch_shopee_ops" class="sb-tree-branch">
+            <div class="sb-tree-subitem" onclick="selectShopeeNav('products', '')"><span>📦</span><span>Sản phẩm</span></div>
+            <div class="sb-tree-subitem" onclick="selectShopeeNav('insights', '')"><span>💡</span><span>Insight sản phẩm</span></div>
+            <div class="sb-tree-subitem" onclick="selectShopeeNav('returns', '')"><span>🔄</span><span>Hoàn huỷ đơn</span></div>
+            <div class="sb-tree-subitem" onclick="selectShopeeNav('inventory', '')"><span>📊</span><span>Kho sản phẩm</span></div>
+            <div class="sb-tree-subitem" onclick="selectShopeeNav('replacements', '')"><span>🔁</span><span>SP Thay thế</span></div>
+            <div class="sb-tree-subitem" onclick="selectShopeeNav('keyword_tool', '')"><span>🔍</span><span>Từ khóa Shopee</span></div>
+          </div>
         </div>
       </div>
 
-      <!-- PRIMARY TAB SIDEBAR: SHOPEE HUB -->
-      <div id="sidebarShopeeSection" style="display:none;flex-direction:column;gap:18px;">
+      <!-- PRIMARY TAB SIDEBAR: SHOPEE HUB (1 CÂY DUY NHẤT XỔ XUỐNG) -->
+      <div id="sidebarShopeeSection" style="display:none;flex-direction:column;gap:12px;">
         <div>
-          <div class="sidebar-section-label"><span>NGHIỆP VỤ SHOPEE</span></div>
-          <div style="display:flex;flex-direction:column;gap:2px;">
-            <div class="nav-item" id="spNav_products" onclick="selectShopeeNav('products', '')">
-              <i data-lucide="layers"></i>
-              <span>Sản phẩm gốc</span>
-              <span class="count" id="countSpProducts">0</span>
-            </div>
-            <div class="nav-item" id="spNav_insights" onclick="selectShopeeNav('insights', '')">
-              <i data-lucide="sparkles"></i>
-              <span>Insight sản phẩm</span>
-              <span class="count" id="countSpInsights">0</span>
-            </div>
-            <div class="nav-item" id="spNav_returns" onclick="selectShopeeNav('returns', '')">
-              <i data-lucide="rotate-ccw"></i>
-              <span>Hoàn huỷ đơn</span>
-              <span class="count" id="countShopeeReturnsPending" style="color:#fca5a5;">0</span>
-            </div>
-            <div class="nav-item" id="spNav_inventory" onclick="selectShopeeNav('inventory', '')">
-              <i data-lucide="boxes"></i>
-              <span>Kho sản phẩm</span>
-              <span class="count" id="countSpInventory">0</span>
-            </div>
-            <div class="nav-item" id="spNav_replacements" onclick="selectShopeeNav('replacements', '')">
-              <i data-lucide="repeat"></i>
-              <span>SP Thay thế</span>
-              <span class="count" id="countSpReplacements">0</span>
-            </div>
-            <div class="nav-item" id="spNav_keyword_tool" onclick="selectShopeeNav('keyword_tool', '')">
-              <i data-lucide="search-code"></i>
-              <span>Từ khóa Shopee</span>
-            </div>
+          <div class="sb-tree-item active" id="spNav_root" onclick="selectShopeeNav('products', '')">
+            <span class="sb-tree-caret" onclick="toggleOpsTree('shopee_main', event)">▾</span>
+            <span>🛒</span>
+            <span style="flex:1;font-weight:700;">Shopee Hub</span>
+            <span class="sb-cnt-badge" id="countShopeeReturnsPending" style="color:#fca5a5;">0</span>
           </div>
-        </div>
-        <div>
-          <div class="sidebar-section-label"><span>LỌC NHANH THEO SHOP</span></div>
-          <div style="display:flex;flex-direction:column;gap:2px;">
-            <div class="sb-tree-item" id="spShopNav_dermaskin86" onclick="selectShopeeNav('insights', 'dermaskin86')">
-              <span class="sb-tree-caret">·</span><span>🛍️</span><span>dermaskin86 (Chính)</span>
+          <div id="opsTreeBranch_shopee_main" class="sb-tree-branch">
+            <div class="sb-tree-subitem" id="spNav_products" onclick="selectShopeeNav('products', '')">
+              <span>📦</span><span style="flex:1;">Sản phẩm</span><span class="sb-cnt-badge" id="countSpProducts">0</span>
             </div>
-            <div class="sb-tree-item" id="spShopNav_btderma_86" onclick="selectShopeeNav('insights', 'btderma.86')">
-              <span class="sb-tree-caret">·</span><span>🛍️</span><span>btderma.86 (Backup)</span>
+            <div class="sb-tree-subitem" id="spNav_insights" onclick="selectShopeeNav('insights', '')">
+              <span class="sb-tree-caret" onclick="toggleOpsTree('shopee_shops', event)">▾</span>
+              <span>💡</span><span style="flex:1;">Insight sản phẩm</span><span class="sb-cnt-badge" id="countSpInsights">0</span>
             </div>
-            <div class="sb-tree-item" id="spShopNav_daily_house" onclick="selectShopeeNav('insights', 'daily_house')">
-              <span class="sb-tree-caret">·</span><span>🛍️</span><span>daily house</span>
+            <div id="opsTreeBranch_shopee_shops" class="sb-tree-branch" style="margin-left:14px;">
+              <div class="sb-tree-subitem" id="spShopNav_dermaskin86" onclick="selectShopeeNav('insights', 'dermaskin86')">
+                <span>🛍️</span><span>dermaskin86 (Chính)</span>
+              </div>
+              <div class="sb-tree-subitem" id="spShopNav_btderma_86" onclick="selectShopeeNav('insights', 'btderma.86')">
+                <span>🛍️</span><span>btderma.86 (Backup)</span>
+              </div>
+              <div class="sb-tree-subitem" id="spShopNav_daily_house" onclick="selectShopeeNav('insights', 'daily_house')">
+                <span>🛍️</span><span>daily house</span>
+              </div>
+            </div>
+            <div class="sb-tree-subitem" id="spNav_returns" onclick="selectShopeeNav('returns', '')">
+              <span>🔄</span><span style="flex:1;">Hoàn huỷ đơn</span><span class="sb-cnt-badge" id="countSpReturns" style="color:#fca5a5;">0</span>
+            </div>
+            <div class="sb-tree-subitem" id="spNav_inventory" onclick="selectShopeeNav('inventory', '')">
+              <span>📊</span><span style="flex:1;">Kho sản phẩm</span><span class="sb-cnt-badge" id="countSpInventory">0</span>
+            </div>
+            <div class="sb-tree-subitem" id="spNav_replacements" onclick="selectShopeeNav('replacements', '')">
+              <span>🔁</span><span style="flex:1;">SP Thay thế</span><span class="sb-cnt-badge" id="countSpReplacements">0</span>
+            </div>
+            <div class="sb-tree-subitem" id="spNav_keyword_tool" onclick="selectShopeeNav('keyword_tool', '')">
+              <span>🔍</span><span style="flex:1;">Từ khóa Shopee</span>
             </div>
           </div>
         </div>
@@ -1564,8 +1578,8 @@
   <script src="/static/js/core_content.js?v=12.5"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=11.3"></script>
-  <script src="/static/js/operation.js?v=12.4"></script>
-  <script src="/static/js/shopee_hub.js?v=3.0"></script>
+  <script src="/static/js/operation.js?v=12.5"></script>
+  <script src="/static/js/shopee_hub.js?v=3.1"></script>
   <script src="/static/js/dev.js?v=8.0"></script>
   <script src="/static/js/admin.js?v=11.1"></script>
   <script src="/static/js/notes.js?v=11.0"></script>

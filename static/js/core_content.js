@@ -386,6 +386,15 @@ const $ = id => document.getElementById(id);
       selectWorkspaceView('shopee', true);
     };
 
+    window.toggleOpsTree = (key, ev) => {
+      if (ev) ev.stopPropagation();
+      const br = $(`opsTreeBranch_${key}`);
+      if (!br) return;
+      const isHidden = br.style.display === 'none';
+      br.style.display = isHidden ? '' : 'none';
+      if (ev && ev.currentTarget) ev.currentTarget.textContent = isHidden ? '▾' : '▸';
+    };
+
     window.toggleSidebarSection = secKey => {
       if (SB_COLLAPSED_SECTIONS.has(secKey)) SB_COLLAPSED_SECTIONS.delete(secKey);
       else SB_COLLAPSED_SECTIONS.add(secKey);
@@ -640,20 +649,21 @@ const $ = id => document.getElementById(id);
         }).join('');
       }
 
-      // Render Operation Sidebar Channels
+      // Render Operation Sidebar Channels (Web only — Shopee has its own unified tree)
       if ($('sidebarOpsChannelsList') && typeof OPS_CHANNEL_META !== 'undefined') {
         const curSub = typeof OPS_SUBTAB !== 'undefined' ? OPS_SUBTAB : 'handoff';
         const curCh = typeof OPS_FILTERS !== 'undefined' ? OPS_FILTERS.channel : '';
         if ($('opsNavHandoffAll')) $('opsNavHandoffAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'handoff');
         if ($('opsNavAdsFb')) $('opsNavAdsFb').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'ads_fb');
-        if ($('opsNavKeywordTool')) $('opsNavKeywordTool').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'keyword_tool');
+        if ($('opsNavCampaigns')) $('opsNavCampaigns').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'campaigns');
         if ($('opsNavProductsAll')) $('opsNavProductsAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'products' && !curCh);
-        $('sidebarOpsChannelsList').innerHTML = Object.entries(OPS_CHANNEL_META).map(([chKey, meta]) => {
+        if ($('countOpsShopeeBadge') && STATE.ops_stats) $('countOpsShopeeBadge').textContent = STATE.ops_stats.shopee_returns_pending || 0;
+        const webChannels = Object.entries(OPS_CHANNEL_META).filter(([k]) => k.startsWith('web_'));
+        $('sidebarOpsChannelsList').innerHTML = webChannels.map(([chKey, meta]) => {
           const act = CURRENT_PAGE === 'operation' && curSub === 'products' && curCh === chKey;
           return `
-            <div class="sb-tree-item ${act ? 'active' : ''}" onclick="selectOpsNav('products', '', '${esc(chKey)}')">
-              <span class="sb-tree-caret">·</span>
-              <span>🛍️</span>
+            <div class="sb-tree-subitem ${act ? 'active' : ''}" onclick="selectOpsNav('products', '', '${esc(chKey)}')">
+              <span>🌐</span>
               <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(meta.label)}</span>
             </div>
           `;
