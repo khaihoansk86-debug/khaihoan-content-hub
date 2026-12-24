@@ -2447,7 +2447,7 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
         "all_profiles_admin": all_profiles if auth.can_manage_users(user) else [],
         "devices": devices,
         "telemetry": _filter_telemetry_for_user(user, hub.get_telemetry_report()) if has_content else {},
-        "channel_metrics": _filter_channel_metrics_for_user(user, hub.get_channel_metrics_dashboard(days=14)) if has_content else {},
+        "channel_metrics": _filter_channel_metrics_for_user(user, hub.get_channel_metrics_dashboard(days=56)) if has_content else {},
         "threads_inbox": _filter_threads_inbox_for_user(user, hub.get_threads_inbox_summary()) if has_content else {},
         "notifications": hub.list_hub_notifications(
             limit=35,

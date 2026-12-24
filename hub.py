@@ -4750,21 +4750,36 @@ def get_channel_metrics_dashboard(profile_id: str = "", days: int = 14, db_path:
             sum_views_7d = sum(int(s["views"]) for s in series if s["snapshot_date"] >= d7_str)
             hist_items = []
             sum_vv_7d = 0
+            sum_vtime_7d = 0
+            sum_visits_7d = 0
             sum_eng_7d = 0
+            sum_clicks_7d = 0
+            sum_inbox_7d = 0
             sum_fol_7d = 0
             sum_unfol_7d = 0
+            live_posts: list[dict[str, Any]] = []
             for s in series[-days:]:
                 try:
                     ex = json.loads(s["extra_json"] or "{}") if "extra_json" in s.keys() else {}
                 except Exception:
                     ex = {}
+                if isinstance(ex.get("live_posts"), list) and ex["live_posts"]:
+                    live_posts = ex["live_posts"]
                 vv = int(ex.get("video_views") or 0)
+                vtime = int(ex.get("video_time_ms") or 0)
+                visits = int(ex.get("page_visits") or 0)
                 eng = int(s["engagement"] or ex.get("engagements") or 0) if "engagement" in s.keys() else int(ex.get("engagements") or 0)
+                clks = int(ex.get("post_clicks") or 0)
+                inb = int(ex.get("inbox_threads") or 0)
                 fol = int(ex.get("follows") or 0)
                 unfol = int(ex.get("unfollows") or 0)
                 if s["snapshot_date"] >= d7_str:
                     sum_vv_7d += vv
+                    sum_vtime_7d += vtime
+                    sum_visits_7d += visits
                     sum_eng_7d += eng
+                    sum_clicks_7d += clks
+                    sum_inbox_7d += inb
                     sum_fol_7d += fol
                     sum_unfol_7d += unfol
                 hist_items.append({
@@ -4773,7 +4788,11 @@ def get_channel_metrics_dashboard(profile_id: str = "", days: int = 14, db_path:
                     "views": int(s["views"]),
                     "likes": int(s["likes"]),
                     "video_views": vv,
+                    "video_time_ms": vtime,
+                    "page_visits": visits,
                     "engagements": eng,
+                    "post_clicks": clks,
+                    "inbox_threads": inb,
                     "follows": fol,
                     "unfollows": unfol,
                 })
@@ -4797,9 +4816,14 @@ def get_channel_metrics_dashboard(profile_id: str = "", days: int = 14, db_path:
                 "likes": lks,
                 "sum_views_7d": sum_views_7d,
                 "sum_video_views_7d": sum_vv_7d,
+                "sum_video_time_ms_7d": sum_vtime_7d,
+                "sum_page_visits_7d": sum_visits_7d,
                 "sum_engagements_7d": sum_eng_7d,
+                "sum_post_clicks_7d": sum_clicks_7d,
+                "sum_inbox_7d": sum_inbox_7d,
                 "sum_follows_7d": sum_fol_7d,
                 "sum_unfollows_7d": sum_unfol_7d,
+                "live_posts": live_posts,
                 "delta_1d_followers": d1_flw,
                 "delta_1d_views": d1_vws,
                 "delta_7d_followers": d7_flw,
@@ -5897,11 +5921,13 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                     )
                     flw = int(info.get("followers_count") or 0)
                     lks = int(info.get("fan_count") or 0)
-                    since_str = (dt.date.today() - dt.timedelta(days=28)).isoformat()
+                    since_str = (dt.date.today() - dt.timedelta(days=56)).isoformat()
                     daily_map: dict[str, dict[str, int]] = {}
                     for m_name, key_name in (
                         ("page_media_view", "views"),
                         ("page_video_views", "video_views"),
+                        ("page_video_view_time", "video_time_ms"),
+                        ("page_views_total", "page_visits"),
                         ("page_post_engagements", "engagements"),
                         ("page_daily_follows_unique", "follows"),
                         ("page_daily_unfollows_unique", "unfollows"),
@@ -5927,22 +5953,77 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                         except Exception:
                             pass
 
-                    # Sync per-post views + clicks + engagement for matched Hub posts
+                    # Inbox conversations active by day (best effort if page token has pages_messaging / read_page_mailboxes)
+                    try:
+                        convs = _graph_api_request(
+                            f"https://graph.facebook.com/v25.0/{page_id}/conversations",
+                            method="GET",
+                            form_fields={"fields": "id,updated_time", "limit": "50", "access_token": tok},
+                        )
+                        for cv in (convs.get("data") or []):
+                            cd = str(cv.get("updated_time") or "")[:10]
+                            if len(cd) == 10 and cd >= since_str:
+                                b = daily_map.setdefault(cd, {})
+                                b["inbox_threads"] = b.get("inbox_threads", 0) + 1
+                    except Exception:
+                        pass
+
+                    # Sync per-post views + clicks + engagement AND collect top live posts/reels directly from Fanpage
                     posts_updated = 0
+                    live_posts_by_id: dict[str, dict[str, Any]] = {}
+                    p_rows = db.execute(
+                        "SELECT id, ref_code, post_url, platform_meta_json FROM posts WHERE profile_id=? AND platform='fb' AND status='posted' AND COALESCE(deleted_at,'')=''",
+                        (pid,),
+                    ).fetchall()
+
+                    try:
+                        reels = _graph_api_request(
+                            f"https://graph.facebook.com/v25.0/{page_id}/video_reels",
+                            method="GET",
+                            form_fields={
+                                "fields": "id,description,created_time,permalink_url,views,likes.summary(total_count),comments.summary(total_count)",
+                                "limit": "25",
+                                "access_token": tok,
+                            },
+                        )
+                        for rl in (reels.get("data") or []):
+                            rid = str(rl.get("id") or "")
+                            if not rid:
+                                continue
+                            r_views = int(rl.get("views") or 0)
+                            r_likes = int(((rl.get("likes") or {}).get("summary") or {}).get("total_count") or 0)
+                            r_cmts = int(((rl.get("comments") or {}).get("summary") or {}).get("total_count") or 0)
+                            r_url = str(rl.get("permalink_url") or "")
+                            if r_url and not r_url.startswith("http"):
+                                r_url = f"https://www.facebook.com{r_url}"
+                            desc = re.sub(r"\s+", " ", str(rl.get("description") or "")).strip()
+                            live_posts_by_id[rid] = {
+                                "fb_post_id": rid,
+                                "hub_post_id": "",
+                                "ref_code": "",
+                                "format": "video_reels",
+                                "created_date": str(rl.get("created_time") or "")[:10],
+                                "title": desc[:110] or "Facebook Reel",
+                                "permalink_url": r_url,
+                                "views": r_views,
+                                "clicks": 0,
+                                "likes": r_likes,
+                                "comments": r_cmts,
+                                "shares": 0,
+                            }
+                    except Exception:
+                        pass
+
                     try:
                         feed = _graph_api_request(
                             f"https://graph.facebook.com/v25.0/{page_id}/published_posts",
                             method="GET",
                             form_fields={
-                                "fields": "id,shares,reactions.summary(total_count),comments.summary(total_count),insights.metric(post_media_view,post_clicks)",
+                                "fields": "id,message,created_time,permalink_url,shares,reactions.summary(total_count),comments.summary(total_count),insights.metric(post_media_view,post_clicks)",
                                 "limit": "30",
                                 "access_token": tok,
                             },
                         )
-                        p_rows = db.execute(
-                            "SELECT id, post_url, platform_meta_json FROM posts WHERE profile_id=? AND platform='fb' AND status='posted' AND COALESCE(deleted_at,'')=''",
-                            (pid,),
-                        ).fetchall()
                         for fp in (feed.get("data") or []):
                             fb_pid = str(fp.get("id") or "")
                             if not fb_pid:
@@ -5955,22 +6036,65 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                                 for x in ((fp.get("insights") or {}).get("data") or [])
                                 if isinstance(((x.get("values") or [{}])[0].get("value")), (int, float))
                             }
+                            p_views = p_ins.get("post_media_view", 0)
+                            p_clicks = p_ins.get("post_clicks", 0)
+                            c_date = str(fp.get("created_time") or "")[:10]
+                            if len(c_date) == 10 and c_date >= since_str and p_clicks > 0:
+                                b = daily_map.setdefault(c_date, {})
+                                b["post_clicks"] = b.get("post_clicks", 0) + p_clicks
+                            msg = re.sub(r"\s+", " ", str(fp.get("message") or "")).strip()
+                            p_url = str(fp.get("permalink_url") or "")
+                            is_reel_url = "/reel/" in p_url
+                            matched_hub_id = ""
+                            matched_ref = ""
                             for pr in p_rows:
                                 try:
                                     pm = json.loads(pr["platform_meta_json"] or "{}")
                                 except Exception:
                                     pm = {}
                                 if pm.get("fb_graph_post_id") == fb_pid or (fb_pid in str(pr["post_url"] or "")):
-                                    pm["metrics_views"] = p_ins.get("post_media_view", int(pm.get("metrics_views") or 0))
-                                    pm["metrics_clicks"] = p_ins.get("post_clicks", int(pm.get("metrics_clicks") or 0))
+                                    matched_hub_id = pr["id"]
+                                    matched_ref = pr["ref_code"] or ""
+                                    pm["metrics_views"] = max(p_views, int(pm.get("metrics_views") or 0))
+                                    pm["metrics_clicks"] = max(p_clicks, int(pm.get("metrics_clicks") or 0))
                                     pm["metrics_likes"] = reacts
                                     pm["metrics_replies"] = cmts
                                     pm["metrics_reposts"] = shrs
                                     pm["metrics_updated_at"] = now_iso
                                     db.execute("UPDATE posts SET platform_meta_json=? WHERE id=?", (json.dumps(pm, ensure_ascii=False), pr["id"]))
                                     posts_updated += 1
+                            live_posts_by_id[fb_pid] = {
+                                "fb_post_id": fb_pid,
+                                "hub_post_id": matched_hub_id,
+                                "ref_code": matched_ref,
+                                "format": "video_reels" if is_reel_url else "post",
+                                "created_date": c_date,
+                                "title": msg[:110] or ("Facebook Reel" if is_reel_url else "Bài đăng Fanpage"),
+                                "permalink_url": p_url,
+                                "views": p_views,
+                                "clicks": p_clicks,
+                                "likes": reacts,
+                                "comments": cmts,
+                                "shares": shrs,
+                            }
                     except Exception:
                         pass
+
+                    # Deduplicate reels vs published_posts by permalink_url if needed & keep top 25 sorted by score/date
+                    seen_urls: set[str] = set()
+                    live_posts_clean: list[dict[str, Any]] = []
+                    for item in sorted(
+                        live_posts_by_id.values(),
+                        key=lambda x: (x["views"] + x["likes"] * 5 + x["comments"] * 12 + x["clicks"] * 4, x["created_date"]),
+                        reverse=True,
+                    ):
+                        u_key = item.get("permalink_url") or item["fb_post_id"]
+                        if u_key in seen_urls:
+                            continue
+                        seen_urls.add(u_key)
+                        live_posts_clean.append(item)
+                        if len(live_posts_clean) >= 25:
+                            break
 
                     ch_name = ch.get("name") or info.get("name") or page_id
                     if daily_map:
@@ -5985,10 +6109,14 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                                 extra={
                                     "source": "graph_api",
                                     "video_views": vals.get("video_views", 0),
+                                    "video_time_ms": vals.get("video_time_ms", 0),
+                                    "page_visits": vals.get("page_visits", 0),
                                     "engagements": vals.get("engagements", 0),
+                                    "post_clicks": vals.get("post_clicks", 0),
+                                    "inbox_threads": vals.get("inbox_threads", 0),
                                     "follows": vals.get("follows", 0),
                                     "unfollows": vals.get("unfollows", 0),
-                                    **({"posts_updated": posts_updated} if d_key == today_str else {}),
+                                    **({"posts_updated": posts_updated, "live_posts": live_posts_clean} if d_key == today_str else {}),
                                 },
                             )
                     today_vals = daily_map.get(today_str, {})
@@ -5999,14 +6127,19 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                         extra={
                             "source": "graph_api",
                             "video_views": today_vals.get("video_views", 0),
+                            "video_time_ms": today_vals.get("video_time_ms", 0),
+                            "page_visits": today_vals.get("page_visits", 0),
                             "engagements": today_vals.get("engagements", 0),
+                            "post_clicks": today_vals.get("post_clicks", 0),
+                            "inbox_threads": today_vals.get("inbox_threads", 0),
                             "follows": today_vals.get("follows", 0),
                             "unfollows": today_vals.get("unfollows", 0),
                             "posts_updated": posts_updated,
+                            "live_posts": live_posts_clean,
                         },
                     )
                     sum_v_7d = sum(v.get("views", 0) for dk, v in daily_map.items() if dk >= (dt.date.today() - dt.timedelta(days=7)).isoformat())
-                    synced.append({"channel_id": ch["id"], "name": ch.get("name", ""), "followers": flw, "views": sum_v_7d, "likes": lks, "posts_updated": posts_updated})
+                    synced.append({"channel_id": ch["id"], "name": ch.get("name", ""), "followers": flw, "views": sum_v_7d, "likes": lks, "posts_updated": posts_updated, "live_posts_count": len(live_posts_clean)})
                 except Exception as exc:
                     errors.append({"channel_id": ch["id"], "name": ch.get("name", ""), "error": str(exc)})
     return {"ok": True, "profile_id": profile_id or "all", "synced_count": len(synced), "synced": synced, "errors": errors}
