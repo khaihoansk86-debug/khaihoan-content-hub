@@ -392,7 +392,8 @@ const $ = id => document.getElementById(id);
       if (!br) return;
       const isHidden = br.style.display === 'none';
       br.style.display = isHidden ? '' : 'none';
-      if (ev && ev.currentTarget) ev.currentTarget.textContent = isHidden ? '▾' : '▸';
+      const caret = $(`opsTreeCaret_${key}`);
+      if (caret) caret.textContent = isHidden ? '▾' : '▸';
     };
 
     window.toggleSidebarSection = secKey => {
