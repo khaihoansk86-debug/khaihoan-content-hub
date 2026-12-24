@@ -378,12 +378,13 @@ const $ = id => document.getElementById(id);
     };
 
     window.selectShopeeNav = (subtab = 'products', shopFilter = '') => {
+      if (typeof OPS_SUBTAB !== 'undefined') OPS_SUBTAB = 'shopee';
       if (typeof SHOPEE_TAB !== 'undefined') SHOPEE_TAB = subtab || 'products';
       if (typeof SHOPEE_FILTERS !== 'undefined') {
         SHOPEE_FILTERS.shop = shopFilter || '';
         if (!shopFilter) SHOPEE_FILTERS.masterId = '';
       }
-      selectWorkspaceView('shopee', true);
+      selectWorkspaceView('operation', true);
     };
 
     window.toggleOpsTree = (key, ev) => {
@@ -7554,7 +7555,7 @@ Sau khi reconnect/reload MCP, xác nhận đã thấy đầy đủ bộ tool Con
         canTab('content') && { icon: '🏠', cat: 'Điều hướng', title: 'Trang chủ (Tổng quan)', sub: 'KPI & phủ sóng tiệm hôm nay', run: () => selectWorkspaceView('home') },
         canTab('content') && { icon: '📋', cat: 'Điều hướng', title: 'Tất cả bài viết Content', sub: 'Bảng / Kanban / Lịch tháng', run: () => selectWorkspaceView('all') },
         canTab('content') && { icon: '⏳', cat: 'Điều hướng', title: 'Hàng đợi chờ duyệt (Review)', sub: 'Kiểm tra & duyệt bài', run: () => selectWorkspaceView('review') },
-        canTab('operation') && { icon: '🛒', cat: 'Điều hướng', title: 'Shopee Hub (Sản phẩm · Insight · Hoàn huỷ · Từ khóa)', sub: 'Toàn bộ nghiệp vụ sàn Shopee', run: () => selectWorkspaceView('shopee') },
+        canTab('operation') && { icon: '🛒', cat: 'Điều hướng', title: 'Shopee Hub (Sản phẩm · Insight · Hoàn huỷ · Từ khóa)', sub: 'Nằm trong Phối hợp (Operation)', run: () => selectShopeeNav('products', '') },
         canTab('operation') && { icon: '⚡', cat: 'Điều hướng', title: 'Khu Vận Hành (Operation Hub)', sub: 'Ads Facebook, Lên SP Web, Traffic & Seeding', run: () => selectWorkspaceView('operation') },
         canTab('dev') && { icon: '🛠️', cat: 'Điều hướng', title: 'Dev & IT Hub (Công việc hằng ngày)', sub: 'Kanban & Bảng Notion kỹ thuật', run: () => { if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = 'tasks'; selectWorkspaceView('dev'); } },
         canTab('dev') && { icon: '🔀', cat: 'Điều hướng', title: 'Kho Git & Dự Án (GitHub Repos)', sub: 'Danh sách repo liên thông', run: () => { if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = 'repos'; selectWorkspaceView('dev'); } },

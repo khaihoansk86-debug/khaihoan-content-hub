@@ -25,11 +25,7 @@ const SHOPEE_REP_STATUS_META = {
 window.switchShopeeTab = tab => {
   SHOPEE_TAB = tab || 'products';
   SHOPEE_FILTERS.q = '';
-  if (typeof CURRENT_PAGE !== 'undefined' && CURRENT_PAGE === 'shopee') {
-    renderShopeeWorkspaceView();
-  } else {
-    renderShopeeHubPanel();
-  }
+  renderShopeeHubPanel();
 };
 
 function _syncShopeeSidebarState() {
