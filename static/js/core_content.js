@@ -876,7 +876,18 @@ const $ = id => document.getElementById(id);
     };
 
     window.switchShopSubTab = subtab => {
+      const prevSub = SHOP_SUBTAB;
       SHOP_SUBTAB = subtab;
+      if (subtab === 'plan') {
+        const subPlatMap = { mod_fb: 'fb', mod_threads: 'threads', mod_tiktok: 'tiktok' };
+        const inferredPlat = subPlatMap[prevSub];
+        if (inferredPlat) {
+          ACTIVE_PLATFORM_GROUP = inferredPlat;
+          FILTERS.platform = inferredPlat;
+          ACTIVE_CHANNEL_ID = (inferredPlat === 'fb' && typeof FB_MOD_CHANNEL_FILTER === 'string' && FB_MOD_CHANNEL_FILTER) ? FB_MOD_CHANNEL_FILTER : '';
+          if (typeof DB_VIEW !== 'undefined') DB_VIEW = 'calendar';
+        }
+      }
       document.querySelectorAll('.shop-nav-tab').forEach(t => t.classList.remove('active'));
       const activeTab = document.querySelector(`.shop-nav-tab[data-subtab="${subtab}"]`);
       if (activeTab) activeTab.classList.add('active');
@@ -3184,7 +3195,8 @@ const $ = id => document.getElementById(id);
         </div>
       `;
       if (FB_MOD_VIEW === 'calendar' && $('fbCalendarMount')) {
-        renderCalendarView($('fbCalendarMount'), allFbPosts, { [shop.id]: shop });
+        const calPosts = FB_MOD_CHANNEL_FILTER ? allFbPosts.filter(p => p.channel_id === FB_MOD_CHANNEL_FILTER) : allFbPosts;
+        renderCalendarView($('fbCalendarMount'), calPosts, { [shop.id]: shop });
       }
       if (tokenizedCnt > 0) {
         if (FB_COMMENTS_PID === shop.id) _paintFbCommentsSection(shop.id);
