@@ -34,7 +34,7 @@ VALID_TABS = ("content", "operation", "dev", "admin", "private_notes")
 TAB_LABELS = {
     "content": "Content Hub",
     "dev": "IT & Kỹ thuật",
-    "operation": "Phối hợp & Lên sàn",
+    "operation": "Operation",
     "admin": "Nhân sự & Quản trị",
     "private_notes": "Sổ tay cá nhân",
 }
