@@ -664,8 +664,8 @@ const $ = id => document.getElementById(id);
         $('sidebarOpsChannelsList').innerHTML = webChannels.map(([chKey, meta]) => {
           const act = CURRENT_PAGE === 'operation' && curSub === 'products' && curCh === chKey;
           return `
-            <div class="sb-tree-subitem ${act ? 'active' : ''}" onclick="selectOpsNav('products', '', '${esc(chKey)}')">
-              <span>🌐</span>
+            <div class="nav-item ${act ? 'active' : ''}" style="padding:5px 8px;font-size:12px;" onclick="selectOpsNav('products', '', '${esc(chKey)}')">
+              <i data-lucide="globe" style="width:13px;height:13px;"></i>
               <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(meta.label)}</span>
             </div>
           `;
