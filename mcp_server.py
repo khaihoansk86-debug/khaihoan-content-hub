@@ -3259,24 +3259,34 @@ async def api_operation_campaigns_upsert(request):
     try:
         body = await request.json()
         cid = request.path_params.get("cid") or body.get("id", "")
+        existing = None
+        if cid:
+            with hub.get_db() as db:
+                row = db.execute("SELECT * FROM ops_campaigns WHERE id=?", (cid,)).fetchone()
+                if row:
+                    existing = dict(row)
+        def _pick(k, default=""):
+            if k in body and body[k] is not None and (body[k] != "" or existing is None):
+                return body[k]
+            return existing.get(k, default) if existing else default
         res = ops_notion_bridge.upsert_ops_campaign(
             campaign_id=cid,
-            kind=body.get("kind", "seeding"),
-            title=body.get("title", ""),
-            source_channel=body.get("source_channel", ""),
-            target_url=body.get("target_url", ""),
-            status=body.get("status", ""),
-            budget=float(body.get("budget") or 0),
-            clicks=int(body.get("clicks") or 0),
-            impressions=int(body.get("impressions") or 0),
-            cpc=float(body.get("cpc") or 0),
-            cost=float(body.get("cost") or 0),
-            conversions=int(body.get("conversions") or 0),
-            target_count=int(body.get("target_count") or 0),
-            done_count=int(body.get("done_count") or 0),
-            keywords_or_script=body.get("keywords_or_script", ""),
-            notes=body.get("notes", ""),
-            applied_date=body.get("applied_date", ""),
+            kind=_pick("kind", "seeding"),
+            title=_pick("title", ""),
+            source_channel=_pick("source_channel", ""),
+            target_url=_pick("target_url", ""),
+            status=_pick("status", ""),
+            budget=float(_pick("budget", 0) or 0),
+            clicks=int(_pick("clicks", 0) or 0),
+            impressions=int(_pick("impressions", 0) or 0),
+            cpc=float(_pick("cpc", 0) or 0),
+            cost=float(_pick("cost", 0) or 0),
+            conversions=int(_pick("conversions", 0) or 0),
+            target_count=int(_pick("target_count", 0) or 0),
+            done_count=int(_pick("done_count", 0) or 0),
+            keywords_or_script=_pick("keywords_or_script", ""),
+            notes=_pick("notes", ""),
+            applied_date=_pick("applied_date", ""),
         )
         await broadcast_event("operation_updated", {"campaign": res["id"]})
         return JSONResponse(res)
@@ -3375,26 +3385,34 @@ async def api_operation_post_patch(request):
 
 
 async def api_operation_products_upsert(request):
-    user, err = _require_user(request)
+    user, err = _require_ops_user(request)
     if err:
         return err
-    if not auth.can_access_tab(user, "operation"):
-        return JSONResponse({"error": "Bạn không có quyền thao tác Sản phẩm trong Operation."}, status_code=403)
     try:
         body = await request.json()
         pid = request.path_params.get("pid") or body.get("id", "")
+        existing = None
+        if pid:
+            with hub.get_db() as db:
+                row = db.execute("SELECT * FROM ops_products WHERE id=?", (pid,)).fetchone()
+                if row:
+                    existing = dict(row)
+        def _pick(k, default=""):
+            if k in body and body[k] is not None and (body[k] != "" or existing is None):
+                return body[k]
+            return existing.get(k, default) if existing else default
         res = hub.upsert_ops_product(
             product_id=pid,
-            name=body.get("name", ""),
-            channel=body.get("channel", "web_derma"),
-            sku_or_price=body.get("sku_or_price", ""),
-            insight_hook=body.get("insight_hook", ""),
-            content_body=body.get("content_body", ""),
-            media_link=body.get("media_link", ""),
-            live_url=body.get("live_url", ""),
-            status=body.get("status", "content_writing"),
-            assignee=body.get("assignee", ""),
-            notes=body.get("notes", ""),
+            name=_pick("name", ""),
+            channel=_pick("channel", "web_derma"),
+            sku_or_price=_pick("sku_or_price", ""),
+            insight_hook=_pick("insight_hook", ""),
+            content_body=_pick("content_body", ""),
+            media_link=_pick("media_link", ""),
+            live_url=_pick("live_url", ""),
+            status=_pick("status", "content_writing"),
+            assignee=_pick("assignee", ""),
+            notes=_pick("notes", ""),
             created_by=user["display_name"],
         )
         hub.log_activity(user["display_name"], "ops_product_save", "ops_product", res["id"], f"SP '{res['name']}' ({res['channel']}) -> {res['status']}", user_id=user["id"])
