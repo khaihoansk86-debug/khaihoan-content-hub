@@ -914,6 +914,8 @@ const $ = id => document.getElementById(id);
         if (fbTabBtn) fbTabBtn.style.display = (isMgrOrAdmin || fbCnt > 0) ? 'inline-flex' : 'none';
         if (thTabBtn) thTabBtn.style.display = (isMgrOrAdmin || thCnt > 0) ? 'inline-flex' : 'none';
         if (tkTabBtn) tkTabBtn.style.display = (isMgrOrAdmin || tkCnt > 0) ? 'inline-flex' : 'none';
+        const bvTabBtn = document.querySelector('.shop-nav-tab[data-subtab="brand_voice"]');
+        if (bvTabBtn) bvTabBtn.style.display = isMgrOrAdmin ? 'inline-flex' : 'none';
         if ($('shopTabCnt_fb')) {
           $('shopTabCnt_fb').textContent = `${fbCnt} Page`;
           $('shopTabCnt_fb').style.display = fbCnt > 0 ? 'inline-flex' : 'none';
@@ -4335,61 +4337,37 @@ const $ = id => document.getElementById(id);
               <table class="notion-table">
                 <thead>
                   <tr>
-                    <th>Page / Kênh &amp; Vai diễn</th>
-                    <th>Chrome Profile</th>
+                    <th>Page / Kênh</th>
                     <th style="text-align:right;">Followers (7d)</th>
                     <th style="text-align:right;">Views / Tiếp cận (7d)</th>
-                    <th style="text-align:right;">Likes</th>
-                    <th style="text-align:center;">Nhịp đăng 7d</th>
-                    <th style="text-align:center;">Xu hướng 14 ngày</th>
-                    <th>Sức khỏe Page</th>
-                    <th style="width:64px;"></th>
+                    <th style="text-align:center;">Bài 7d</th>
+                    <th>Sức khỏe</th>
                   </tr>
                 </thead>
                 <tbody>
                   ${rows.map(c => {
-                    const dev = c.device_id ? dMap[c.device_id] : null;
                     const hm = HEALTH_META[c.health] || HEALTH_META.no_data;
-                    const sparkField = (Number(c.followers || 0) > 0 || pl !== 'threads') ? 'followers' : 'views';
+                    const isPicked = PERF_DIGEST_FILTER.channel_id === c.channel_id;
                     return `
-                      <tr>
+                      <tr style="cursor:pointer;${isPicked ? 'background:rgba(59,130,246,0.1);' : ''}" onclick="setPerfDigestFilter('${esc(shop.id)}','channel_id','${isPicked ? '' : esc(c.channel_id)}');renderShopMetricsView();">
                         <td>
-                          <div style="display:flex;flex-direction:column;gap:2px;max-width:280px;">
-                            <div style="display:flex;align-items:center;gap:6px;">
-                              <strong style="font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(c.channel_name)}">${esc(_compactChannelName(c.channel_name, 34))}</strong>
-                              ${c.url ? `<a href="${esc(c.url)}" target="_blank" style="color:#93c5fd;text-decoration:none;font-size:11px;" title="Mở kênh">↗</a>` : ''}
-                            </div>
-                            ${c.persona ? `<span style="font-size:11px;color:#c4b5fd;">🎭 ${esc(c.persona)}</span>` : `<span style="font-size:11px;color:var(--text-dim);">Chưa đặt vai diễn riêng</span>`}
+                          <div style="display:flex;align-items:center;gap:6px;max-width:300px;">
+                            <strong style="font-size:13px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(c.channel_name)}">${esc(_compactChannelName(c.channel_name, 36))}</strong>
+                            ${c.url ? `<a href="${esc(c.url)}" target="_blank" onclick="event.stopPropagation()" style="color:#93c5fd;text-decoration:none;font-size:11px;" title="Mở kênh">↗</a>` : ''}
                           </div>
                         </td>
-                        <td>
-                          ${dev
-                            ? `<span style="font-size:11.5px;color:${dev.is_online ? '#6ee7b7' : 'var(--text-muted)'};">${dev.is_online ? '🟢' : '⚪'} ${esc(getDeviceProfileTitle(dev))}</span>`
-                            : `<span style="font-size:11px;color:var(--text-dim);">Tự động dò</span>`}
+                        <td style="text-align:right;white-space:nowrap;">
+                          <span style="font-weight:700;font-size:13px;">${c.has_metrics ? _fmtMetricNum(c.followers) : '—'}</span>
+                          ${c.has_metrics ? _renderDeltaBadge((c.delta_7d || {}).followers) : ''}
                         </td>
                         <td style="text-align:right;white-space:nowrap;">
-                          <div style="font-weight:700;font-size:13.5px;">${c.has_metrics ? _fmtMetricNum(c.followers) : '—'}</div>
-                          <div style="margin-top:2px;">${c.has_metrics ? _renderDeltaBadge((c.delta_7d || {}).followers) : ''}</div>
-                        </td>
-                        <td style="text-align:right;white-space:nowrap;">
-                          <div style="font-weight:600;font-size:13px;">${c.has_metrics ? _fmtMetricNum(c.views) : '—'}</div>
-                          <div style="margin-top:2px;">${c.has_metrics ? _renderDeltaBadge((c.delta_7d || {}).views) : ''}</div>
-                        </td>
-                        <td style="text-align:right;white-space:nowrap;font-size:12.5px;color:var(--text-muted);">
-                          ${c.has_metrics ? _fmtMetricNum(c.likes) : '—'}
+                          <span style="font-weight:600;font-size:13px;">${c.has_metrics ? _fmtMetricNum(c.views) : '—'}</span>
+                          ${c.has_metrics ? _renderDeltaBadge((c.delta_7d || {}).views) : ''}
                         </td>
                         <td style="text-align:center;white-space:nowrap;">
                           <span class="pill" style="font-size:11px;"><b>${c.posts_7d || 0}</b> bài</span>
-                          ${c.scheduled_upcoming ? `<div style="font-size:10.5px;color:#93c5fd;margin-top:2px;">+${c.scheduled_upcoming} sắp lên</div>` : ''}
-                        </td>
-                        <td style="text-align:center;">
-                          ${_renderSparklineSvg(c.history, sparkField)}
-                          ${c.latest_date ? `<div style="font-size:10px;color:var(--text-dim);margin-top:1px;">Cập nhật ${esc(c.latest_date.slice(5))}</div>` : ''}
                         </td>
                         <td><span class="health-pill ${hm.cls}">${hm.label}</span></td>
-                        <td style="text-align:right;">
-                          <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" title="Nhập / chốt chỉ số tay cho Page này" onclick="openManualMetricsModal('${esc(shop.id)}', '${esc(c.channel_id)}')">✏️</button>
-                        </td>
                       </tr>
                     `;
                   }).join('')}
@@ -4416,8 +4394,7 @@ const $ = id => document.getElementById(id);
               ${platTabsHtml || '<span style="font-size:12px;color:var(--text-dim);">Chưa có kênh</span>'}
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              <button type="button" class="btn-notion" style="padding:5px 10px;font-size:12px;" onclick="openManualMetricsModal('${esc(shop.id)}', '')">✏️ Nhập số tay</button>
-              <button type="button" class="btn-notion" style="padding:5px 10px;font-size:12px;" onclick="triggerChromeMetricsScrape('${esc(shop.id)}')">🔄 Quét Chrome</button>
+              <button type="button" class="btn-notion" style="padding:5px 10px;font-size:12px;" onclick="openManualMetricsModal('${esc(shop.id)}', '${esc(PERF_DIGEST_FILTER.channel_id || '')}')">✏️ Nhập số tay</button>
             </div>
           </div>
 
@@ -4560,34 +4537,12 @@ const $ = id => document.getElementById(id);
         };
 
         mount.innerHTML = `
-          <div class="brand-voice-card" style="gap:14px;padding:16px;">
+          <div class="brand-voice-card" style="gap:12px;padding:14px 16px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
               <div>
-                <h3 style="margin:0;font-size:14.5px;font-weight:700;">🧠 Đúc Kết Hiệu Quả &amp; Rút Kinh Nghiệm AI</h3>
-                <div style="font-size:11.5px;color:var(--text-dim);margin-top:2px;">
-                  Đang xem: <b>${selCh ? esc(selCh.name) : (PERF_DIGEST_FILTER.platform ? 'Nền tảng ' + PERF_DIGEST_FILTER.platform.toUpperCase() : 'Toàn Dự án')}</b> · ${PERF_DIGEST_FILTER.days} ngày gần nhất
-                </div>
+                <h3 style="margin:0;font-size:14px;font-weight:700;">🏆 Bài Ăn Đề Xuất &amp; Câu Hỏi Khách Thật (${selCh ? esc(_compactChannelName(selCh.name, 32)) : (PERF_DIGEST_FILTER.platform ? PERF_DIGEST_FILTER.platform.toUpperCase() : 'Toàn Dự án')})</h3>
               </div>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-                <select class="notion-input" style="width:auto;padding:5px 8px;font-size:12px;" onchange="setPerfDigestFilter('${esc(profileId)}','platform',this.value)">
-                  <option value="">Tất cả nền tảng (Toàn Dự án)</option>
-                  <option value="threads" ${PERF_DIGEST_FILTER.platform === 'threads' ? 'selected' : ''}>Threads</option>
-                  <option value="fb" ${PERF_DIGEST_FILTER.platform === 'fb' ? 'selected' : ''}>Facebook</option>
-                  <option value="tiktok" ${PERF_DIGEST_FILTER.platform === 'tiktok' ? 'selected' : ''}>TikTok</option>
-                </select>
-                <select class="notion-input" style="width:auto;max-width:210px;padding:5px 8px;font-size:12px;" onchange="setPerfDigestFilter('${esc(profileId)}','channel_id',this.value)">
-                  <option value="">Tất cả Page / Kênh (${platChs.length})</option>
-                  ${platChs.map(c => `<option value="${esc(c.id)}" ${PERF_DIGEST_FILTER.channel_id === c.id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-                </select>
-                <select class="notion-input" style="width:auto;padding:5px 8px;font-size:12px;" onchange="setPerfDigestFilter('${esc(profileId)}','days',this.value)">
-                  <option value="1" ${PERF_DIGEST_FILTER.days === 1 ? 'selected' : ''}>24 giờ</option>
-                  <option value="7" ${PERF_DIGEST_FILTER.days === 7 ? 'selected' : ''}>7 ngày</option>
-                  <option value="14" ${PERF_DIGEST_FILTER.days === 14 ? 'selected' : ''}>14 ngày</option>
-                </select>
-                <button type="button" class="btn-notion primary" style="font-size:12px;padding:6px 10px;" onclick="copyGeminiDigestPrompt('${esc(profileId)}','${esc(PERF_DIGEST_FILTER.platform)}','${esc((selCh && selCh.name) || '')}')">
-                  ✨ Copy Prompt Gemini đúc kết Skill
-                </button>
-              </div>
+              <span style="font-size:11.5px;color:var(--text-dim);">Dữ liệu ${PERF_DIGEST_FILTER.days || 7} ngày gần nhất</span>
             </div>
 
             <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;">
@@ -4596,38 +4551,19 @@ const $ = id => document.getElementById(id);
                 ${topPosts.length ? topPosts.map(p => renderPostRow(p, false)).join('') : '<div style="font-size:12px;color:var(--text-dim);">Chưa có bài viết trong bộ lọc này.</div>'}
               </div>
               <div style="display:flex;flex-direction:column;gap:8px;">
-                <div style="font-size:12px;font-weight:700;color:#f87171;">⚠️ BÀI CẦN TỐI ƯU / CẢNH BÁO HOOK (${flopPosts.length})</div>
+                <div style="font-size:12px;font-weight:700;color:#f87171;">⚠️ BÀI CẦN TRÁNH (${flopPosts.length})</div>
                 ${flopPosts.length ? flopPosts.map(p => renderPostRow(p, true)).join('') : '<div style="font-size:12px;color:var(--text-dim);">Không có bài flop.</div>'}
               </div>
             </div>
 
             ${questions.length ? `
               <div>
-                <div style="font-size:12px;font-weight:700;color:#60a5fa;margin-bottom:6px;">💬 CHỦ ĐỀ KHÁCH HỎI NHIỀU TRONG COMMENT</div>
+                <div style="font-size:12px;font-weight:700;color:#60a5fa;margin-bottom:6px;">💬 KHÁCH HỎI NHIỀU TRONG COMMENT / INBOX</div>
                 <div style="display:flex;flex-wrap:wrap;gap:6px;">
                   ${questions.map(q => `<span class="pill" style="font-size:11.5px;">${esc(q.author || '')}: ${esc((q.text || '').slice(0, 75))}</span>`).join('')}
                 </div>
               </div>
             ` : ''}
-
-            <div>
-              <div style="font-size:12px;font-weight:700;color:#c084fc;margin-bottom:8px;">📚 KHO SKILL &amp; NHẬT KÝ RÚT KINH NGHIỆM ([DAILY_LEARNINGS])</div>
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:8px;">
-                ${skills.map(s => {
-                  const dlIdx = (s.content || '').indexOf('[DAILY_LEARNINGS]');
-                  const dlText = dlIdx >= 0 ? (s.content || '').slice(dlIdx).trim() : 'Chưa có bài học tự đúc kết — bấm "Copy Prompt Gemini đúc kết Skill" để AI ghi vào đây.';
-                  return `
-                    <div style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:rgba(255,255,255,0.02);display:flex;flex-direction:column;gap:6px;">
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                        <strong style="font-size:12px;">${esc(s.name || s.id)}</strong>
-                        <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="viewSkillVersionsModal('${esc(s.id)}','${esc(s.name || s.id)}')">📜 Lịch sử / Rollback</button>
-                      </div>
-                      <div style="font-size:11.5px;color:${s.has_daily_learnings ? 'var(--text)' : 'var(--text-dim)'};white-space:pre-line;max-height:110px;overflow:auto;">${esc(dlText.slice(0, 380))}</div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
-            </div>
           </div>
         `;
       } catch (e) {
