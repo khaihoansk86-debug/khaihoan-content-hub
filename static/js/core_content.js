@@ -1081,29 +1081,145 @@ const $ = id => document.getElementById(id);
       } else if (isShop && SHOP_SUBTAB === 'shop_notes') {
         $('planControlsMount').style.display = 'none';
         renderNotesWorkspace('shop', CURRENT_PAGE);
+      } else if (isShop && SHOP_SUBTAB === 'plan') {
+        $('planControlsMount').style.display = 'none';
+        const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
+        renderShopPlanMatrixView(shop, posts);
       } else {
         $('planControlsMount').style.display = 'block';
         if (isShop || CURRENT_PAGE === 'all') {
           renderAntiPlanCommandBar(posts);
         }
-        if (isShop) {
-          const shop = STATE.profiles.find(x => x.id === CURRENT_PAGE);
-          renderProfileChannelBar(shop, posts);
-          if (ACTIVE_CHANNEL_ID && shop) {
-            const activeChs = (shop.channels || []).filter(c => c.active !== false);
-            const selCh = activeChs.find(c => c.id === ACTIVE_CHANNEL_ID);
-            if (selCh) {
-              const samePlatCnt = activeChs.filter(c => c.platform === selCh.platform).length;
-              posts = posts.filter(p => samePlatCnt <= 1
-                ? (p.channel_id === selCh.id || (!p.channel_id && p.platform === selCh.platform))
-                : (p.channel_id === selCh.id));
-            }
-          } else if (ACTIVE_PLATFORM_GROUP) {
-            posts = posts.filter(p => p.platform === ACTIVE_PLATFORM_GROUP);
-          }
-        }
         applyFiltersAndRender(posts);
       }
+    }
+
+    let SHOP_PLAN_WEEK_OFFSET = 0;
+    let SHOP_PLAN_SELECTED_DATE = '';
+    window.shiftShopPlanWeek = delta => {
+      SHOP_PLAN_WEEK_OFFSET = delta === 0 ? 0 : SHOP_PLAN_WEEK_OFFSET + delta;
+      renderCurrentPage();
+    };
+    window.setShopPlanPlat = plat => {
+      ACTIVE_PLATFORM_GROUP = plat || '';
+      ACTIVE_CHANNEL_ID = '';
+      SHOP_PLAN_SELECTED_DATE = '';
+      renderCurrentPage();
+    };
+    window.selectShopPlanDay = ds => {
+      SHOP_PLAN_SELECTED_DATE = (SHOP_PLAN_SELECTED_DATE === ds) ? '' : ds;
+      renderCurrentPage();
+    };
+
+    function renderShopPlanMatrixView(shop, shopPosts) {
+      const mount = $('dbViewMount');
+      if (!mount || !shop) return;
+      const activeChs = (shop.channels || []).filter(c => c.active !== false);
+      const plat = ACTIVE_PLATFORM_GROUP || '';
+      const chs = activeChs.filter(c => !plat || c.platform === plat);
+      const platPosts = shopPosts.filter(p => !plat || p.platform === plat);
+
+      const todayStr = getLocalDateStr();
+      const base = new Date();
+      const dow = (base.getDay() + 6) % 7;
+      const monday = new Date(base.getFullYear(), base.getMonth(), base.getDate() - dow + (SHOP_PLAN_WEEK_OFFSET * 7));
+      const dayNames = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+      const days = [];
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+        const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        days.push({ ds, label: `${dayNames[i]} ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`, isToday: ds === todayStr });
+      }
+
+      const platPills = [
+        { id: '', label: 'Tất cả' },
+        { id: 'fb', label: '📘 Facebook' },
+        { id: 'threads', label: '🧵 Threads' },
+        { id: 'tiktok', label: '🎬 TikTok' },
+      ].filter(x => !x.id || activeChs.some(c => c.platform === x.id)).map(x => `
+        <button type="button" class="btn-notion ${plat === x.id ? 'primary' : ''}" style="padding:3px 9px;font-size:11.5px;" onclick="setShopPlanPlat('${x.id}')">${x.label}</button>
+      `).join('');
+
+      const statusBadge = st => {
+        if (st === 'posted') return { bg: 'rgba(16,185,129,0.16)', fg: '#6ee7b7', bd: 'rgba(16,185,129,0.35)', icon: '🚀' };
+        if (st === 'approved') return { bg: 'rgba(59,130,246,0.18)', fg: '#93c5fd', bd: 'rgba(59,130,246,0.38)', icon: '✅' };
+        if (st === 'review') return { bg: 'rgba(245,158,11,0.18)', fg: '#fcd34d', bd: 'rgba(245,158,11,0.38)', icon: '⏳' };
+        return { bg: 'rgba(148,163,184,0.12)', fg: '#cbd5e1', bd: 'rgba(148,163,184,0.25)', icon: '📝' };
+      };
+
+      const rowsHtml = chs.map(c => {
+        const icon = c.platform === 'threads' ? '🧵' : (c.platform === 'tiktok' ? '🎬' : '📘');
+        const cells = days.map(d => {
+          const dayPosts = platPosts.filter(p => (p.channel_id === c.id || (!p.channel_id && p.platform === c.platform && chs.length === 1)) && p.scheduled_date === d.ds)
+            .sort((a, b) => (a.scheduled_time || '').localeCompare(b.scheduled_time || ''));
+          const pills = dayPosts.map(p => {
+            const sc = statusBadge(p.status);
+            return `<div onclick="event.stopPropagation();openSidePeek('${esc(p.id)}')" title="${esc((p.scheduled_time || '') + ' · ' + (p.title || ''))}" style="background:${sc.bg};color:${sc.fg};border:1px solid ${sc.bd};border-radius:5px;padding:2px 5px;font-size:10.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${sc.icon} <b>${esc(p.scheduled_time || '09:00')}</b> ${esc((p.title || '').replace(/^\[[^\]]+\]\s*/, '').slice(0, 18) || p.ref_code || 'Bài')}</div>`;
+          }).join('');
+          const isSel = SHOP_PLAN_SELECTED_DATE === d.ds;
+          return `<td onclick="selectShopPlanDay('${d.ds}')" style="vertical-align:top;padding:6px;min-width:118px;max-width:155px;cursor:pointer;${d.isToday ? 'background:rgba(59,130,246,0.06);' : ''}${isSel ? 'outline:1px solid #3b82f6;' : ''}">${pills ? `<div style="display:flex;flex-direction:column;gap:4px;">${pills}</div>` : `<div style="font-size:10.5px;color:var(--text-dim);opacity:0.45;text-align:center;padding:5px 0;">— Trống</div>`}</td>`;
+        }).join('');
+        return `<tr><td style="padding:7px 10px;min-width:175px;max-width:220px;"><div style="font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${icon} ${esc(_compactChannelName(c.name, 26))}</div></td>${cells}</tr>`;
+      }).join('') || `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text-dim);">Chưa có kênh nào.</td></tr>`;
+
+      const listPosts = (SHOP_PLAN_SELECTED_DATE ? platPosts.filter(p => p.scheduled_date === SHOP_PLAN_SELECTED_DATE) : platPosts)
+        .slice().sort((a, b) => `${a.scheduled_date || ''} ${a.scheduled_time || ''}`.localeCompare(`${b.scheduled_date || ''} ${b.scheduled_time || ''}`));
+      const chNameMap = Object.fromEntries(activeChs.map(c => [c.id, c.name]));
+
+      mount.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">${platPills}</div>
+            <div style="display:flex;gap:5px;align-items:center;">
+              ${SHOP_PLAN_SELECTED_DATE ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#93c5fd;" onclick="selectShopPlanDay('')">Ngày ${esc(SHOP_PLAN_SELECTED_DATE)} ✕</button>` : ''}
+              <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(-1)">‹ Tuần trước</button>
+              <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(0)">Tuần này</button>
+              <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(1)">Tuần sau ›</button>
+            </div>
+          </div>
+
+          <div class="notion-table-wrap" style="overflow-x:auto;">
+            <table class="notion-table ov-compact-table" style="width:100%;">
+              <thead>
+                <tr>
+                  <th>Page / Kênh</th>
+                  ${days.map(d => `<th onclick="selectShopPlanDay('${d.ds}')" style="cursor:pointer;text-align:center;${d.isToday ? 'color:#60a5fa;' : ''}${SHOP_PLAN_SELECTED_DATE === d.ds ? 'background:rgba(59,130,246,0.14);' : ''}">${d.label}${d.isToday ? ' •' : ''}</th>`).join('')}
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+
+          <div class="notion-table-wrap">
+            <table class="notion-table">
+              <thead>
+                <tr>
+                  <th style="width:92px;">Số hiệu</th>
+                  <th>Bài viết &amp; Kênh</th>
+                  <th style="width:130px;">Lịch đăng</th>
+                  <th style="width:115px;">Trạng thái</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${listPosts.map(p => {
+                  const st = STATUS_MAP[p.status] || { label: p.status };
+                  const ref = _formatPostRef(p, shop);
+                  return `<tr style="cursor:pointer;" onclick="openSidePeek('${esc(p.id)}')">
+                    <td><span class="ref-code-pill">${esc(ref)}</span></td>
+                    <td>
+                      <div style="font-weight:600;font-size:13px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</div>
+                      <div style="font-size:11px;color:var(--text-dim);margin-top:2px;">${esc(_compactChannelName(chNameMap[p.channel_id] || p.platform.toUpperCase(), 32))}</div>
+                    </td>
+                    <td style="font-size:12px;color:var(--text-muted);white-space:nowrap;">${esc(p.scheduled_date || '—')} ${esc(p.scheduled_time || '')}</td>
+                    <td><span class="pill status-${esc(p.status)}"><span class="status-dot"></span> ${esc(st.label)}</span></td>
+                  </tr>`;
+                }).join('') || `<tr><td colspan="4" style="text-align:center;padding:20px;color:var(--text-dim);">Không có bài viết nào.</td></tr>`}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+      refreshIcons();
     }
 
     function renderProfileChannelBar(shop, shopPosts) {
@@ -3071,18 +3187,23 @@ const $ = id => document.getElementById(id);
             <td style="white-space:nowrap;vertical-align:top;"><span class="ref-code-pill" onclick="copyRefCode('${esc(refTxt)}','${esc(refTxt)}',event)">${esc(refTxt)}</span></td>
             <td style="vertical-align:top;">
               <div style="cursor:pointer;display:flex;flex-direction:column;gap:7px;" onclick="openSidePeek('${esc(p.id)}')">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted);">
+                  <span style="color:#93c5fd;font-weight:600;" title="${esc(ch ? ch.name : '')}">📘 ${esc(ch ? _compactChannelName(ch.name, 26) : 'Fanpage')}</span>
+                  <span>·</span>
+                  <span>⏰ ${esc(p.scheduled_date || 'Chưa đặt ngày')} ${esc(p.scheduled_time || '')}</span>
+                  ${fc ? `<span class="pill" style="font-size:10px;background:rgba(99,102,241,0.16);color:#c7d2fe;" title="${esc(fc)}">💬 First Comment${(p.platform_meta || {}).first_comment_posted ? ' ✓' : ''}</span>` : ''}
+                  ${p.post_format === 'video_reels' ? `<span class="pill" style="font-size:10px;color:#fcd34d;">🎬 Reels</span>` : ''}
+                  ${mediaArr.length > 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ ${mediaArr.length} ảnh</span>` : ''}
+                  ${waitAntiImg ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;">🤖 Chờ ảnh Anti</span>` : ''}
+                  ${hookOver ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.16);color:#fcd34d;">✂️ Hook ${firstLine.length}/125kt</span>` : ''}
+                </div>
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <strong style="font-size:13.5px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
-                  ${p.post_format === 'video_reels' ? `<span class="pill" style="font-size:10px;color:#fcd34d;">🎬 Reels</span>` : ''}
-                  ${mediaArr.length > 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ Album ${mediaArr.length} ảnh</span>` : (mediaArr.length === 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ 1 ảnh</span>` : '')}
-                  ${waitAntiImg ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;" title="Gemini đã viết chữ — đang chờ Anti máy Mac chọn ảnh Eagle gắn lên">🤖 Chờ Anti chọn ảnh</span>` : ''}
-                  ${hookOver ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.16);color:#fcd34d;">✂️ Hook ${firstLine.length}/125kt</span>` : ''}
-                  ${hasEagleOnly && hasApi ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.16);color:#d8b4fe;" title="Clip/Ảnh đang ở link Eagle cục bộ — đăng qua Chrome Extension">💻 Eagle Local</span>` : ''}
                 </div>
                 ${photoBrief && mediaArr.length === 0 ? `<div style="font-size:11px;color:#ddd6fe;">📸 ${esc(photoBrief.replace(/^📸\s*Đề xuất ảnh\/clip:\s*/i, ''))}</div>` : ''}
                 ${hasLinkInBody ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span style="font-size:11px;color:#fca5a5;">⚠️ Có Link trong bài chính (dễ bóp reach)</span>
-                  <button type="button" class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="stripFbPostLinksToFirstComment('${esc(p.id)}', event)">✂️ Dời Link xuống First Comment</button>
+                  <span style="font-size:11px;color:#fca5a5;">⚠️ Có Link trong bài chính</span>
+                  <button type="button" class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="stripFbPostLinksToFirstComment('${esc(p.id)}', event)">✂️ Dời xuống First Comment</button>
                 </div>` : ''}
                 ${fbMediaGalleryHtml}
                 ${(() => {
@@ -3092,36 +3213,26 @@ const $ = id => document.getElementById(id);
                   const clampCss = isExp ? '' : 'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;';
                   return `
                     <div class="ws-full-body" style="color:#e2e8f0;font-size:12.5px;line-height:1.45;${clampCss}">${esc(capTrim)}</div>
-                    ${isLong ? `<button type="button" onclick="toggleFbCaptionExpand('${esc(p.id)}', event)" style="align-self:flex-start;background:none;border:none;color:#60a5fa;font-size:11px;padding:0;cursor:pointer;">${isExp ? '▲ Thu gọn' : '▼ Xem thêm nội dung'}</button>` : ''}
+                    ${isLong ? `<button type="button" onclick="toggleFbCaptionExpand('${esc(p.id)}', event)" style="align-self:flex-start;background:none;border:none;color:#60a5fa;font-size:11px;padding:0;cursor:pointer;">${isExp ? '▲ Thu gọn' : '▼ Xem thêm'}</button>` : ''}
                     ${isExp && fc ? `<div class="ws-tier-block" style="border-left-color:#38bdf8;background:rgba(56,189,248,0.08);color:#bae6fd;"><strong>💬 First Comment:</strong>\n${esc(fc)}</div>` : ''}
                   `;
                 })()}
               </div>
             </td>
-            <td><span style="font-size:12px;color:var(--text-muted);" title="${esc(ch ? ch.name : '')}">${esc(ch ? _compactChannelName(ch.name, 24) : 'Fanpage mặc định')}</span></td>
-            <td>
-              ${fc
-                ? `<span class="pill" style="font-size:10.5px;background:rgba(99,102,241,0.16);color:#c7d2fe;" title="${esc(fc)}">💬 Có First Comment${(p.platform_meta || {}).first_comment_posted ? ' ✓' : ''}</span>`
-                : `<span style="font-size:11px;color:var(--text-dim);">—</span>`}
-            </td>
-            <td style="white-space:nowrap;font-size:12px;color:var(--text-muted);">${esc(p.scheduled_date || '')} ${esc(p.scheduled_time || '')}</td>
             <td><span class="pill status-${esc(p.status)}"><span class="status-dot"></span> ${esc(stMeta.label)}</span></td>
             <td style="text-align:right;white-space:nowrap;">
               <div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
-                <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="copyFixCommandForAnti('${esc(p.id)}', event)" title="Copy mã bài ${esc(refTxt)} để ném sang Anti sửa chữ hoặc đổi ảnh Eagle">🤖</button>
-                <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="openFbFeedPreviewModal('${esc(p.id)}', event)" title="Xem trước giao diện Feed &amp; điểm cắt Xem thêm 125 ký tự">👁️</button>
-                ${fbChannels.length > 1 ? `<button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;color:#c4b5fd;" onclick="openFbCloneModal('${esc(p.id)}', event)" title="Nhân bản bài này sang các Fanpage khác trong cùng dự án">📋</button>` : ''}
                 ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt</button>` : ''}
                 ${p.status !== 'posted' ? `
                   <button type="button" class="btn-notion primary" style="padding:3px 9px;font-size:11px;background:#2563eb;" onclick="publishFacebookPostSmart('${esc(p.id)}', false, event)" title="${hasApi ? 'Đăng lên Facebook qua Graph API + First Comment' : 'Đăng lên Facebook qua Chrome Profile'}">
-                    📘 Đăng Facebook
+                    📘 Đăng
                   </button>
-                ` : (p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" class="btn-notion" style="padding:3px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem bài ↗</a>` : '')}
+                ` : (p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" class="btn-notion" style="padding:3px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem ↗</a>` : '')}
               </div>
             </td>
           </tr>
         `;
-      }).join('') || `<tr><td colspan="7" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào trong bộ lọc này. Bấm <b>⚡ Tạo khung ngày</b> hoặc <b>+ Bài</b> trên thẻ Fanpage.</td></tr>`;
+      }).join('') || `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào. Giao lệnh cho <b>Anti</b> hoặc bấm <b>+ Tạo bài FB mới</b>.</td></tr>`;
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:14px;">
@@ -3165,12 +3276,9 @@ const $ = id => document.getElementById(id);
                   <thead>
                     <tr>
                       <th style="width:94px;cursor:pointer;user-select:none;" onclick="toggleFbSortCol('ref_code')">Số hiệu${sortMark('ref_code')}</th>
-                      <th>Bài viết &amp; Kiểm tra chống bóp Reach</th>
-                      <th style="cursor:pointer;user-select:none;" onclick="toggleFbSortCol('channel')">Fanpage đích${sortMark('channel')}</th>
-                      <th>First Comment (Link)</th>
-                      <th style="cursor:pointer;user-select:none;" onclick="toggleFbSortCol('scheduled_date')">Lịch đăng${sortMark('scheduled_date')}</th>
-                      <th style="cursor:pointer;user-select:none;" onclick="toggleFbSortCol('status')">Trạng thái${sortMark('status')}</th>
-                      <th style="text-align:right;">Duyệt &amp; Đăng</th>
+                      <th>Bài viết, Fanpage &amp; Lịch đăng</th>
+                      <th style="width:120px;cursor:pointer;user-select:none;" onclick="toggleFbSortCol('status')">Trạng thái${sortMark('status')}</th>
+                      <th style="width:155px;text-align:right;">Duyệt &amp; Đăng</th>
                     </tr>
                   </thead>
                   <tbody>${rowsHtml}</tbody>
