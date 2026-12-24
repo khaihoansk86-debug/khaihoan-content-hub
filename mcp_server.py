@@ -2241,6 +2241,32 @@ async def api_auth_me(request):
     return JSONResponse({"user": user})
 
 
+async def api_auth_my_anti_kit(request):
+    """Issue a personal user-scoped MCP token (ch_pat_...) for the logged-in user so they can connect Anti on any machine."""
+    user, err = _require_user(request)
+    if err:
+        return err
+    uid = str(user.get("id") or "").strip()
+    if not uid or user.get("is_api_token"):
+        return JSONResponse({"error": "Vui lòng đăng nhập bằng tài khoản nhân sự để lấy Kit Anti."}, status_code=400)
+    role = user.get("role", "content")
+    scopes = ["admin", "content:read", "content:write", "dev:read", "dev:write"] if role == "admin" else (
+        ["dev:read", "dev:write", "content:read"] if role == "dev" else ["content:read", "content:write"]
+    )
+    with hub.get_db() as db:
+        res = auth.create_api_token(
+            db,
+            name=f"Anti Self @{user['username']}",
+            scopes=scopes,
+            allowed_profiles=user.get("allowed_profiles") or [],
+            allowed_channels=user.get("allowed_channels") or [],
+            user_id=uid,
+            created_by=user.get("display_name") or user.get("username"),
+        )
+    hub.log_activity(user["display_name"], "self_issue_anti_kit", "api_token", res["id"], f"Xuất Kit Connect Anti cho @{user['username']}", user_id=uid)
+    return JSONResponse({"ok": True, "token": res["token"], "user": user})
+
+
 async def api_auth_change_password(request):
     user, err = _require_user(request)
     if err:
@@ -6871,6 +6897,7 @@ routes = [
     Route("/api/auth/login", api_auth_login, methods=["POST"]),
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/auth/me", api_auth_me, methods=["GET"]),
+    Route("/api/auth/my-anti-kit", api_auth_my_anti_kit, methods=["POST"]),
     Route("/api/auth/change-password", api_auth_change_password, methods=["POST"]),
     Route("/api/users", api_users_list, methods=["GET"]),
     Route("/api/users", api_users_create, methods=["POST"]),

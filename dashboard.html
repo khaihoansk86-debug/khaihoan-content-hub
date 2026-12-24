@@ -184,26 +184,69 @@
             </div>
             <div class="nav-item" id="opsNavProductsAll" onclick="selectOpsNav('products', '', '')">
               <i data-lucide="package-check"></i>
-              <span>Sản phẩm lên Web &amp; Shopee</span>
-            </div>
-            <div class="nav-item" id="opsNavShopeeHub" onclick="selectOpsNav('shopee', '', '')">
-              <i data-lucide="shopping-bag"></i>
-              <span>Shopee Hub (SP · Insight · Hoàn)</span>
-              <span class="count" id="countShopeeReturnsPending" style="color:#fca5a5;">0</span>
+              <span>Sản phẩm lên Web</span>
             </div>
             <div class="nav-item" id="opsNavCampaigns" onclick="selectOpsNav('campaigns', '', '')">
               <i data-lucide="bar-chart-3"></i>
               <span>Traffic · Seeding · Google Ads</span>
-            </div>
-            <div class="nav-item" id="opsNavKeywordTool" onclick="selectOpsNav('keyword_tool', '', '')">
-              <i data-lucide="search-code"></i>
-              <span>Tool Từ khóa Shopee</span>
             </div>
           </div>
         </div>
         <div>
           <div class="sidebar-section-label"><span>KÊNH BÁN HÀNG</span></div>
           <div id="sidebarOpsChannelsList" style="display:flex;flex-direction:column;gap:2px;"></div>
+        </div>
+      </div>
+
+      <!-- PRIMARY TAB SIDEBAR: SHOPEE HUB -->
+      <div id="sidebarShopeeSection" style="display:none;flex-direction:column;gap:18px;">
+        <div>
+          <div class="sidebar-section-label"><span>NGHIỆP VỤ SHOPEE</span></div>
+          <div style="display:flex;flex-direction:column;gap:2px;">
+            <div class="nav-item" id="spNav_products" onclick="selectShopeeNav('products', '')">
+              <i data-lucide="layers"></i>
+              <span>Sản phẩm gốc</span>
+              <span class="count" id="countSpProducts">0</span>
+            </div>
+            <div class="nav-item" id="spNav_insights" onclick="selectShopeeNav('insights', '')">
+              <i data-lucide="sparkles"></i>
+              <span>Insight sản phẩm</span>
+              <span class="count" id="countSpInsights">0</span>
+            </div>
+            <div class="nav-item" id="spNav_returns" onclick="selectShopeeNav('returns', '')">
+              <i data-lucide="rotate-ccw"></i>
+              <span>Hoàn huỷ đơn</span>
+              <span class="count" id="countShopeeReturnsPending" style="color:#fca5a5;">0</span>
+            </div>
+            <div class="nav-item" id="spNav_inventory" onclick="selectShopeeNav('inventory', '')">
+              <i data-lucide="boxes"></i>
+              <span>Kho sản phẩm</span>
+              <span class="count" id="countSpInventory">0</span>
+            </div>
+            <div class="nav-item" id="spNav_replacements" onclick="selectShopeeNav('replacements', '')">
+              <i data-lucide="repeat"></i>
+              <span>SP Thay thế</span>
+              <span class="count" id="countSpReplacements">0</span>
+            </div>
+            <div class="nav-item" id="spNav_keyword_tool" onclick="selectShopeeNav('keyword_tool', '')">
+              <i data-lucide="search-code"></i>
+              <span>Từ khóa Shopee</span>
+            </div>
+          </div>
+        </div>
+        <div>
+          <div class="sidebar-section-label"><span>LỌC NHANH THEO SHOP</span></div>
+          <div style="display:flex;flex-direction:column;gap:2px;">
+            <div class="sb-tree-item" id="spShopNav_dermaskin86" onclick="selectShopeeNav('insights', 'dermaskin86')">
+              <span class="sb-tree-caret">·</span><span>🛍️</span><span>dermaskin86 (Chính)</span>
+            </div>
+            <div class="sb-tree-item" id="spShopNav_btderma_86" onclick="selectShopeeNav('insights', 'btderma.86')">
+              <span class="sb-tree-caret">·</span><span>🛍️</span><span>btderma.86 (Backup)</span>
+            </div>
+            <div class="sb-tree-item" id="spShopNav_daily_house" onclick="selectShopeeNav('insights', 'daily_house')">
+              <span class="sb-tree-caret">·</span><span>🛍️</span><span>daily house</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -252,8 +295,12 @@
         <i data-lucide="plug-zap"></i>
         <span>Hộp thư MCP Agent</span>
       </div>
-      <div id="navInstallKit" class="nav-item" onclick="openInstallKitModal()" style="color:#93c5fd;">
-        <i data-lucide="download-cloud" style="color:#60a5fa;"></i>
+      <div id="navInstallKit" class="nav-item" onclick="openMyAntiConnectKit()" style="color:#93c5fd;">
+        <i data-lucide="plug-zap" style="color:#60a5fa;"></i>
+        <span>Connect Anti (.md)</span>
+      </div>
+      <div class="nav-item" onclick="openInstallKitModal()" style="font-size:11.5px;color:var(--text-muted);">
+        <i data-lucide="download-cloud"></i>
         <span>Tải Extension &amp; File MCP</span>
       </div>
     </div>
@@ -273,6 +320,11 @@
           <i data-lucide="cpu"></i>
           <span>IT</span>
           <span class="ops-pillar-count" id="pillarCount_it">0</span>
+        </button>
+        <button type="button" id="pillarBtn_shopee" class="ops-pillar-btn primary-pillar" onclick="switchHubPillar('shopee')" style="--pillar-accent:#f97316;">
+          <i data-lucide="shopping-bag" style="color:#fb923c;"></i>
+          <span>Shopee</span>
+          <span class="ops-pillar-count" id="pillarCount_shopee">0</span>
         </button>
 
         <span class="ops-pillar-sep" id="pillarSupportSep"></span>
@@ -326,6 +378,9 @@
           <span class="pulse-dot"></span>
           MCP
         </span>
+        <button type="button" id="btnConnectAntiTop" class="btn-notion" style="white-space:nowrap;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="openMyAntiConnectKit()" title="Tải file .md hướng dẫn Anti kết nối đúng quyền tài khoản của bạn">
+          <i data-lucide="plug-zap" style="width:13px;height:13px;color:#60a5fa;"></i> Connect Anti (.md)
+        </button>
         <button id="btnBatchApproveTop" class="btn-notion" style="display:none;color:var(--tag-yellow);white-space:nowrap;" onclick="batchApproveCurrentView()">
           <i data-lucide="check-check"></i> Duyệt tuần
         </button>
@@ -1506,11 +1561,11 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=11.4"></script>
+  <script src="/static/js/core_content.js?v=12.5"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=11.3"></script>
-  <script src="/static/js/operation.js?v=12.3"></script>
-  <script src="/static/js/shopee_hub.js?v=2.0"></script>
+  <script src="/static/js/operation.js?v=12.4"></script>
+  <script src="/static/js/shopee_hub.js?v=3.0"></script>
   <script src="/static/js/dev.js?v=8.0"></script>
   <script src="/static/js/admin.js?v=11.1"></script>
   <script src="/static/js/notes.js?v=11.0"></script>

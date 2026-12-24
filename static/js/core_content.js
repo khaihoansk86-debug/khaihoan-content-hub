@@ -19,7 +19,8 @@ const $ = id => document.getElementById(id);
     const PILLAR_LABELS = {
       content: 'Content Hub',
       it: 'IT & Kỹ thuật',
-      operation: 'Phối hợp & Sàn',
+      shopee: 'Shopee Hub',
+      operation: 'Phối hợp & Vận hành',
       fleet: 'Đội máy & Chrome',
       private_notes: 'Sổ tay cá nhân',
       admin: 'Nhân sự & Quản trị',
@@ -27,6 +28,7 @@ const $ = id => document.getElementById(id);
 
     function getActivePillar(page = CURRENT_PAGE) {
       if (page === 'it_home' || page === 'dev') return 'it';
+      if (page === 'shopee') return 'shopee';
       if (page === 'operation') return 'operation';
       if (page === 'fleet' || page === 'routing_hub') return 'fleet';
       if (page === 'private_notes') return 'private_notes';
@@ -216,6 +218,7 @@ const $ = id => document.getElementById(id);
 
       if ($('pillarBtn_content')) $('pillarBtn_content').style.display = canContent ? 'inline-flex' : 'none';
       if ($('pillarBtn_it')) $('pillarBtn_it').style.display = canDev ? 'inline-flex' : 'none';
+      if ($('pillarBtn_shopee')) $('pillarBtn_shopee').style.display = canOperation ? 'inline-flex' : 'none';
       if ($('pillarBtn_operation')) $('pillarBtn_operation').style.display = canOperation ? 'inline-flex' : 'none';
       if ($('pillarBtn_fleet')) $('pillarBtn_fleet').style.display = canFleet ? 'inline-flex' : 'none';
       if ($('pillarBtn_private_notes')) $('pillarBtn_private_notes').style.display = canPrivate ? 'inline-flex' : 'none';
@@ -258,6 +261,7 @@ const $ = id => document.getElementById(id);
       es.addEventListener('dev_updated', () => { if (CURRENT_USER) loadData(); });
       es.addEventListener('operation_updated', () => {
         if (CURRENT_USER && CURRENT_PAGE === 'operation') renderOperationHubView();
+        if (CURRENT_USER && CURRENT_PAGE === 'shopee' && typeof renderShopeeWorkspaceView === 'function') renderShopeeWorkspaceView();
       });
       es.addEventListener('devices_updated', () => { if (CURRENT_USER) loadData(); });
       es.addEventListener('skills_updated', () => { if (CURRENT_USER) loadData(); });
@@ -341,6 +345,8 @@ const $ = id => document.getElementById(id);
         selectWorkspaceView(LAST_CONTENT_PAGE || 'home');
       } else if (pillar === 'it') {
         selectWorkspaceView('it_home');
+      } else if (pillar === 'shopee') {
+        selectWorkspaceView('shopee');
       } else if (pillar === 'operation') {
         selectWorkspaceView('operation');
       } else if (pillar === 'fleet') {
@@ -369,6 +375,15 @@ const $ = id => document.getElementById(id);
         OPS_FILTERS.channel = channelFilter || '';
       }
       selectWorkspaceView('operation', true);
+    };
+
+    window.selectShopeeNav = (subtab = 'products', shopFilter = '') => {
+      if (typeof SHOPEE_TAB !== 'undefined') SHOPEE_TAB = subtab || 'products';
+      if (typeof SHOPEE_FILTERS !== 'undefined') {
+        SHOPEE_FILTERS.shop = shopFilter || '';
+        if (!shopFilter) SHOPEE_FILTERS.masterId = '';
+      }
+      selectWorkspaceView('shopee', true);
     };
 
     window.toggleSidebarSection = secKey => {
@@ -559,10 +574,15 @@ const $ = id => document.getElementById(id);
 
       if ($('pillarCount_content')) $('pillarCount_content').textContent = reviewCount > 0 ? `${reviewCount} duyệt` : all.length;
       if ($('pillarCount_it')) $('pillarCount_it').textContent = openDevCnt;
+      if ($('pillarCount_shopee') && STATE.ops_stats) {
+        const spRet = STATE.ops_stats.shopee_returns_pending || 0;
+        const spIns = STATE.ops_stats.shopee_insights_total || 0;
+        $('pillarCount_shopee').textContent = spRet > 0 ? `${spRet} hoàn` : spIns;
+      }
       if ($('pillarCount_ops')) $('pillarCount_ops').textContent = opsPending;
       if ($('pillarCount_fleet')) $('pillarCount_fleet').textContent = `${onlineDevsCnt}/${devs.length}`;
 
-      ['content', 'it', 'operation', 'fleet', 'private_notes', 'admin'].forEach(pKey => {
+      ['content', 'it', 'shopee', 'operation', 'fleet', 'private_notes', 'admin'].forEach(pKey => {
         const btn = $(`pillarBtn_${pKey}`);
         if (btn) btn.classList.toggle('active', pKey === pillar);
       });
@@ -580,6 +600,7 @@ const $ = id => document.getElementById(id);
       if ($('sidebarPersonalTabSection')) $('sidebarPersonalTabSection').style.display = (pillar === 'content' || pillar === 'private_notes') ? 'block' : 'none';
       if ($('sidebarKnowledgeSection')) $('sidebarKnowledgeSection').style.display = showMainContentSidebar ? 'block' : 'none';
       if ($('sidebarItSection')) $('sidebarItSection').style.display = (pillar === 'it' && canDev) ? 'flex' : 'none';
+      if ($('sidebarShopeeSection')) $('sidebarShopeeSection').style.display = pillar === 'shopee' ? 'flex' : 'none';
       if ($('sidebarOpsSection')) $('sidebarOpsSection').style.display = pillar === 'operation' ? 'flex' : 'none';
       if ($('sidebarFleetSection')) $('sidebarFleetSection').style.display = pillar === 'fleet' ? 'block' : 'none';
       if ($('sidebarSupportSection')) $('sidebarSupportSection').style.display = (pillar === 'admin' || (!canContent && pillar === 'private_notes')) ? 'block' : 'none';
@@ -928,6 +949,14 @@ const $ = id => document.getElementById(id);
         $('pageHeaderDesc').textContent = 'Bộ não dùng chung cho Người, Anti & GPT: chuẩn E-E-A-T, Prompt kế hoạch, Giọng văn và Skill từng nền tảng. Agent tự đọc từ đây khi viết hoặc sửa bài trong Kế hoạch.';
         $('planControlsMount').style.display = 'none';
         if (typeof renderContentStudioView === 'function') renderContentStudioView();
+        return;
+      } else if (CURRENT_PAGE === 'shopee') {
+        $('breadcrumbCurrent').textContent = 'Shopee Hub';
+        $('pageHeaderIcon').innerHTML = '🛒';
+        $('pageHeaderTitle').textContent = 'Shopee Hub — Sản Phẩm · Insight · Hoàn Huỷ · Kho · Từ Khóa';
+        $('pageHeaderDesc').textContent = 'Toàn bộ nghiệp vụ Shopee tập trung 1 nơi: Sản phẩm gốc đổ sang 3 shop, Insight & bài đăng kèm lưới ảnh Drive, theo dõi Hoàn huỷ, Kho SP, Hàng đợi Thay thế & Tool Từ khóa.';
+        $('planControlsMount').style.display = 'none';
+        if (typeof renderShopeeWorkspaceView === 'function') renderShopeeWorkspaceView();
         return;
       } else if (CURRENT_PAGE === 'operation') {
         $('breadcrumbCurrent').textContent = 'Vận hành (Operation)';
@@ -7022,6 +7051,124 @@ const $ = id => document.getElementById(id);
     // -------------------------------------------------------------
     let LAST_KIT_INFO = null;
 
+    window.buildAntiOnboardingMd = (u, rawToken) => {
+      const allShops = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : (STATE.profiles || []);
+      const pMap = Object.fromEntries(allShops.map(p => [p.id, p]));
+      const allowedProfs = (!u.allowed_profiles?.length && ['admin', 'manager'].includes(u.role)) || (u.allowed_profiles || []).includes('*')
+        ? allShops
+        : (u.allowed_profiles || []).map(pid => pMap[pid]).filter(Boolean);
+      const allowedChSet = new Set(u.allowed_channels || []);
+      const scopeLines = allowedProfs.length
+        ? allowedProfs.map(p => {
+            const chs = (p.channels || []).filter(c => c.active !== false && (!allowedChSet.size || allowedChSet.has('*') || allowedChSet.has(c.id)));
+            const chNames = chs.map(c => `${c.platform.toUpperCase()}: ${c.name} (${c.id})`).join(', ');
+            return `- **${p.name}** (\`${p.id}\`): ${chNames || 'Tất cả kênh trong dự án'}`;
+          }).join('\n')
+        : '- Toàn quyền các Dự án & Page';
+
+      const baseUrl = 'https://hub.khaihoanderma.com';
+      const mcpJson = JSON.stringify({
+        mcpServers: {
+          'content-hub': {
+            serverUrl: `${baseUrl}/mcp`,
+            headers: {
+              Authorization: `Bearer ${rawToken}`,
+            },
+          },
+        },
+      }, null, 2);
+
+      return `# Hướng Dẫn Anti Tự Kết Nối Content Hub (@${u.username})
+
+> Đưa file này cho **Antigravity (Anti)** trong cuộc hội thoại mới trên máy Mac hoặc Windows của bạn. Anti đọc xong tự cài cấu hình MCP, nạp toàn bộ tool và kiểm tra kết nối để làm việc ngay.
+
+## 1. Thông tin tài khoản & Phạm vi làm việc
+- **Nhân sự:** ${u.display_name} (\`@${u.username}\` · vai trò \`${u.role}\`)
+- **MCP Endpoint (Public HTTPS):** \`${baseUrl}/mcp\`
+- **MCP Endpoint (LAN nội bộ nhanh nhất nếu cùng mạng):** \`http://192.168.1.140:8896/mcp\`
+- **Token cá nhân (khóa đúng quyền tài khoản):** \`${rawToken}\`
+- **Phạm vi Dự án & Page được phân quyền:**
+${scopeLines}
+
+---
+
+## 2. Nhiệm vụ bắt buộc cho Anti (Làm tuần tự 4 bước, không bỏ bước)
+
+### Bước 1 — Kiểm tra Server Xeon đang sống
+Chạy kiểm tra \`${baseUrl}/health\` (phải trả HTTP 200 JSON \`{"service":"content-hub-server",...}\`). Nếu đang ở văn phòng và cần tốc độ cao có thể test thêm \`http://192.168.1.140:8896/health\`.
+
+### Bước 2 — Gắn cấu hình MCP \`content-hub\` (không làm mất MCP sẵn có)
+Đọc file cấu hình MCP toàn cục tại \`~/.gemini/config/mcp_config.json\` (và cập nhật thêm \`~/.gemini/antigravity/mcp_config.json\` nếu file đó tồn tại). Merge khối dưới đây vào mục \`mcpServers\` (giữ nguyên các MCP khác như \`gphotos-content-vision\`, \`codebase-memory-mcp\`...):
+
+\`\`\`json
+${mcpJson}
+\`\`\`
+
+### Bước 3 — Nạp & đọc hiểu toàn bộ nhóm Tool Content Hub
+Sau khi reconnect/reload MCP, xác nhận đã thấy đầy đủ bộ tool Content Hub (54 tools). Các nhóm tool chính để vận hành hằng ngày:
+1. **Đọc dự án, hàng đợi & skill chuẩn:**
+   - \`hub_list_profiles\` — Xem Dự án & Page được phân quyền.
+   - \`hub_get_fb_production_queue\` — Lấy danh sách Page thiếu bài, khung giờ, Hook gần nhất chống trùng & \`media_todo_for_anti\`.
+   - \`hub_list_skills\` — Tải bộ Skill mới nhất (\`[CORE]\` + \`[DAILY_LEARNINGS]\`) của từng nền tảng.
+   - \`hub_list_posts\` — Xem danh sách bài nháp / chờ duyệt / đã lên lịch.
+2. **Sản xuất bài viết & Clone biến thể chống trùng lặp:**
+   - \`hub_one_shot_fb_post\` — Đẩy bài Facebook hoàn chỉnh (Caption Hook \`<=125\` ký tự + \`first_comment\` chứa link + ảnh/video).
+   - \`hub_clone_fb_post_variants\` — Nhân bản 1 bài gốc sang các Page khác kèm biến thể ảnh/video (Pillow crop lệch + micro-tone + 0 EXIF) và rải lịch lệch giờ.
+   - \`hub_one_shot_threads_post\` & \`hub_list_hot_threads\` — Soạn/lướt Hot Threads.
+3. **Upload ảnh thật & Phối hợp với Gemini Web / Hub:**
+   - Ảnh/clip thật lấy từ kho Eagle trên máy qua \`gphotos-content-vision\`, upload lên Xeon bằng \`POST ${baseUrl}/api/media/upload\` (\`Authorization: Bearer ${rawToken}\`, field \`files\`) rồi gắn vào bài.
+   - \`hub_call_anti\` / \`hub_handoff_work\` — Bàn giao trạng thái giữa Anti và Content.
+   - \`hub_get_channel_metrics\` — Xem chỉ số Page & bài ăn đề xuất để tối ưu tuyến bài.
+
+### Bước 4 — Test kết nối thực tế & Báo sẵn sàng
+1. Gọi thử \`hub_list_profiles\` và \`hub_get_fb_production_queue\`.
+2. Xác nhận chỉ trả về đúng các Page trong phạm vi của \`@${u.username}\`.
+3. Trả lời ngắn gọn: **"Đã kết nối Content Hub xong cho @${u.username}, nạp đủ tool và sẵn sàng làm việc!"** rồi bắt đầu nhận lệnh làm bài ngay.
+`;
+    };
+
+    window.downloadAntiMdFile = (filename, content) => {
+      const blob = new Blob([content], { type: 'text/markdown;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast(`📥 Đã tải file ${filename}!`);
+    };
+
+    window.openMyAntiConnectKit = async () => {
+      if (!CURRENT_USER) return toast('Vui lòng đăng nhập trước!');
+      try {
+        const res = await req('/api/auth/my-anti-kit', { method: 'POST', body: '{}' });
+        const u = res.user || CURRENT_USER;
+        const rawToken = res.token || '';
+        const mdText = window.buildAntiOnboardingMd(u, rawToken);
+        const fileName = `anti-connect-${u.username}.md`;
+        window.__LAST_ANTI_MD = { fileName, mdText, rawToken };
+        openQuickModal(
+          `🔌 Connect Anti (.md) — @${esc(u.username)}`,
+          `
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div style="font-size:12.5px;color:#cbd5e1;line-height:1.6;">
+                File <code>${esc(fileName)}</code> đã gắn sẵn <b>Token MCP cá nhân</b> đúng quyền Dự án &amp; Page của tài khoản <b>@${esc(u.username)}</b>. Mở cuộc hội thoại mới bên <b>Anti</b> và thả file này vào là chạy luôn.
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button type="button" class="btn-notion primary" onclick="downloadAntiMdFile(window.__LAST_ANTI_MD.fileName, window.__LAST_ANTI_MD.mdText)">📥 Tải file ${esc(fileName)}</button>
+                <button type="button" class="btn-notion" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mdText).then(()=>toast('📋 Đã copy toàn bộ nội dung .md!'))">📋 Copy nội dung .md</button>
+                <button type="button" class="btn-notion" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.rawToken).then(()=>toast('🔑 Đã copy riêng Token!'))">🔑 Copy riêng Token</button>
+              </div>
+              <textarea readonly style="width:100%;height:320px;background:#0b0e17;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;padding:12px;font-family:ui-monospace,monospace;font-size:11.5px;line-height:1.55;">${esc(mdText)}</textarea>
+            </div>
+          `,
+          [{ label: 'Đóng', onClick: () => closeQuickModal() }]
+        );
+      } catch (e) { toast(e.message); }
+    };
+
     window.openInstallKitModal = async () => {
       $('installKitModalBackdrop').style.display = 'flex';
       $('kitMcpJsonPreview').textContent = 'Đang tải cấu hình kết nối...';
@@ -7396,7 +7543,8 @@ const $ = id => document.getElementById(id);
         canTab('content') && { icon: '🏠', cat: 'Điều hướng', title: 'Trang chủ (Tổng quan)', sub: 'KPI & phủ sóng tiệm hôm nay', run: () => selectWorkspaceView('home') },
         canTab('content') && { icon: '📋', cat: 'Điều hướng', title: 'Tất cả bài viết Content', sub: 'Bảng / Kanban / Lịch tháng', run: () => selectWorkspaceView('all') },
         canTab('content') && { icon: '⏳', cat: 'Điều hướng', title: 'Hàng đợi chờ duyệt (Review)', sub: 'Kiểm tra & duyệt bài', run: () => selectWorkspaceView('review') },
-        canTab('operation') && { icon: '⚡', cat: 'Điều hướng', title: 'Khu Vận Hành (Operation Hub)', sub: 'Ánh xạ Ads/Seeding & Lên SP Web/Shopee', run: () => selectWorkspaceView('operation') },
+        canTab('operation') && { icon: '🛒', cat: 'Điều hướng', title: 'Shopee Hub (Sản phẩm · Insight · Hoàn huỷ · Từ khóa)', sub: 'Toàn bộ nghiệp vụ sàn Shopee', run: () => selectWorkspaceView('shopee') },
+        canTab('operation') && { icon: '⚡', cat: 'Điều hướng', title: 'Khu Vận Hành (Operation Hub)', sub: 'Ads Facebook, Lên SP Web, Traffic & Seeding', run: () => selectWorkspaceView('operation') },
         canTab('dev') && { icon: '🛠️', cat: 'Điều hướng', title: 'Dev & IT Hub (Công việc hằng ngày)', sub: 'Kanban & Bảng Notion kỹ thuật', run: () => { if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = 'tasks'; selectWorkspaceView('dev'); } },
         canTab('dev') && { icon: '🔀', cat: 'Điều hướng', title: 'Kho Git & Dự Án (GitHub Repos)', sub: 'Danh sách repo liên thông', run: () => { if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = 'repos'; selectWorkspaceView('dev'); } },
         canTab('private_notes') && { icon: '🔒', cat: 'Điều hướng', title: 'Góc riêng của tôi', sub: 'Ghi chú cá nhân', run: () => selectWorkspaceView('private_notes') },
