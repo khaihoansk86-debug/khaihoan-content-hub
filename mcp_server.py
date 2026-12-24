@@ -6876,10 +6876,92 @@ async def api_proxy_keyword_tool(request):
     return Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
 
 
+async def api_proxy_ads_tool(request):
+    """Reverse proxy LAN Khai Hoan Ads Tool onto Hub origin so HTTPS iframe works cleanly inside Ads Facebook tab."""
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "operation"):
+        return JSONResponse({"error": "Không có quyền truy cập Tool Ads."}, status_code=403)
+
+    subpath = str(request.path_params.get("subpath") or "").lstrip("/")
+    qs = request.url.query
+    suffix = f"/{subpath}" if subpath else "/"
+    if qs:
+        suffix = f"{suffix}?{qs}"
+
+    method = request.method.upper()
+    req_body = await request.body() if method in ("POST", "PUT", "PATCH") else None
+    req_ct = request.headers.get("content-type", "")
+
+    saved_url = ""
+    try:
+        with hub.get_db() as db:
+            kv = db.execute("SELECT value_json FROM remote_kv_config WHERE key='ads_fb_board'").fetchone()
+            if kv and kv["value_json"]:
+                saved_url = str(json.loads(kv["value_json"]).get("tool_url") or "").strip().rstrip("/")
+    except Exception:
+        saved_url = ""
+
+    def _forward():
+        import urllib.error
+        import urllib.request
+
+        bases = list(dict.fromkeys([
+            b for b in (
+                saved_url,
+                os.environ.get("ADS_TOOL_UPSTREAM", "").strip().rstrip("/"),
+                "http://192.168.1.113:8000",
+                "http://192.168.1.3:8000",
+            ) if b
+        ]))
+        last_err = None
+        for base in bases:
+            url = f"{base}{suffix}"
+            headers = {"Accept": request.headers.get("accept", "*/*")}
+            if req_ct:
+                headers["Content-Type"] = req_ct
+            r = urllib.request.Request(url, data=req_body, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(r, timeout=60) as resp:
+                    raw = resp.read()
+                    ct = resp.headers.get("Content-Type", "application/octet-stream")
+                    cd = resp.headers.get("Content-Disposition", "")
+                    return resp.status, raw, ct, cd
+            except urllib.error.HTTPError as he:
+                return he.code, he.read(), he.headers.get("Content-Type", "text/plain"), ""
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise ConnectionError(f"Không kết nối được Khai Hoan Ads Tool ({', '.join(bases)}): {last_err}")
+
+    try:
+        status_code, raw_bytes, ct, cd = await asyncio.to_thread(_forward)
+    except Exception as exc:
+        return HTMLResponse(
+            f"<div style='font-family:sans-serif;padding:24px;color:#fca5a5;background:#0b0e17;'><h3>Không kết nối được Khai Hoan Ads Tool</h3><p>{html.escape(str(exc))}</p><p style='color:#94a3b8;font-size:13px;'>Hãy kiểm tra máy chạy Ads Tool đã bật chưa hoặc bấm nút ✏️ chỉnh IP/URL ở thanh trên.</p></div>",
+            status_code=502,
+        )
+
+    out_headers = {"Cache-Control": "no-store"}
+    if cd:
+        out_headers["Content-Disposition"] = cd
+    if "text/html" in ct.lower():
+        txt = raw_bytes.decode("utf-8", errors="replace")
+        txt = txt.replace("'/api/", "'/ext-tool/ads/api/").replace('"/api/', '"/ext-tool/ads/api/')
+        txt = txt.replace("'/static/", "'/ext-tool/ads/static/").replace('"/static/', '"/ext-tool/ads/static/')
+        if "<base " not in txt.lower() and "<head>" in txt.lower():
+            txt = txt.replace("<head>", '<head>\n<base href="/ext-tool/ads/">', 1)
+        return HTMLResponse(txt, status_code=status_code, headers=out_headers)
+    return Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
+
+
 routes = [
     Route("/", ui_index, methods=["GET"]),
     Route("/ext-tool/keyword", api_proxy_keyword_tool, methods=["GET", "POST", "PUT", "DELETE"]),
     Route("/ext-tool/keyword/{subpath:path}", api_proxy_keyword_tool, methods=["GET", "POST", "PUT", "DELETE"]),
+    Route("/ext-tool/ads", api_proxy_ads_tool, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
+    Route("/ext-tool/ads/{subpath:path}", api_proxy_ads_tool, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
     Route("/health", api_health, methods=["GET"]),
     Route("/.well-known/oauth-protected-resource", oauth_protected_resource_metadata, methods=["GET"]),

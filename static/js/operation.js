@@ -7,6 +7,7 @@ let OPS_CAMP_Q = '';
 let KEYWORD_TOOL_URL = localStorage.getItem('kh_keyword_tool_url') || 'http://shopeepc:8080/';
 let ADS_BOARD_CACHE = null;
 let ADS_BOARD_EDIT_URL = false;
+let ADS_FB_VIEW_MODE = 'tool'; // 'tool' | 'board'
 const DEFAULT_ADS_TOOL_URL = 'http://192.168.1.113:8000/';
 
 function getAdsToolBaseUrl() {
@@ -201,7 +202,9 @@ async function renderOperationHubView() {
             ? buildOpsCampaignsHtml()
             : (OPS_SUBTAB === 'keyword_tool' ? buildOpsKeywordToolHtml() : buildOpsProductsHtml()))));
 
-    const isFullWidthTab = OPS_SUBTAB === 'keyword_tool' || (OPS_SUBTAB === 'shopee' && typeof SHOPEE_TAB !== 'undefined' && SHOPEE_TAB === 'keyword_tool');
+    const isFullWidthTab = OPS_SUBTAB === 'keyword_tool'
+      || (OPS_SUBTAB === 'ads_fb' && ADS_FB_VIEW_MODE === 'tool')
+      || (OPS_SUBTAB === 'shopee' && typeof SHOPEE_TAB !== 'undefined' && SHOPEE_TAB === 'keyword_tool');
     const secMeta = {
       handoff: { icon: 'megaphone', title: `Bài chạy Ads & Seeding (${(OPS_CACHE.handoff_posts || []).length})`, sub: `${st.handoff_pending || 0} chờ nhận · ${st.handoff_running || 0} đang chạy` },
       products: { icon: 'globe', title: `Sản phẩm lên Web (${(OPS_CACHE.products || []).length})`, sub: `${st.products_waiting_it || 0} chờ IT đăng · ${st.products_published || 0} đã lên web` },
@@ -245,31 +248,44 @@ function buildOpsAdsFbHtml() {
   const rows = board.rows || [];
   const cellStyle = 'width:100%;background:transparent;border:1px solid transparent;border-radius:4px;color:var(--text);font-size:12.5px;padding:6px 8px;outline:none;';
 
-  return `
-    <div style="display:flex;flex-direction:column;gap:12px;">
-      <!-- DEDICATED TOOL ADS SECTION (ANCHOR TEXT ONLY) + TABLE ACTIONS -->
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 14px;background:rgba(255,255,255,0.02);border:1px solid var(--border);border-radius:10px;">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <span style="font-size:12px;color:var(--text-dim);font-weight:600;text-transform:uppercase;letter-spacing:0.04em;">Tool Ads</span>
-          ${ADS_BOARD_EDIT_URL ? `
-            <input id="adsToolUrlInput" style="background:#0d0f16;border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-size:12px;width:240px;" value="${esc(toolUrl)}">
-            <button type="button" class="btn-notion primary" style="padding:4px 9px;font-size:11.5px;" onclick="saveAdsToolBaseUrl(document.getElementById('adsToolUrlInput').value)">Lưu</button>
-            <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11.5px;" onclick="toggleAdsUrlEditor()">Hủy</button>
-          ` : `
-            <a href="${esc(toolUrl)}" target="_blank" class="btn-notion primary" style="text-decoration:none;padding:5px 12px;font-size:12.5px;font-weight:600;">
-              🚀 Mở Khai Hoan Ads Tool ↗
-            </a>
-            <button type="button" class="btn-notion" style="padding:4px 7px;font-size:11px;color:var(--text-dim);" onclick="toggleAdsUrlEditor()" title="Chỉnh đường dẫn Tool Ads">✏️</button>
-          `}
-        </div>
-
-        <div style="display:flex;align-items:center;gap:6px;">
-          <button type="button" class="btn-notion" style="padding:5px 10px;font-size:12px;" onclick="adsBoardAddColumn()">+ Thêm cột</button>
-          <button type="button" class="btn-notion primary" style="padding:5px 12px;font-size:12px;" onclick="adsBoardAddRow()">+ Thêm hàng</button>
-        </div>
+  const topBar = `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:9px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button type="button" class="btn-notion ${ADS_FB_VIEW_MODE === 'tool' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 10px;" onclick="ADS_FB_VIEW_MODE='tool';renderOperationHubView();">🚀 Giao diện Tool Ads</button>
+        <button type="button" class="btn-notion ${ADS_FB_VIEW_MODE === 'board' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 10px;" onclick="ADS_FB_VIEW_MODE='board';renderOperationHubView();">📋 Bảng giao việc (${rows.length})</button>
+        ${ADS_BOARD_EDIT_URL ? `
+          <input id="adsToolUrlInput" style="background:#0d0f16;border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-size:12px;width:220px;" value="${esc(toolUrl)}">
+          <button type="button" class="btn-notion primary" style="padding:4px 9px;font-size:11.5px;" onclick="saveAdsToolBaseUrl(document.getElementById('adsToolUrlInput').value)">Lưu</button>
+          <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11.5px;" onclick="toggleAdsUrlEditor()">Hủy</button>
+        ` : `
+          <span class="pill" style="font-size:10px;background:rgba(59,130,246,0.14);color:#93c5fd;border:1px solid rgba(59,130,246,0.3);">${esc(toolUrl)}</span>
+          <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;color:var(--text-dim);" onclick="toggleAdsUrlEditor()" title="Chỉnh IP/URL Tool Ads">✏️</button>
+        `}
       </div>
+      <div style="display:flex;align-items:center;gap:6px;">
+        ${ADS_FB_VIEW_MODE === 'tool' ? `
+          <button type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="const f=$('adsToolIframe');if(f)f.src='/ext-tool/ads/?_t='+Date.now()">🔄 Tải lại</button>
+          <a href="${esc(toolUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:11.5px;padding:4px 11px;">🚀 Mở tab riêng ↗</a>
+        ` : `
+          <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="adsBoardAddColumn()">+ Thêm cột</button>
+          <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;" onclick="adsBoardAddRow()">+ Thêm hàng</button>
+        `}
+      </div>
+    </div>
+  `;
 
-      <!-- PURE NOTION-STYLE EDITABLE TASK TABLE -->
+  if (ADS_FB_VIEW_MODE === 'tool') {
+    return `
+      <div style="display:flex;flex-direction:column;gap:8px;width:100%;">
+        ${topBar}
+        <iframe id="adsToolIframe" src="/ext-tool/ads/" style="width:100%;height:calc(100vh - 155px);min-height:680px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
+      </div>
+    `;
+  }
+
+  return `
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      ${topBar}
       <div class="notion-table-wrap" style="overflow-x:auto;">
         <table class="notion-table" style="border-collapse:collapse;">
           <thead>

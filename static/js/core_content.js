@@ -658,6 +658,7 @@ const $ = id => document.getElementById(id);
         if ($('opsNavHandoffAll')) $('opsNavHandoffAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'handoff');
         if ($('opsNavAdsFb')) $('opsNavAdsFb').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'ads_fb');
         if ($('opsNavCampaigns')) $('opsNavCampaigns').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'campaigns');
+        if ($('opsNavKeywordTool')) $('opsNavKeywordTool').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'keyword_tool');
         if ($('opsNavProductsAll')) $('opsNavProductsAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'products' && !curCh);
         if ($('countOpsShopeeBadge') && STATE.ops_stats) $('countOpsShopeeBadge').textContent = STATE.ops_stats.shopee_returns_pending || 0;
         const webChannels = Object.entries(OPS_CHANNEL_META).filter(([k]) => k.startsWith('web_'));
