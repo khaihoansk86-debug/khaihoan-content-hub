@@ -192,6 +192,7 @@ def open_index_db(db_path: Path = DEFAULT_DB) -> sqlite3.Connection:
             vision_star INTEGER DEFAULT 0,
             vision_summary TEXT DEFAULT '',
             vision_updated_at TEXT DEFAULT '',
+            suspect_screenshot INTEGER DEFAULT 0,
             indexed_at TEXT DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS idx_ep_tier_status ON eagle_photos(quality_tier, vision_status, is_cluster_rep);
@@ -216,7 +217,34 @@ def open_index_db(db_path: Path = DEFAULT_DB) -> sqlite3.Connection:
         """
     )
     conn.commit()
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(eagle_photos)").fetchall()}
+    if "suspect_screenshot" not in cols:
+        conn.execute("ALTER TABLE eagle_photos ADD COLUMN suspect_screenshot INTEGER DEFAULT 0")
+        conn.commit()
     return conn
+
+
+SCREENSHOT_DIMS = {
+    (1170, 2532), (1284, 2778), (1290, 2796), (1179, 2556), (1125, 2436),
+    (1242, 2688), (828, 1792), (750, 1334), (1080, 2400), (1080, 2340),
+    (1080, 2408), (1080, 2412), (720, 1600), (720, 1560), (1440, 3200),
+    (941, 1672), (576, 1024),
+}
+
+
+def detect_suspect_screenshot(w: int, h: int, name: str, tags: list[Any]) -> int:
+    """Zero-token heuristic flagging phone/TikTok/UI screenshots so they don't pollute organic Facebook photo pools."""
+    low = f"{name} {' '.join(str(t) for t in tags)}".lower()
+    if any(k in low for k in ("screenshot", "screen shot", "chụp màn hình", "tiktok", "capcut")):
+        return 1
+    if (w, h) in SCREENSHOT_DIMS:
+        return 1
+    if w > 0 and h > 0:
+        r = w / h
+        # Standard modern smartphone full-screen aspect ratio (9:19.5 .. 9:21, i.e. 0.42..0.475)
+        if 0.41 <= r <= 0.478:
+            return 1
+    return 0
 
 
 def classify_aspect(w: int, h: int) -> str:
@@ -378,6 +406,7 @@ def scan_single_info_dir(args: tuple[str, dict[str, str], str]) -> dict[str, Any
         "brightness": bright,
         "contrast": contrast,
         "existing_pool": existing_pool,
+        "suspect_screenshot": detect_suspect_screenshot(w, h, str(meta.get("name") or ""), tags),
     }
 
 
@@ -598,7 +627,7 @@ def cmd_index(args: argparse.Namespace) -> None:
                 r["customer_name"], r["is_curated"], r["aspect_bucket"],
                 r["dhash"], r["dhash_int"], r["blur_score"], r["brightness"], r["contrast"],
                 r["session_id"], cid, is_rep, csize, tier,
-                v_status, v_pool, v_star, v_sum, v_upd, now_iso,
+                v_status, v_pool, v_star, v_sum, v_upd, r.get("suspect_screenshot", 0), now_iso,
             ))
 
     with db:
@@ -609,8 +638,8 @@ def cmd_index(args: argparse.Namespace) -> None:
                 hydrated_full, full_path, thumb_path, folders_json, tags_json, customer_name,
                 is_curated, aspect_bucket, dhash, dhash_int, blur_score, brightness, contrast,
                 session_id, burst_cluster_id, is_cluster_rep, cluster_size, quality_tier,
-                vision_status, vision_pool, vision_star, vision_summary, vision_updated_at, indexed_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                vision_status, vision_pool, vision_star, vision_summary, vision_updated_at, suspect_screenshot, indexed_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(eagle_id) DO UPDATE SET
                 library_path=excluded.library_path,
                 name=excluded.name, ext=excluded.ext,
@@ -624,6 +653,7 @@ def cmd_index(args: argparse.Namespace) -> None:
                 session_id=excluded.session_id, burst_cluster_id=excluded.burst_cluster_id,
                 is_cluster_rep=excluded.is_cluster_rep, cluster_size=excluded.cluster_size,
                 quality_tier=excluded.quality_tier,
+                suspect_screenshot=excluded.suspect_screenshot,
                 vision_status=CASE WHEN eagle_photos.vision_status='verified' THEN eagle_photos.vision_status ELSE excluded.vision_status END,
                 vision_pool=CASE WHEN eagle_photos.vision_status='verified' THEN eagle_photos.vision_pool ELSE excluded.vision_pool END,
                 vision_star=CASE WHEN eagle_photos.vision_status='verified' THEN eagle_photos.vision_star ELSE excluded.vision_star END,
@@ -662,6 +692,8 @@ def cmd_sheet(args: argparse.Namespace) -> None:
     tier_filter = args.tier or "A_hero_rep"
 
     where = ["is_cluster_rep = 1", "vision_status = 'pending'"]
+    if not getattr(args, "include_screenshots", False):
+        where.append("COALESCE(suspect_screenshot, 0) = 0")
     params: list[Any] = []
     if tier_filter != "all":
         where.append("quality_tier = ?")
@@ -690,9 +722,9 @@ def cmd_sheet(args: argparse.Namespace) -> None:
         print(json.dumps({"ok": True, "count": 0, "note": "No pending items match filter."}))
         return
 
-    cols = 6 if len(rows) > 20 else (5 if len(rows) > 12 else min(4, len(rows)))
+    cols = 4 if (len(rows) <= 16 or getattr(args, "detail", "normal") == "high") else (6 if len(rows) > 20 else 5)
     rows_n = math.ceil(len(rows) / cols)
-    tile = 192
+    tile = 360 if cols <= 4 else 224
     lbl_h = 22
     pad = 4
     W = cols * (tile + pad) + pad
@@ -859,6 +891,8 @@ def cmd_query(args: argparse.Namespace) -> None:
     exclude = load_used_hub_eagle_ids(args.exclude.split(",") if args.exclude else [])
 
     where = ["hydrated_full = 1", "is_cluster_rep = 1", "quality_tier IN ('A_hero_rep', 'B_usable_rep')"]
+    if not getattr(args, "include_screenshots", False):
+        where.append("COALESCE(suspect_screenshot, 0) = 0")
     params: list[Any] = []
     if args.pool:
         pools = [p.strip() for p in args.pool.split(",") if p.strip()]
@@ -887,11 +921,31 @@ def cmd_query(args: argparse.Namespace) -> None:
                  vision_star DESC, is_curated DESC, blur_score DESC
         LIMIT ?
     """
-    params.append(int(args.limit) + len(exclude) + 20)
+    fetch_cap = max(int(args.limit) * 6, 120) if getattr(args, "same_session", False) else (int(args.limit) + len(exclude) + 20)
+    params.append(fetch_cap)
+    raw_rows = [r for r in db.execute(sql, params).fetchall() if r["eagle_id"] not in exclude]
+
+    if getattr(args, "same_session", False) and raw_rows:
+        # Group by session_id so multi-photo Facebook posts share cohesive lighting & same clinical case!
+        sess_groups: dict[str, list[sqlite3.Row]] = {}
+        for r in raw_rows:
+            sess_groups.setdefault(r["session_id"] or r["eagle_id"], []).append(r)
+        ranked_sessions = sorted(
+            sess_groups.values(),
+            key=lambda grp: (
+                1 if len(grp) >= 2 else 0,
+                min(len(grp), 5),
+                max(int(x["vision_star"] or 0) for x in grp),
+                max(float(x["blur_score"] or 0.0) for x in grp),
+            ),
+            reverse=True,
+        )
+        ordered_rows = [r for grp in ranked_sessions for r in grp]
+    else:
+        ordered_rows = raw_rows
+
     out = []
-    for r in db.execute(sql, params).fetchall():
-        if r["eagle_id"] in exclude:
-            continue
+    for r in ordered_rows:
         out.append({
             "eagle_id": r["eagle_id"],
             "dim": f"{r['width']}x{r['height']}",
@@ -906,7 +960,51 @@ def cmd_query(args: argparse.Namespace) -> None:
         })
         if len(out) >= int(args.limit):
             break
-    print(json.dumps({"ok": True, "excluded_count": len(exclude), "count": len(out), "items": out}, ensure_ascii=False, indent=2))
+    print(json.dumps({"ok": True, "excluded_count": len(exclude), "same_session": bool(getattr(args, "same_session", False)), "count": len(out), "items": out}, ensure_ascii=False, indent=2))
+
+
+def _compute_safe_edge_offset(im: Image.Image, target_len: int, axis: int) -> int:
+    """
+    Border-logo & focal-subject safe crop offset:
+    Measures Sobel gradient energy across candidate crop windows along `axis` (0=horizontal, 1=vertical)
+    and penalizes slicing right through high-contrast border text/logos near the outer 15% edges.
+    """
+    cw, ch = im.size
+    full_len = cw if axis == 0 else ch
+    slack = full_len - target_len
+    if slack <= 4:
+        return 0
+    try:
+        scale = 320.0 / max(cw, ch)
+        sw, sh = max(32, int(round(cw * scale))), max(32, int(round(ch * scale)))
+        gray = np.asarray(im.resize((sw, sh), Image.Resampling.BILINEAR).convert("L"), dtype=np.float32)
+        gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+        mag = cv2.magnitude(gx, gy)
+        profile = mag.mean(axis=0) if axis == 0 else mag.mean(axis=1)
+        s_full = len(profile)
+        s_win = max(8, min(s_full - 1, int(round(target_len * s_full / full_len))))
+        s_slack = s_full - s_win
+        if s_slack <= 1:
+            return slack // 2
+        default_center = 0.5 if axis == 0 else 0.35
+        best_pos = int(round(s_slack * default_center))
+        best_score = -1e18
+        csum = np.concatenate(([0.0], np.cumsum(profile)))
+        mean_e = float(profile.mean()) + 1e-5
+        for pos in range(0, s_slack + 1):
+            inside = float(csum[pos + s_win] - csum[pos]) / s_win
+            # Penalize cutting directly through a sharp text/logo spike right on the cut boundary
+            left_cut = float(profile[pos]) if pos > 0 else 0.0
+            right_cut = float(profile[min(s_full - 1, pos + s_win - 1)]) if pos < s_slack else 0.0
+            center_bias = 1.0 - 0.18 * abs((pos / max(1, s_slack)) - default_center)
+            score = (inside * center_bias) - 0.28 * (left_cut + right_cut) + (0.05 * mean_e)
+            if score > best_score:
+                best_score = score
+                best_pos = pos
+        return max(0, min(slack, int(round(best_pos * slack / s_slack))))
+    except Exception:
+        return int(slack * (0.5 if axis == 0 else 0.35))
 
 
 def sanitize_and_crop_slot(
@@ -929,12 +1027,11 @@ def sanitize_and_crop_slot(
         tr, cr = tw / th, cw / ch
         if cr > tr + 0.005:
             nw = int(round(ch * tr))
-            left = (cw - nw) // 2
+            left = (cw - nw) // 2 if crop_rel else _compute_safe_edge_offset(im, nw, axis=0)
             im = im.crop((left, 0, left + nw, ch))
         elif cr < tr - 0.005:
             nh = int(round(cw / tr))
-            # Slightly bias vertical crop upward (35%) so portraits don't clip heads!
-            top = int((ch - nh) * 0.35)
+            top = int((ch - nh) * 0.35) if crop_rel else _compute_safe_edge_offset(im, nh, axis=1)
             im = im.crop((0, top, cw, top + nh))
         im = im.resize((tw, th), Image.Resampling.LANCZOS)
         if bright != 1.0:
@@ -945,9 +1042,8 @@ def sanitize_and_crop_slot(
             im = ImageEnhance.Color(im).enhance(color)
         im = im.filter(ImageFilter.UnsharpMask(radius=0.9, percent=48, threshold=3))
 
-        # Pure pixel-buffer RGB rebuild (0 bytes EXIF/IPTC/XMP/C2PA/caBX!)
-        clean = Image.new("RGB", im.size)
-        clean.putdata(list(im.getdata()))
+        # Pure pixel-buffer RGB rebuild (0 bytes EXIF/IPTC/XMP/C2PA/caBX, Pillow 14+ safe!)
+        clean = Image.frombytes("RGB", im.size, im.tobytes())
         out_path.parent.mkdir(parents=True, exist_ok=True)
         clean.save(out_path, format="JPEG", quality=92, optimize=True, progressive=True, subsampling=0)
 
@@ -1116,8 +1212,10 @@ def main() -> None:
     p_idx.add_argument("--library", default="", help="Override Eagle library path")
     p_idx.add_argument("--force", action="store_true", help="Recompute all CV hashes")
 
-    p_sh = sub.add_parser("sheet", help="Tier 1: Build 36-tile numbered Contact Sheet for pending Tier-A reps")
-    p_sh.add_argument("--limit", type=int, default=36)
+    p_sh = sub.add_parser("sheet", help="Tier 1: Build numbered Contact Sheet (4x4 high-detail or 6x6 batch) for pending Tier-A reps")
+    p_sh.add_argument("--limit", type=int, default=16, help="Default 16 (4x4 crisp clinical detail) or up to 36 (6x6 fast sweep)")
+    p_sh.add_argument("--detail", choices=["normal", "high"], default="high", help="high=4x4 360px tiles so small labels/probes stay legible")
+    p_sh.add_argument("--include-screenshots", action="store_true", help="Include phone/TikTok suspect screenshots")
     p_sh.add_argument("--tier", default="A_hero_rep", help="A_hero_rep | B_usable_rep | all")
     p_sh.add_argument("--curated-only", action="store_true")
     p_sh.add_argument("--customer-only", action="store_true")
@@ -1135,6 +1233,8 @@ def main() -> None:
     p_q.add_argument("--keyword", default="")
     p_q.add_argument("--min-star", type=int, default=0)
     p_q.add_argument("--exclude", default="")
+    p_q.add_argument("--same-session", action="store_true", help="Group multi-photo candidates from the same shoot session/lighting")
+    p_q.add_argument("--include-screenshots", action="store_true", help="Include phone/TikTok suspect screenshots")
     p_q.add_argument("--limit", type=int, default=12)
 
     p_rp = sub.add_parser("render-post", help="Tier 2: Crop, sanitize (0 AI/EXIF) & build Mobile Grid Preview")

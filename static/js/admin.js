@@ -255,6 +255,9 @@
     };
 
     function _buildAntiOnboardingMd(u, rawToken) {
+      if (typeof window.buildAntiOnboardingMd === 'function') {
+        return window.buildAntiOnboardingMd(u, rawToken);
+      }
       const allShops = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : STATE.profiles;
       const pMap = Object.fromEntries(allShops.map(p => [p.id, p]));
       const allowedProfs = (u.allowed_profiles || []).includes('*')

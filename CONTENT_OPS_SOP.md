@@ -9,9 +9,9 @@
 
 | Vai trò | Phụ trách chính | TUYỆT ĐỐI KHÔNG LÀM |
 |---|---|---|
-| **Annie (Tổng biên tập)** | 1. Họp chốt **Kế hoạch tháng/tuần** trên Gemini Web.<br>2. Mở **Hub** đọc duyệt bài kèm ảnh thật & chốt đăng/hẹn giờ. | Không phải tự điền tay từng bài vào Hub, không phải tự mò ảnh Eagle, không phải bấm `Luôn cho phép` nhiều lần. |
-| **Gemini Web (Não chiến lược & Biên tập)** | 1. Thảo luận 2 chiều về trend, dịch vụ mũi nhọn, văn phong với Annie.<br>2. Xuất **Bảng Kế hoạch tháng** & **Toàn văn bài viết** rõ ràng ngay trên màn hình chat theo khuôn chuẩn. | **KHÔNG tự gọi MCP write tool** (`hub_one_shot_*`, `hub_upsert_post`...) để tránh popup `Luôn cho phép` và tránh giấu chữ trong hộp lệnh; **KHÔNG tự vẽ ảnh AI**; **KHÔNG tự viết ào** khi Annie chưa chốt kế hoạch. |
-| **Anti (Mac Orchestrator & Media Pipeline)** | 1. Gom dữ liệu thật từ Hub + kho **20.700+ ảnh thật Eagle** dẫn vào Gemini Web.<br>2. Đọc trọn vẹn kế hoạch/bài từ tab Gemini Web (`read_gemini_response`) đẩy lên Hub.<br>3. Lọc ảnh thật Eagle (chống trùng 30 ngày), soi mắt từng pixel, xử lý ảnh (`4:5`/`1:1`, cân sáng, xóa 100% metadata AI/EXIF) và gắn song song lên Hub.<br>4. Bắn đăng / hẹn giờ hàng loạt qua **Meta Graph API**. | Không bịa ảnh/link, không dùng ảnh AI lỗi chữ hoặc chi tiết nhạy cảm, không đăng mù khi chưa kiểm tra trạng thái. |
+| **Annie (Tổng biên tập)** | 1. Họp chốt **Kế hoạch tháng/tuần** (trên Anti hoặc Gemini Web).<br>2. Mở **Hub** đọc duyệt bài kèm ảnh thật & chốt đăng/hẹn giờ. | Không phải tự điền tay từng bài vào Hub, không phải tự mò ảnh Eagle, không phải bấm `Luôn cho phép` nhiều lần. |
+| **Anti + Subagent Tổng Biên Tập (Engine Nội Dung & Điều Phối Mặc Định)** | 1. Trực tiếp Research lịch sử bài trên Hub, soi full-res ảnh thật Eagle **trước khi viết (Gate #0)**.<br>2. Thiết kế Format + Bố cục Mobile `1..5` ảnh, viết Nháp 1 và bật **Subagent Tổng Biên Tập Y Khoa** chấm điểm độc lập (`/50`) + gọt Bản FINAL (`>= 45/50`) trong `< 2.5` phút/bài (không phụ thuộc Chrome).<br>3. Render **Safe-Edge Crop** né logo, dựng `mobile_grid_preview.jpg`, tẩy 100% metadata AI/C2PA/EXIF và đẩy lên Hub (`status="review"`).<br>4. Bắn đăng / hẹn giờ hàng loạt qua **Meta Graph API**. | Không bịa ảnh/link, không độn ảnh sai chủ đề, không đẩy bản nháp 1 chưa qua phản biện, không đăng mù khi chưa kiểm tra trạng thái. |
+| **Gemini / Nano Banana (Hậu kỳ Ảnh & Họp Kế Hoạch Tương Tác)** | 1. **Chỉnh sửa hình ảnh hậu kỳ khi cần:** Nhận ảnh thật từ Anti để dọn nền, cân sáng thẩm mỹ hoặc đóng khung sạch (sau đó Anti tẩy 100% byte C2PA/AI).<br>2. Họp 2 chiều trên Gemini Web khi Annie muốn bàn trực tiếp kế hoạch tháng/trend trên trình duyệt. | **KHÔNG tự vẽ mặt người/da AI giả**; trên Gemini Web **KHÔNG tự gọi MCP write tool** để tránh popup `Luôn cho phép`. |
 
 ---
 
@@ -90,12 +90,12 @@ PHOTO_BRIEF:
 
 ## 5. Bộ Luật Nội Dung E-E-A-T, Format Sáng Tạo & Bố Cục Đa Ảnh Mobile Facebook
 
-- **Quy trình viết từng bước có đánh giá (CẤM làm ào ào):**
-  1. **Bước 1 (Đề xuất Format & Bố cục):** Gemini Web chủ động đề xuất góc khai thác + định dạng sáng tạo (*Kể chuyện ca thật, Bóc lầm tưởng, So sánh 2 lựa chọn, Checklist 4 bước, Hậu trường vô khuẩn Clinic...*) + chọn **Preset bố cục ảnh Mobile** phù hợp (xoay vòng đa dạng giữa các Page, không để cả 4 Page cùng đăng 1 ảnh đơn).
-  2. **Bước 2 (Viết nháp 1–2 bài/nhịp):** Viết sâu từng bài (hoặc từng cặp) gắn chặt câu chữ với từng ô ảnh `SLOT_1..N`.
-  3. **Bước 3 (Vòng Phản biện & Mài sắc):** Bắt buộc tự chấm điểm 5 tiêu chí (*Hook `<125` ký tự · Độ đời thực đúng vai Page · E-E-A-T y khoa · Khớp chữ & ảnh · First Comment*) và **viết lại bản FINAL** nếu bất kỳ tiêu chí nào `< 8.5/10` — không đẩy bản nháp đầu tiên lên Hub.
-  4. **Bước 4 (Anti bốc & xử lý ảnh Eagle):** Anti chỉ phụ trách bốc ảnh thật từ Eagle đúng số lượng & vai trò từng ô `SLOT_1..N` (chống trùng 30 ngày), soi mắt toàn độ phân giải, crop đúng tỷ lệ Preset Mobile, dựng **ảnh preview lưới Mobile** kiểm duyệt trước khi upload, xóa 100% metadata AI/C2PA/EXIF.
-  5. **Bước 5 (Nghiệm thu đẩy Hub):** Upload đúng thứ tự `media[0..N-1]` lên Xeon (`hub.py` Graph API hỗ trợ tối đa 10 ảnh/bài), đẩy `status="review"` kèm ghi chú kiểm duyệt cho Annie.
+- **Quy trình Hybrid 5 bước có 3 cổng kiểm duyệt (CẤM làm ào ào):**
+  1. **Bước 1 + Gate #0 (Research Hub & Soi Full-Res Ảnh Thật TRƯỚC Khi Viết):** Đọc bài gần đây chống trùng, bốc ảnh ứng viên Eagle (`eagle_media_indexer.py query --same-session` trên Mac Mini hoặc `hub_request_media_change` qua `MacInverter` trên máy từ xa) và **mở xem full-res từng tấm** để đọc đúng chữ trên nhãn/thiết bị. Thiếu ảnh đẹp đồng bộ thì hạ Preset (`4C -> 3B / 2A`), cấm độn ảnh sai chủ đề.
+  2. **Bước 2 (Thiết kế Format & Viết Nháp 1 trực tiếp trên Anti):** Xoay vòng đa dạng Format + chọn **Preset bố cục ảnh Mobile (`1V..5A`)**, viết Nháp 1 gắn chặt với các ô ảnh (không lộ mã `SLOT_` vào caption).
+  3. **Bước 3 + Gate #1 (Subagent Tổng Biên Tập Y Khoa phản biện độc lập):** Bật `invoke_subagent` chấm thẳng 5 tiêu chí (`/50`: *Hook `<125` ký tự · Nhịp câu mobile `12–18` chữ đúng vai Page · E-E-A-T y khoa `0` từ cấm · Khớp chữ & ảnh · First Comment*) và **viết lại bản FINAL (`>= 45/50`)** có Python kiểm đếm tự động.
+  4. **Bước 4 + Gate #2 (Tùy chọn bắn ảnh qua Gemini chỉnh sửa hậu kỳ + Safe-Edge Render & Tẩy nhãn AI):** Nếu ảnh cần dọn nền/cân sáng thẩm mỹ thì bắn qua Gemini / `image-generator` (Nano Banana) chỉnh ảnh thật ➔ chạy `render-post` (hoặc Pillow `Image.frombytes('RGB', ...)`) để **Safe-Edge Crop né logo**, dựng **`mobile_grid_preview.jpg`** kiểm mắt lần cuối và xóa 100% metadata AI/C2PA/EXIF.
+  5. **Bước 5 (Nghiệm thu đẩy Hub):** Upload đúng thứ tự `media[0..N-1]` tới `POST /api/media/upload` (lấy `resp["items"][0]`), đẩy `status="review"` (`post_format="carousel"` cho `>=2` ảnh, `"image_single"` cho 1 ảnh).
 
 - **Bảng Preset Bố Cục Ảnh Facebook Chuẩn Mobile (Vùng an toàn 80% chính giữa mỗi ảnh):**
   - **`1V`** (`1080×1350`, 1 ảnh dọc `4:5`): Bài tư vấn sâu, chân dung Dược sĩ, 1 điểm nhấn lớn trên ĐT.
