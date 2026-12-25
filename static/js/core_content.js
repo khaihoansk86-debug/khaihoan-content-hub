@@ -7904,6 +7904,10 @@ ${mcpJson}
    python3 ~/.contenthub_bridge/anti_hub_cli.py publish-review --post-json /tmp/post_payload.json --eagle-ids "<EID1,EID2>"
    \`\`\`
    *(Trên máy từ xa dùng ảnh từ MacInverter thì truyền \`--post-id <draft_post_id> --remote-candidate c1\`).* Mở \`read_file\` kiểm nhanh ảnh \`mobile_grid_preview\` (nếu có) rồi trả mã bài \`#KH-...\` cho người dùng duyệt ngay trên ${baseUrl}/!
+
+### Khi làm Cả Tuần 1 Page hoặc Lập Kế Hoạch 10+ Page (Động Cơ Cấp Số 2 & 3):
+- **"Làm bài của page X tuần này / 7 ngày tới" (~2.5 phút/7 bài):** Chạy \`python3 ~/.contenthub_bridge/anti_hub_cli.py prepare-pack --channels <channel_id> --days 7\` (tự xoay 7 Format × 7 Preset + khóa ảnh riêng từng ngày + gom câu hỏi thật khách hàng từ \`hot_threads\` + xuất 1 tờ \`pack_visual_sheet.jpg\` để soi mắt 1 lần) ➔ chia 2–3 Subagent viết song song (2–3 bài/nhánh để không loãng văn) ➔ đẩy cả tuần bằng \`python3 ~/.contenthub_bridge/anti_hub_cli.py publish-batch --batch-json /tmp/week_batch.json\`.
+- **"Làm kế hoạch 10 page của dự án Y":** Chạy \`prepare-pack --profile-id <pid> --channels all --days 7\` (tự rải giờ vàng lệch nhau chống spam Meta & chống đụng chủ đề cùng ngày) ➔ điền \`title, angle_note, photo_brief\` riêng theo Persona từng Page ➔ đẩy toàn bộ slot \`draft\` lên Ma trận Hub trong 2 giây bằng \`python3 ~/.contenthub_bridge/anti_hub_cli.py push-plan --profile-id <pid> --plan-json /tmp/plan.json\`.
 `;
     };
 
