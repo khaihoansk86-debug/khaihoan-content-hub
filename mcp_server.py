@@ -2151,6 +2151,13 @@ def _get_current_user(request) -> dict[str, Any] | None:
             return auth.authenticate_api_token(db, token)
         if token.startswith("ch_oat_"):
             return auth.verify_oauth_access_token(db, token)
+        expected_static = auth.get_mcp_token(db)
+        if expected_static and hmac.compare_digest(token, expected_static):
+            users = auth.list_users(db)
+            for u in users:
+                if u.get("role") == "admin":
+                    return u
+            return users[0] if users else None
         return auth.get_user_by_session(db, token)
 
 

@@ -7859,49 +7859,51 @@ const $ = id => document.getElementById(id);
         },
       }, null, 2);
 
-      return `# Hướng Dẫn Anti Tự Kết Nối & Cài Chuẩn Vận Hành Content Hub (@${u.username})
+      return `# ⚡ Connect & Làm Bài Ngay Trên Content Hub (@${u.username})
 
-> Đưa file này cho **Antigravity (Anti)** trong cuộc hội thoại mới trên máy Mac hoặc Windows của bạn. Anti đọc xong tự cài cấu hình MCP, tự đồng bộ bộ Skill chuẩn từ Server về máy và kiểm tra kết nối để làm việc ngay.
+> **CHỈ THỊ TỐC HÀNH CHO ANTIGRAVITY (ANTI):** KHÔNG đọc tài liệu MCP, KHÔNG dò thư mục, KHÔNG bắt người dùng bấm Refresh MCP hay mở lại chat mới! Chạy ngay **1 lệnh duy nhất ở Bước 1 (< 3 giây)** để kết nối thẳng và vào làm bài luôn trong **< 60 giây/bài**.
 
-## 1. Thông tin tài khoản & Phạm vi làm việc
-- **Nhân sự:** ${u.display_name} (\`@${u.username}\` · vai trò \`${u.role}\`)
-- **MCP Endpoint (Public HTTPS):** \`${baseUrl}/mcp\`
-- **MCP Endpoint (LAN nội bộ nhanh nhất nếu cùng mạng):** \`http://192.168.1.140:8896/mcp\`
-- **Token cá nhân (khóa đúng quyền tài khoản):** \`${rawToken}\`
-- **Lưu ý HTTP Script / curl qua Cloudflare:** Luôn truyền thêm header \`User-Agent: Mozilla/5.0\` khi gọi REST/MCP bằng Python hoặc \`curl\` để không bị Cloudflare chặn \`403\`.
-- **Phạm vi Dự án & Page được phân quyền:**
+## 1. Tài khoản & Quyền Page của @${u.username}
+- **Nhân sự:** ${u.display_name} (\`@${u.username}\` · \`${u.role}\`)
+- **Server:** \`${baseUrl}\` (MCP: \`${baseUrl}/mcp\`)
+- **Token cá nhân:** \`${rawToken}\`
+- **Các Page được phân quyền:**
 ${scopeLines}
 
 ---
 
-## 2. Nhiệm vụ bắt buộc cho Anti (Làm tuần tự 4 bước, không bỏ bước)
+## 2. Bước 1 — Kết nối 1 lệnh duy nhất & Lấy danh sách Page thiếu bài hôm nay (< 3 giây)
+Chạy ngay lệnh dưới đây (tự động tải CLI tốc hành \`anti_hub_cli.py\`, tự cài \`mcp_config.json\`, tự đồng bộ Skill chuẩn về máy và in ra ngay danh sách Page đang thiếu bài hôm nay mà **không cần reload Anti**):
 
-### Bước 1 — Kiểm tra Server Xeon đang sống
-Chạy kiểm tra \`${baseUrl}/health\` kèm \`User-Agent: Mozilla/5.0\` (phải trả HTTP 200 JSON \`{"service":"content-hub-server",...}\`). Nếu đang ở văn phòng và thấy \`http://192.168.1.140:8896/health\` phản hồi \`<100ms\` có thể dùng LAN để tăng tốc upload.
+\`\`\`bash
+mkdir -p ~/.contenthub_bridge && curl -fsSL -H "User-Agent: Mozilla/5.0" ${baseUrl}/static/anti_hub_cli.py -o ~/.contenthub_bridge/anti_hub_cli.py && python3 ~/.contenthub_bridge/anti_hub_cli.py connect --url "${baseUrl}" --token "${rawToken}"
+\`\`\`
 
-### Bước 2 — Gắn cấu hình MCP \`content-hub\` (không làm mất MCP sẵn có)
-Đọc file cấu hình MCP toàn cục tại \`~/.gemini/config/mcp_config.json\` (và cập nhật thêm \`~/.gemini/antigravity/mcp_config.json\` nếu file đó tồn tại). Merge khối dưới đây vào mục \`mcpServers\` (giữ nguyên các MCP khác như \`gphotos-content-vision\`, \`codebase-memory-mcp\`...):
-
+*(Dự phòng nếu Server chưa kịp cập nhật file static: merge khối JSON dưới vào \`~/.gemini/config/mcp_config.json\` và gọi JSON-RPC tới \`${baseUrl}/mcp\` kèm header \`User-Agent: Mozilla/5.0\` + \`Authorization: Bearer ${rawToken}\`):*
 \`\`\`json
 ${mcpJson}
 \`\`\`
 
-> **Quan trọng ngay sau Bước 2:** Nếu \`call_mcp_tool\` trong phiên chat hiện tại chưa nhận token mới (báo \`Unauthorized: rejected by transport\`), hãy nhắc người dùng bấm **Refresh MCP Servers** (hoặc mở cuộc hội thoại mới), đồng thời trong lượt hiện tại bạn có thể gọi JSON-RPC trực tiếp tới \`${baseUrl}/mcp\` kèm \`Authorization: Bearer ${rawToken}\` + \`User-Agent: Mozilla/5.0\` để hoàn tất Bước 3 & 4 không bị gián đoạn.
+---
 
-### Bước 3 — Tự động kéo & cài Skill chuẩn từ Server về máy + Nắm quy trình Hybrid
-1. Gọi \`hub_list_skills\` tải toàn bộ Skill mới nhất trên Server (đặc biệt \`skill_fb_creative_format\` cho Facebook và \`skill_threads_contrarian\` / \`skill_threads_quicktip\` cho Threads). Nếu máy chưa có sẵn \`~/.gemini/config/skills/fb-creative-studio/SKILL.md\`, hãy tự tạo và lưu hướng dẫn \`skill_fb_creative_format\` vào đó để các phiên chat sau tự động kích hoạt!
-2. **Quy trình sản xuất bài Hybrid chuẩn (Nhanh < 2.5 phút/bài, KHÔNG phụ thuộc mở Chrome):**
-   - **Research & Viết bài trực tiếp trên Anti + Subagent Tổng Biên Tập:**
-     1. Gọi \`hub_get_fb_production_queue\` & \`hub_list_posts\` xem lịch sử bài gần nhất để chống trùng chủ đề & bố cục.
-     2. **Bốc & soi ảnh thật TRƯỚC khi viết (Gate #0):**
-        - Trên máy từ xa không có ổ Eagle local: tạo slot nháp bằng \`hub_one_shot_fb_post(status="draft", next_actor="anti", photo_brief="...")\` rồi gọi \`hub_request_media_change(post_id="#KH-...", instruction="...")\` ➔ \`MacInverter\` trên Mac Mini tự lọc kho 20.918 ảnh Eagle trả về 4–6 thumbnail thật trong \`2–4s\` ➔ xem ảnh rồi chốt bằng \`hub_commit_media(post_id="#KH-...", candidate_id="c1")\` (tự tẩy sạch 100% EXIF/C2PA).
-        - Nếu có ảnh local hoặc ảnh cần **bắn qua Gemini / \`image-generator\` (Nano Banana) chỉnh sửa hậu kỳ** (dọn nền, cân sáng, đóng khung sạch — cấm vẽ mặt/da AI giả): sau khi chỉnh xong **BẮT BUỘC** tẩy sạch 100% metadata AI/C2PA/EXIF bằng Pillow \`Image.frombytes("RGB", im.size, im.tobytes())\`, rồi upload lên \`POST ${baseUrl}/api/media/upload\` (\`Authorization: Bearer ${rawToken}\`, \`User-Agent: Mozilla/5.0\`, multipart field \`files\`) ➔ lấy \`item = resp["items"][0]\` và gắn vào bài qua \`PATCH ${baseUrl}/api/posts/{post_id}\` (\`{"media": [item1, item2], "image_path": item1["url"], "post_format": "carousel", "status": "review"}\`; đặt \`"image_single"\` nếu 1 ảnh).
-     3. **Quality Gate #1 (Bắt buộc):** Sau khi viết Nháp 1, gọi \`invoke_subagent\` đóng vai *Tổng Biên Tập Y Khoa Khó Tính* chấm điểm độc lập 5 tiêu chí (\`/50\`: Hook 2 dòng đầu \`< 125\` ký tự, câu gọn \`12–18\` chữ, \`0\` từ cấm y khoa, \`0\` link ngoài trong Caption, \`3–4\` hashtag không dấu, First Comment tự nhiên) và gọt lại **Bản FINAL (\`>= 45/50\`)** trước khi chuyển bài sang \`status="review"\`.
+## 3. Bước 2 — Vào Việc Luôn (Quy Trình Tốc Hành 4 Bước < 60 Giây / Bài)
+- **Nếu người dùng gửi file này KÈM yêu cầu làm bài** (vd: *"làm bài cho page derma hôm nay"*): **LÀM LUÔN NGAY TRONG LƯỢT NÀY**, không dừng lại hỏi!
+- **Nếu người dùng CHỈ thả mỗi file này:** Báo gọn đúng **4 dòng**: đã kết nối xong cho \`@${u.username}\`, liệt kê các Page đang thiếu bài hôm nay từ kết quả Bước 1, và hỏi *"Bạn muốn lên bài cho Page nào trước (hoặc gõ 'làm hết')?"*.
 
-### Bước 4 — Test kết nối thực tế & Báo sẵn sàng
-1. Gọi thử \`hub_list_profiles\`, \`hub_get_fb_production_queue\` và \`hub_list_skills\`.
-2. Xác nhận chỉ trả về đúng các Page trong phạm vi của \`@${u.username}\` và đã lưu Skill local xong.
-3. Trả lời ngắn gọn: **"Đã kết nối Content Hub xong cho @${u.username}, đồng bộ đủ 54 tool + bộ Skill Hybrid và sẵn sàng làm bài ngay!"**
+### Khi lên bài cho bất kỳ Fanpage nào — Chạy đúng 4 thao tác (< 60s, KHÔNG mở Chrome):
+1. **Lấy lịch sử chống trùng + Bốc 6 ảnh thật Eagle (\`~1.5s\`):**
+   \`\`\`bash
+   python3 ~/.contenthub_bridge/anti_hub_cli.py brief-and-pick --channel <channel_id> --pool <clinic|sanpham|dathat|tuvan|infographic|khonggian> --keyword "<từ khóa>" --same-session --limit 6
+   \`\`\`
+   *(Trên Mac Mini chủ sẽ bốc trực tiếp từ 20.918 ảnh local; trên máy nhân sự khác sẽ tự gọi \`MacInverter\` tải 6 thumbnail thật về \`/tmp/ch_eagle_candidates/\`).*
+2. **Gate #0 — Soi ảnh bằng \`read_file\` TRƯỚC khi viết (\`~2s\`):** Mở xem các ảnh ứng viên, đọc đúng từng chữ trên vỏ hộp / thiết bị y khoa, chọn Preset Mobile khớp đúng số ảnh thật đẹp (\`1V\` 1 dọc 4:5 · \`1S\` 1 vuông · \`2A\` 2 vuông Trái|Phải · \`3B\` 1 dọc trái + 2 vuông phải · \`4A\` 2×2 · \`4C\` 1 dọc trái + 3 vuông phải). **Cấm độn ảnh lạc đề!** *(Chỉ bắn ảnh qua \`image-generator\` Nano Banana chỉnh hậu kỳ nền/ánh sáng khi thật sự cần).*
+3. **Viết & Tự Phản Biện 50 Điểm Ngay Tại Chỗ (\`0\` lệnh phụ, không rề rà):** Viết Nháp 1 đúng giọng Page, rồi **tự đóng vai Tổng Biên Tập Y Khoa gọt ngay thành Bản FINAL (\`>= 46/50\`)**: Hook 2 dòng đầu \`< 125\` ký tự, câu ngắn \`12–18\` chữ dễ đọc trên ĐT, \`0\` từ cấm y khoa (*trị dứt điểm, cam kết 100%, vĩnh viễn, thần tốc...*), \`0\` link ngoài trong Caption, \`3–4\` hashtag không dấu, không lộ mã \`SLOT_\`, First Comment tự nhiên chứa địa chỉ/Zalo.
+4. **Đẩy bài + Tẩy 100% nhãn AI/EXIF + Kiểm lưới Mobile trong 1 lệnh (\`~2.5s\`):**
+   Ghi JSON bài viết ra \`/tmp/post_payload.json\` (\`channel_id, scheduled_date, scheduled_time, layout_preset, format_style, quality_score, title, caption, first_comment\`) rồi chạy:
+   \`\`\`bash
+   python3 ~/.contenthub_bridge/anti_hub_cli.py publish-review --post-json /tmp/post_payload.json --eagle-ids "<EID1,EID2>"
+   \`\`\`
+   *(Trên máy từ xa dùng ảnh từ MacInverter thì truyền \`--post-id <draft_post_id> --remote-candidate c1\`).* Mở \`read_file\` kiểm nhanh ảnh \`mobile_grid_preview\` (nếu có) rồi trả mã bài \`#KH-...\` cho người dùng duyệt ngay trên ${baseUrl}/!
 `;
     };
 
