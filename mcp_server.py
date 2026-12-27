@@ -2377,6 +2377,9 @@ async def api_health(request):
     })
 
 
+UI_BUILD_VERSION = "15.7"
+
+
 async def api_auth_login(request):
     try:
         body = await request.json()
@@ -2388,7 +2391,7 @@ async def api_auth_login(request):
                 return JSONResponse({"error": "Sai tên đăng nhập hoặc mật khẩu."}, status_code=401)
             token = auth.create_session(db, user["id"])
         hub.log_activity(user["display_name"], "login", "user", user["id"], f"Đăng nhập ({user['role']})", user_id=user["id"])
-        resp = JSONResponse({"user": user, "token": token})
+        resp = JSONResponse({"user": user, "token": token, "ui_build": UI_BUILD_VERSION})
         resp.set_cookie(
             key=auth.COOKIE_NAME,
             value=token,
@@ -2653,6 +2656,7 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
         "statuses": list(hub.VALID_STATUSES),
         "formats": list(hub.VALID_FORMATS),
         "mcp_url": f"http://{req_host}:{PORT}/mcp",
+        "ui_build": UI_BUILD_VERSION,
     }
 
 

@@ -1,4 +1,15 @@
 const $ = id => document.getElementById(id);
+    const HUB_CLIENT_UI_BUILD = '15.7';
+    function _checkServerUiBuildHotReload(serverBuild) {
+      const sb = String(serverBuild || '').trim();
+      if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
+      try {
+        if (sessionStorage.getItem('ch_reloaded_ui_build') === sb) return false;
+        sessionStorage.setItem('ch_reloaded_ui_build', sb);
+      } catch (_) {}
+      window.location.reload();
+      return true;
+    }
     let STATE = { profiles: [], posts: [], all_posts: [], messages: [], brief: {} };
     let CURRENT_PAGE = 'home'; // 'home' | 'all' | 'review' | 'approved' | profile_id
     let DB_VIEW = 'table'; // 'table' | 'kanban' | 'calendar'
@@ -119,6 +130,7 @@ const $ = id => document.getElementById(id);
           method: 'POST',
           body: JSON.stringify({ username, password }),
         });
+        if (_checkServerUiBuildHotReload(res.ui_build)) return;
         CURRENT_USER = res.user;
         hideLoginOverlay();
         toast(`Xin chào ${res.user.display_name}!`);
@@ -188,6 +200,7 @@ const $ = id => document.getElementById(id);
         return;
       }
       _LOAD_DATA_INFLIGHT = false;
+      if (_checkServerUiBuildHotReload(STATE.ui_build)) return;
       CURRENT_USER = STATE.user || CURRENT_USER;
       hideLoginOverlay();
       applyRoleVisibility();
@@ -7987,7 +8000,7 @@ const $ = id => document.getElementById(id);
         if (plat === 'fb') return 'REELS';
       }
       const firstFn = String(mediaItems[0]?.filename || '');
-      const fnMatch = firstFn.match(/^(1V|1S|2A|2H|3B|3T|4A|4C)[_\-\s.]/i);
+      const fnMatch = firstFn.match(/(?:^|[_\-\s])(1V|1S|2A|2H|3B|3T|4A|4C)(?:[_\-\s.]|$)/i);
       if (fnMatch) return fnMatch[1].toUpperCase();
       if (mediaItems.length === 1 && /1080x1080|1x1|square/i.test(firstFn)) return '1S';
       if (!mediaItems.length) return 'NONE';
@@ -8779,6 +8792,7 @@ const $ = id => document.getElementById(id);
           <span class="lint-pill ${bodyLinks.length ? 'err' : 'ok'}">${bodyLinks.length ? `⚠️ ${bodyLinks.length} Link trong thân bài` : '✓ Thân bài sạch Link'}</span>
           <span class="lint-pill ${fc ? 'ok' : 'warn'}">${fc ? '✓ Có First Comment' : 'Chưa có First Comment'}</span>
           ${linkBtn}
+          <button type="button" class="btn-notion" style="padding:2px 9px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.45);background:rgba(59,130,246,0.1);" onclick="focusOrOpenCurrentDocMobileSim()">📱 Phóng to khung iPhone</button>
         `;
       }
       updateStudioMobileSimulator();
