@@ -580,6 +580,10 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE posts ADD COLUMN metrics_updated_at TEXT DEFAULT ''",
         "ALTER TABLE profile_bindings ADD COLUMN last_patrol_at TEXT DEFAULT ''",
         "ALTER TABLE profile_bindings ADD COLUMN device_role TEXT DEFAULT 'primary'",
+        "ALTER TABLE social_comments_inbox ADD COLUMN is_hidden_on_fb INTEGER DEFAULT 0",
+        "ALTER TABLE social_comments_inbox ADD COLUMN has_phone INTEGER DEFAULT 0",
+        "ALTER TABLE social_comments_inbox ADD COLUMN detected_phone TEXT DEFAULT ''",
+        "ALTER TABLE social_comments_inbox ADD COLUMN post_kind TEXT DEFAULT ''",
     ):
         try:
             conn.execute(alter_sql)
@@ -5301,6 +5305,149 @@ def mark_channel_token_health(
             )
 
 
+def inspect_facebook_tokens_health(profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    """
+    Inspect all Facebook Fanpage tokens via Meta Graph API /debug_token + /{page_id},
+    recording expiry timestamp, remaining days, never-expiring status, and firing early alerts (<7 days).
+    """
+    profs = [get_profile(profile_id, db_path=db_path)] if (profile_id or "").strip() else list_profiles(db_path=db_path)
+    checked: list[dict[str, Any]] = []
+    now_ts = int(time.time())
+    now_iso = _now()
+
+    for pr in profs:
+        pid = pr["id"]
+        _, _, chs = _get_raw_profile_channels(pid, db_path=db_path)
+        changed = False
+        for ch in chs:
+            if ch.get("platform") != "fb" or ch.get("active") is False:
+                continue
+            tok = str(ch.get("access_token") or "").strip()
+            page_id = _extract_fb_page_id_from_channel(ch)
+            if not tok or not page_id:
+                checked.append({
+                    "profile_id": pid,
+                    "channel_id": ch.get("id", ""),
+                    "channel_name": ch.get("name", ""),
+                    "page_id": page_id,
+                    "has_token": False,
+                    "token_health": "missing",
+                    "days_left": None,
+                })
+                continue
+
+            health = "ok"
+            t_kind = str(ch.get("token_kind") or "")
+            exp_iso = ""
+            days_left: int | None = None
+            err_txt = ""
+            try:
+                dbg = _graph_api_request(
+                    "https://graph.facebook.com/v25.0/debug_token",
+                    method="GET",
+                    form_fields={"input_token": tok, "access_token": tok},
+                    timeout=18,
+                )
+                d_obj = dbg.get("data") if isinstance(dbg.get("data"), dict) else {}
+                is_valid = bool(d_obj.get("is_valid", True))
+                exp_ts = int(d_obj.get("expires_at") or 0)
+                if not is_valid:
+                    health = "expired"
+                    err_txt = str((d_obj.get("error") or {}).get("message") or "Token không còn hiệu lực")[:180]
+                    days_left = 0
+                elif exp_ts == 0:
+                    t_kind = "page_never_expire"
+                    days_left = 9999
+                    exp_iso = "never"
+                else:
+                    days_left = max(0, int((exp_ts - now_ts) // 86400))
+                    exp_iso = dt.datetime.fromtimestamp(exp_ts).isoformat(timespec="seconds")
+                    t_kind = "expiring"
+                    if exp_ts <= now_ts:
+                        health = "expired"
+                        err_txt = "Token đã hết hạn"
+                    elif days_left <= 7:
+                        health = "expiring_soon"
+            except Exception as exc:
+                err_s = str(exc)
+                if is_meta_token_auth_error(err_s):
+                    health = "expired"
+                    err_txt = err_s[:180]
+                    days_left = 0
+                else:
+                    try:
+                        _graph_api_request(
+                            f"https://graph.facebook.com/v25.0/{page_id}",
+                            method="GET",
+                            form_fields={"fields": "id,name", "access_token": tok},
+                            timeout=15,
+                        )
+                        health = "ok"
+                    except Exception as exc2:
+                        if is_meta_token_auth_error(str(exc2)):
+                            health = "expired"
+                            err_txt = str(exc2)[:180]
+                            days_left = 0
+
+            ch["token_health"] = health
+            ch["token_error"] = err_txt
+            if t_kind:
+                ch["token_kind"] = t_kind
+            if exp_iso:
+                ch["token_expires_at"] = exp_iso
+            if days_left is not None:
+                ch["token_days_left"] = days_left
+            ch["token_checked_at"] = now_iso
+            changed = True
+
+            if health in ("expired", "expiring_soon"):
+                create_hub_notification(
+                    category="token_health",
+                    severity="critical" if health == "expired" else "warn",
+                    title=(
+                        f"🔑 Token Fanpage '{ch.get('name')}' đã HẾT HẠN!"
+                        if health == "expired"
+                        else f"⚠️ Token Fanpage '{ch.get('name')}' sắp hết hạn (còn {days_left} ngày)"
+                    ),
+                    body=err_txt or "Hãy vào Fanpage Facebook -> Nạp System User / Long-Lived Page Token để không đứt lịch đăng tự động.",
+                    profile_id=pid,
+                    dedupe_key=f"tok_health:{pid}:{ch.get('id')}:{health}",
+                    cooldown_sec=21600,
+                    db_path=db_path,
+                )
+
+            checked.append({
+                "profile_id": pid,
+                "channel_id": ch.get("id", ""),
+                "channel_name": ch.get("name", ""),
+                "page_id": page_id,
+                "has_token": True,
+                "token_health": health,
+                "token_kind": t_kind,
+                "token_expires_at": exp_iso,
+                "days_left": days_left,
+                "error": err_txt,
+            })
+
+        if changed:
+            with get_db(db_path) as db:
+                db.execute(
+                    "UPDATE profiles SET channels_json=?, updated_at=? WHERE id=?",
+                    (json.dumps(chs, ensure_ascii=False), now_iso, pid),
+                )
+
+    return {
+        "ok": True,
+        "checked_at": now_iso,
+        "total": len(checked),
+        "valid": sum(1 for x in checked if x["token_health"] == "ok"),
+        "expiring_soon": sum(1 for x in checked if x["token_health"] == "expiring_soon"),
+        "expired": sum(1 for x in checked if x["token_health"] == "expired"),
+        "missing": sum(1 for x in checked if x["token_health"] == "missing"),
+        "channels": checked,
+    }
+
+
 def _graph_api_request(
     url: str,
     method: str = "GET",
@@ -5441,15 +5588,194 @@ def _extract_fb_page_id_from_channel(ch: dict[str, Any]) -> str:
     return ""
 
 
+def _publish_facebook_reel_3phase(
+    page_id: str,
+    token: str,
+    caption: str,
+    resolved_vid: tuple[str, bytes, str] | None = None,
+    external_url: str = "",
+    sched_unix: int | None = None,
+) -> dict[str, Any]:
+    """
+    Official Meta Graph API v25.0 3-Phase Native Reels Publisher:
+      1) upload_phase=start -> obtain video_id + rupload URL
+      2) Binary stream (or hosted file_url) to rupload.facebook.com
+      3) upload_phase=finish -> publish or schedule as Native Facebook Reel (eligible for Non-follower Reels feed!)
+    """
+    import urllib.error
+
+    init_res = _graph_api_request(
+        f"https://graph.facebook.com/v25.0/{page_id}/video_reels",
+        method="POST",
+        form_fields={"upload_phase": "start", "access_token": token},
+        timeout=35,
+    )
+    video_id = str(init_res.get("video_id") or "").strip()
+    upload_url = str(init_res.get("upload_url") or f"https://rupload.facebook.com/video-upload/v25.0/{video_id}").strip()
+    if not video_id:
+        raise RuntimeError(f"Meta Reels start không trả về video_id: {init_res}")
+
+    if resolved_vid:
+        _, fbytes, _ = resolved_vid
+        up_req = urllib.request.Request(
+            upload_url,
+            data=fbytes,
+            headers={
+                "Authorization": f"OAuth {token}",
+                "offset": "0",
+                "file_size": str(len(fbytes)),
+                "Content-Type": "application/octet-stream",
+            },
+            method="POST",
+        )
+    elif external_url:
+        up_req = urllib.request.Request(
+            upload_url,
+            data=b"",
+            headers={
+                "Authorization": f"OAuth {token}",
+                "file_url": external_url,
+            },
+            method="POST",
+        )
+    else:
+        raise ValueError("Không có dữ liệu video (local bytes hoặc URL) để tải lên Reels API.")
+
+    try:
+        with urllib.request.urlopen(up_req, timeout=150) as resp:
+            raw_up = resp.read().decode("utf-8", errors="replace")
+            up_out = json.loads(raw_up) if raw_up else {}
+    except urllib.error.HTTPError as e:
+        err_body = e.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Meta Reels rupload HTTP {e.code}: {err_body[:240]}") from e
+
+    finish_fields: dict[str, Any] = {
+        "upload_phase": "finish",
+        "video_id": video_id,
+        "video_state": "SCHEDULED" if sched_unix else "PUBLISHED",
+        "description": caption,
+        "access_token": token,
+    }
+    if sched_unix:
+        finish_fields["scheduled_publish_time"] = str(sched_unix)
+
+    fin_res = _graph_api_request(
+        f"https://graph.facebook.com/v25.0/{page_id}/video_reels",
+        method="POST",
+        form_fields=finish_fields,
+        timeout=60,
+    )
+    post_id_out = str(fin_res.get("post_id") or video_id)
+    return {
+        "video_id": video_id,
+        "post_id": post_id_out,
+        "upload_response": up_out,
+        "finish_response": fin_res,
+    }
+
+
+def stage_post_eagle_media_to_server(post_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """
+    Ensure any Eagle-referenced media on `post_id` is permanently copied into Server Xeon `/app/data/uploads` (`/api/media/...`):
+      - If Eagle is reachable locally on this host, copies & converts immediately.
+      - If Eagle runs on a remote Mac/Windows workstation with Chrome Extension online, enqueues `stage_eagle_media`
+        so the workstation uploads the raw MP4/JPG to Xeon right away — enabling 24/7 headless Reels publishing even when Mac sleeps!
+    """
+    import media as _media_mod
+
+    post = get_post(post_id, db_path=db_path)
+    media_items = list(post.get("media") if isinstance(post.get("media"), list) else [])
+    if not media_items and post.get("eagle_id"):
+        media_items = [{"eagle_id": post["eagle_id"], "type": "video" if post.get("post_format") == "video_reels" else "image"}]
+    if not media_items:
+        return {"ok": True, "staged_local": 0, "queued_remote": 0, "already_on_server": 0}
+
+    staged_local = 0
+    already_srv = 0
+    remote_needed: list[dict[str, Any]] = []
+    updated_media: list[dict[str, Any]] = []
+
+    for m in media_items:
+        m_copy = dict(m) if isinstance(m, dict) else {}
+        cur_url = str(m_copy.get("url") or "").strip()
+        if "/api/media/" in cur_url or m_copy.get("rel_path"):
+            already_srv += 1
+            updated_media.append(m_copy)
+            continue
+        resolved = _resolve_local_media_bytes_for_api(m_copy)
+        if resolved:
+            fname, fbytes, _ = resolved
+            saved = _media_mod.save_uploaded_bytes(fname, fbytes)
+            m_copy["url"] = saved["url"]
+            m_copy["rel_path"] = saved.get("rel_path", "")
+            m_copy["filename"] = saved.get("filename", fname)
+            m_copy["type"] = saved.get("type", m_copy.get("type", "image"))
+            staged_local += 1
+            updated_media.append(m_copy)
+            continue
+        if m_copy.get("eagle_id"):
+            remote_needed.append({
+                "eagle_id": str(m_copy["eagle_id"]),
+                "type": str(m_copy.get("type") or "image"),
+                "filename": str(m_copy.get("filename") or ""),
+            })
+        updated_media.append(m_copy)
+
+    if staged_local > 0:
+        update_post(post["id"], {"media": updated_media}, db_path=db_path)
+
+    queued_cmd_id = ""
+    if remote_needed:
+        with get_db(db_path) as db:
+            existing_cmd = db.execute(
+                "SELECT id, payload_json FROM ext_commands WHERE action='stage_eagle_media' AND status IN ('pending','running') ORDER BY created_at DESC LIMIT 20"
+            ).fetchall()
+            already_queued = any(
+                (json.loads(r["payload_json"] or "{}").get("post_id") == post["id"])
+                for r in existing_cmd
+            )
+        if not already_queued:
+            dev_id = resolve_target_device_for_post(post, db_path=db_path)
+            if not dev_id:
+                online_devs = [d for d in list_device_bindings(db_path=db_path) if d.get("is_online")]
+                if online_devs:
+                    dev_id = online_devs[0]["device_id"]
+            if dev_id:
+                cmd = enqueue_ext_command(
+                    action="stage_eagle_media",
+                    payload={"post_id": post["id"], "items": remote_needed},
+                    device_id=dev_id,
+                    profile_id=post["profile_id"],
+                    created_by="xeon_media_stager",
+                    db_path=db_path,
+                )
+                queued_cmd_id = cmd["id"]
+
+    return {
+        "ok": True,
+        "post_id": post["id"],
+        "staged_local": staged_local,
+        "already_on_server": already_srv,
+        "remote_eagle_pending": len(remote_needed),
+        "queued_command_id": queued_cmd_id,
+    }
+
+
 def publish_facebook_via_graph_api(
     post_id: str,
     schedule_on_meta: bool = False,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     """
-    Publish or schedule a Facebook Page post directly via Meta Graph API (System User Page Token),
-    and automatically attach `platform_meta.first_comment` right after publish!
+    Publish or schedule a Facebook Page post/Reel directly via Meta Graph API v25.0:
+      - Video -> Native Facebook Reels 3-phase API (`/video_reels`) for Non-follower feed discovery (with graceful `/videos` fallback)
+      - Single photo / Multi-photo album (`attached_media`) / Text post
+      - Automatically posts `platform_meta.first_comment` immediately OR queues it in `pending_first_comment` for scheduled posts & transcoding Reels!
     """
+    try:
+        stage_post_eagle_media_to_server(post_id, db_path=db_path)
+    except Exception:
+        pass
     post = get_post(post_id, db_path=db_path)
     if post["platform"] != "fb":
         raise ValueError("Chỉ hỗ trợ Meta Facebook Page cho chức năng đăng bằng Graph API.")
@@ -5481,26 +5807,60 @@ def publish_facebook_via_graph_api(
         except Exception:
             sched_unix = None
 
-    base_api = f"https://graph.facebook.com/v21.0/{page_id}"
-    video_items = [m for m in media_items if m.get("type") == "video"]
-    image_items = [m for m in media_items if m.get("type") != "video"]
+    base_api = f"https://graph.facebook.com/v25.0/{page_id}"
+    video_items = [
+        m for m in media_items
+        if str(m.get("type") or "").lower() == "video"
+        or str(m.get("ext") or m.get("filename") or m.get("url") or "").lower().endswith((".mp4", ".mov", ".m4v", ".webm"))
+    ]
+    image_items = [m for m in media_items if m not in video_items]
 
     fb_post_id = ""
+    published_kind = "text"
+    reel_fallback_note = ""
+
     if video_items:
         resolved_vid = _resolve_local_media_bytes_for_api(video_items[0])
-        fields: dict[str, Any] = {"description": caption, "access_token": token}
-        if sched_unix:
-            fields["published"] = "false"
-            fields["scheduled_publish_time"] = str(sched_unix)
-        if resolved_vid:
-            fname, fbytes, fmime = resolved_vid
-            res = _graph_api_request(f"{base_api}/videos", method="POST", form_fields=fields, file_tuple=("source", fname, fbytes, fmime), timeout=90)
-        elif video_items[0].get("external_url"):
-            fields["file_url"] = video_items[0]["external_url"]
-            res = _graph_api_request(f"{base_api}/videos", method="POST", form_fields=fields, timeout=60)
-        else:
-            raise ValueError("Video gốc đang nằm trên Eagle máy trạm từ xa — hãy đổ bài Video này qua Chrome Extension trên máy Content.")
-        fb_post_id = str(res.get("post_id") or res.get("id") or "")
+        ext_vid_url = str(video_items[0].get("external_url") or "").strip()
+        if not resolved_vid and not ext_vid_url:
+            raw_u = str(video_items[0].get("url") or "").strip()
+            if raw_u.startswith(("http://", "https://")) and "127.0.0.1" not in raw_u and "localhost" not in raw_u:
+                ext_vid_url = raw_u
+        if not resolved_vid and not ext_vid_url:
+            raise ValueError("Video gốc đang nằm trên Eagle máy trạm từ xa chưa đồng bộ lên Xeon — hãy mở Chrome máy Content để tự đồng bộ hoặc đổ bài qua Extension.")
+
+        prefer_reels = not bool(pmeta.get("as_feed_video"))
+        if prefer_reels:
+            try:
+                reel_out = _publish_facebook_reel_3phase(
+                    page_id=page_id,
+                    token=token,
+                    caption=caption,
+                    resolved_vid=resolved_vid,
+                    external_url=ext_vid_url,
+                    sched_unix=sched_unix,
+                )
+                fb_post_id = str(reel_out.get("post_id") or reel_out.get("video_id") or "")
+                pmeta["fb_reel_video_id"] = str(reel_out.get("video_id") or "")
+                published_kind = "reel"
+            except Exception as reel_exc:
+                if is_meta_token_auth_error(str(reel_exc)):
+                    raise
+                reel_fallback_note = str(reel_exc)[:180]
+
+        if not fb_post_id:
+            fields: dict[str, Any] = {"description": caption, "access_token": token}
+            if sched_unix:
+                fields["published"] = "false"
+                fields["scheduled_publish_time"] = str(sched_unix)
+            if resolved_vid:
+                fname, fbytes, fmime = resolved_vid
+                res = _graph_api_request(f"{base_api}/videos", method="POST", form_fields=fields, file_tuple=("source", fname, fbytes, fmime), timeout=120)
+            else:
+                fields["file_url"] = ext_vid_url
+                res = _graph_api_request(f"{base_api}/videos", method="POST", form_fields=fields, timeout=90)
+            fb_post_id = str(res.get("post_id") or res.get("id") or "")
+            published_kind = "feed_video_fallback" if reel_fallback_note else "feed_video"
     elif len(image_items) == 1:
         resolved_img = _resolve_local_media_bytes_for_api(image_items[0])
         fields = {"caption": caption, "access_token": token}
@@ -5516,6 +5876,7 @@ def publish_facebook_via_graph_api(
         else:
             raise ValueError("Không đọc được file ảnh để tải lên Graph API.")
         fb_post_id = str(res.get("post_id") or res.get("id") or "")
+        published_kind = "photo"
     elif len(image_items) > 1:
         media_fbids = []
         for img in image_items[:10]:
@@ -5537,6 +5898,7 @@ def publish_facebook_via_graph_api(
             feed_fields["scheduled_publish_time"] = str(sched_unix)
         res = _graph_api_request(f"{base_api}/feed", method="POST", form_fields=feed_fields)
         fb_post_id = str(res.get("id") or "")
+        published_kind = "album"
     else:
         if not caption:
             raise ValueError("Bài Facebook chưa có nội dung caption hoặc ảnh/video.")
@@ -5546,24 +5908,49 @@ def publish_facebook_via_graph_api(
             feed_fields["scheduled_publish_time"] = str(sched_unix)
         res = _graph_api_request(f"{base_api}/feed", method="POST", form_fields=feed_fields)
         fb_post_id = str(res.get("id") or "")
+        published_kind = "text"
 
     first_cmt_posted = False
+    first_cmt_queued = False
     first_cmt_error = ""
-    if first_comment and fb_post_id and not sched_unix:
-        try:
-            _graph_api_request(
-                f"https://graph.facebook.com/v21.0/{fb_post_id}/comments",
-                method="POST",
-                form_fields={"message": first_comment, "access_token": token},
-            )
-            first_cmt_posted = True
-        except Exception as ce:
-            first_cmt_error = str(ce)
+    if first_comment and fb_post_id:
+        if not sched_unix:
+            try:
+                _graph_api_request(
+                    f"https://graph.facebook.com/v25.0/{fb_post_id}/comments",
+                    method="POST",
+                    form_fields={"message": first_comment, "access_token": token},
+                )
+                first_cmt_posted = True
+                pmeta.pop("pending_first_comment", None)
+                pmeta.pop("first_comment_due_ts", None)
+            except Exception as ce:
+                first_cmt_error = str(ce)[:180]
+                # Newly uploaded Reels often need ~15-30s transcoding on Meta before comments unlock -> queue automatic retry!
+                pmeta["pending_first_comment"] = first_comment
+                pmeta["first_comment_due_ts"] = int(time.time()) + 25
+                pmeta["first_comment_attempts"] = 0
+                first_cmt_queued = True
+        else:
+            # Scheduled on Meta -> queue First Comment to fire automatically right after scheduled_publish_time!
+            pmeta["pending_first_comment"] = first_comment
+            pmeta["first_comment_due_ts"] = int(sched_unix) + 30
+            pmeta["first_comment_attempts"] = 0
+            first_cmt_queued = True
 
-    post_url = f"https://www.facebook.com/{fb_post_id}" if fb_post_id else post.get("post_url", "")
+    post_url = (
+        f"https://www.facebook.com/reel/{pmeta.get('fb_reel_video_id') or fb_post_id}"
+        if published_kind == "reel" and (pmeta.get("fb_reel_video_id") or fb_post_id)
+        else (f"https://www.facebook.com/{fb_post_id}" if fb_post_id else post.get("post_url", ""))
+    )
     pmeta["fb_graph_post_id"] = fb_post_id
+    pmeta["fb_published_kind"] = published_kind
     pmeta["first_comment_posted"] = first_cmt_posted
+    if reel_fallback_note:
+        pmeta["reel_fallback_note"] = reel_fallback_note
     new_status = "filled" if sched_unix else "posted"
+    kind_lbl = "Native Reels" if published_kind == "reel" else ("Album ảnh" if published_kind == "album" else "Graph API")
+    fc_lbl = " + Đã bắn First Comment" if first_cmt_posted else (" + Đã hẹn tự bắn First Comment" if first_cmt_queued else "")
     updated = update_post(
         post["id"],
         {
@@ -5571,9 +5958,9 @@ def publish_facebook_via_graph_api(
             "post_url": post_url,
             "platform_meta": pmeta,
             "handoff_note": (
-                f"Đã hẹn giờ lên Meta Graph API ({post.get('scheduled_date')} {post.get('scheduled_time')})"
+                f"Đã hẹn giờ {kind_lbl} lên Meta ({post.get('scheduled_date')} {post.get('scheduled_time')}){fc_lbl}"
                 if sched_unix
-                else f"Đã đăng ngầm qua Meta Graph API{' + Tự bắn First Comment' if first_cmt_posted else ''}"
+                else f"Đã đăng ngầm {kind_lbl}{fc_lbl}"
             ),
         },
         db_path=db_path,
@@ -5581,13 +5968,87 @@ def publish_facebook_via_graph_api(
     return {
         "ok": True,
         "engine": "graph_api",
+        "published_kind": published_kind,
         "scheduled_on_meta": bool(sched_unix),
         "fb_post_id": fb_post_id,
         "post_url": post_url,
         "first_comment_posted": first_cmt_posted,
+        "first_comment_queued": first_cmt_queued,
         "first_comment_error": first_cmt_error,
         "post": updated,
     }
+
+
+def process_due_facebook_first_comments(db_path: Path = DB_PATH) -> dict[str, Any]:
+    """
+    Background delivery worker for deferred/scheduled Facebook First Comments
+    (handles both Meta-scheduled posts after `scheduled_publish_time` and newly transcoded Native Reels).
+    """
+    now_ts = int(time.time())
+    with get_db(db_path) as db:
+        rows = db.execute(
+            """
+            SELECT id, profile_id, channel_id, status, platform_meta_json
+            FROM posts
+            WHERE platform = 'fb'
+              AND COALESCE(deleted_at, '') = ''
+              AND status IN ('filled', 'posted')
+              AND platform_meta_json LIKE '%pending_first_comment%'
+            LIMIT 30
+            """
+        ).fetchall()
+
+    delivered = 0
+    retried = 0
+    for r in rows:
+        try:
+            pmeta = json.loads(r["platform_meta_json"] or "{}")
+        except Exception:
+            continue
+        pending_fc = str(pmeta.get("pending_first_comment") or "").strip()
+        fb_pid = str(pmeta.get("fb_graph_post_id") or pmeta.get("fb_reel_video_id") or "").strip()
+        due_ts = int(pmeta.get("first_comment_due_ts") or 0)
+        attempts = int(pmeta.get("first_comment_attempts") or 0)
+        if not pending_fc or not fb_pid or now_ts < due_ts:
+            continue
+
+        _, _, raw_chs = _get_raw_profile_channels(r["profile_id"], db_path=db_path)
+        ch = next((c for c in raw_chs if c.get("id") == r["channel_id"]), None) or next(
+            (c for c in raw_chs if c.get("platform") == "fb" and c.get("access_token")), None
+        )
+        tok = str((ch or {}).get("access_token") or "").strip()
+        if not tok:
+            continue
+
+        try:
+            _graph_api_request(
+                f"https://graph.facebook.com/v25.0/{fb_pid}/comments",
+                method="POST",
+                form_fields={"message": pending_fc, "access_token": tok},
+            )
+            pmeta.pop("pending_first_comment", None)
+            pmeta.pop("first_comment_due_ts", None)
+            pmeta.pop("first_comment_attempts", None)
+            pmeta["first_comment_posted"] = True
+            pmeta["first_comment_posted_at"] = _now()
+            patch: dict[str, Any] = {"platform_meta": pmeta}
+            if r["status"] == "filled":
+                patch["status"] = "posted"
+            update_post(r["id"], patch, db_path=db_path)
+            delivered += 1
+        except Exception as exc:
+            attempts += 1
+            if attempts >= 6:
+                pmeta.pop("pending_first_comment", None)
+                pmeta["first_comment_error"] = str(exc)[:180]
+            else:
+                pmeta["first_comment_attempts"] = attempts
+                pmeta["first_comment_due_ts"] = now_ts + (60 * attempts)
+                pmeta["first_comment_error"] = str(exc)[:180]
+            update_post(r["id"], {"platform_meta": pmeta}, db_path=db_path)
+            retried += 1
+
+    return {"ok": True, "delivered": delivered, "retried": retried}
 
 
 def smart_publish_facebook_post(
@@ -6489,7 +6950,31 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
         with get_db(db_path) as db:
             for w in pending_db_writes:
                 for new_json, post_id in w["post_meta_updates"]:
-                    db.execute("UPDATE posts SET platform_meta_json=? WHERE id=?", (new_json, post_id))
+                    try:
+                        pm_u = json.loads(new_json)
+                    except Exception:
+                        pm_u = {}
+                    db.execute(
+                        """
+                        UPDATE posts
+                        SET platform_meta_json=?,
+                            metrics_views=MAX(COALESCE(metrics_views, 0), ?),
+                            metrics_likes=?,
+                            metrics_replies=?,
+                            metrics_reposts=?,
+                            metrics_updated_at=?
+                        WHERE id=?
+                        """,
+                        (
+                            new_json,
+                            int(pm_u.get("metrics_views") or 0),
+                            int(pm_u.get("metrics_likes") or 0),
+                            int(pm_u.get("metrics_replies") or 0),
+                            int(pm_u.get("metrics_reposts") or 0),
+                            now_iso,
+                            post_id,
+                        ),
+                    )
                 dmap = w["daily_map"]
                 # Ensure today_str always exists so current followers/likes & live_posts are written
                 dmap.setdefault(today_str, {})
@@ -6525,7 +7010,485 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                             **({"posts_updated": len(w["post_meta_updates"]), "live_posts": w["live_posts_clean"]} if is_today else {}),
                         },
                     )
-    return {"ok": True, "profile_id": profile_id or "all", "synced_count": len(synced), "synced": synced, "errors": errors}
+    reconciled = {"imported": 0, "updated": 0, "ads_winners": 0}
+    try:
+        reconciled = reconcile_facebook_published_posts_to_hub(profile_id=profile_id, import_external=True, db_path=db_path)
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "profile_id": profile_id or "all",
+        "synced_count": len(synced),
+        "synced": synced,
+        "reconciled": reconciled,
+        "errors": errors,
+    }
+
+
+def reconcile_facebook_published_posts_to_hub(
+    profile_id: str = "",
+    import_external: bool = True,
+    lookback_days: int = 45,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Two-way reconciliation between Meta Fanpage `live_posts` (Reels + Feed Posts) and Content Hub's `posts` table:
+      1) Updates live `metrics_views`, `metrics_likes`, `metrics_replies`, `metrics_reposts`, `perf_mult`, and `ads_recommended`
+         directly onto Hub post cards so Calendar & FB Table show real views!
+      2) Imports external Reels/Posts published directly via Meta Business Suite / mobile phone into Hub Calendar (`status='posted'`),
+         flagging Organic Winners (>=2.2x Page average & >=250 views) with `ads_recommended=True` for 1-click Ads promotion!
+    """
+    profs = [get_profile(profile_id, db_path=db_path)] if (profile_id or "").strip() else list_profiles(db_path=db_path)
+    cutoff_date = (dt.date.today() - dt.timedelta(days=max(7, int(lookback_days or 45)))).isoformat()
+    now_iso = _now()
+    imported_cnt = 0
+    updated_cnt = 0
+    winners_cnt = 0
+
+    with get_db(db_path) as db:
+        for pr in profs:
+            pid = pr["id"]
+            fb_chs = [c for c in (pr.get("channels") or []) if c.get("platform") == "fb" and c.get("active") is not False]
+            if not fb_chs:
+                continue
+
+            existing_rows = [
+                dict(r)
+                for r in db.execute(
+                    "SELECT * FROM posts WHERE profile_id=? AND platform='fb' AND COALESCE(deleted_at, '')=''",
+                    (pid,),
+                ).fetchall()
+            ]
+
+            for ch in fb_chs:
+                cid = ch["id"]
+                snap_row = db.execute(
+                    """
+                    SELECT extra_json FROM channel_metrics_daily
+                    WHERE profile_id=? AND channel_id=? AND extra_json LIKE '%"live_posts"%'
+                    ORDER BY snapshot_date DESC LIMIT 1
+                    """,
+                    (pid, cid),
+                ).fetchone()
+                if not snap_row:
+                    continue
+                try:
+                    extra = json.loads(snap_row["extra_json"] or "{}")
+                except Exception:
+                    extra = {}
+                live_posts = extra.get("live_posts") if isinstance(extra.get("live_posts"), list) else []
+                if not live_posts:
+                    continue
+
+                nonzero_views = [int(lp.get("views") or 0) for lp in live_posts if int(lp.get("views") or 0) > 0]
+                avg_page_views = (sum(nonzero_views) / len(nonzero_views)) if nonzero_views else 0.0
+
+                for lp in live_posts:
+                    fb_id = str(lp.get("fb_post_id") or "").strip()
+                    p_url = str(lp.get("permalink_url") or "").strip()
+                    c_date = str(lp.get("created_date") or "")[:10] or dt.date.today().isoformat()
+                    raw_title = str(lp.get("title") or "").strip()
+                    views_v = int(lp.get("views") or 0)
+                    likes_v = int(lp.get("likes") or 0)
+                    cmts_v = int(lp.get("comments") or 0)
+                    shrs_v = int(lp.get("shares") or 0)
+                    clicks_v = int(lp.get("clicks") or 0)
+                    vid3s_v = int(lp.get("video_3s") or 0)
+                    avg_ms_v = int(lp.get("avg_watch_ms") or 0)
+                    replays_v = int(lp.get("replays") or 0)
+                    is_vid = bool(lp.get("is_video") or lp.get("format") in ("video_reels", "video") or "/reel/" in p_url)
+
+                    mult = round(views_v / avg_page_views, 2) if avg_page_views >= 30 and views_v > 0 else 1.0
+                    is_ads_winner = bool(views_v >= 250 and mult >= 2.2)
+                    if is_ads_winner:
+                        winners_cnt += 1
+
+                    # Match existing Hub post by fb_graph_post_id, permalink_url, hub_post_id, or (channel + date + caption prefix)
+                    norm_prefix = re.sub(r"\s+", " ", raw_title.lower())[:38]
+                    matched_row = None
+                    for er in existing_rows:
+                        try:
+                            epm = json.loads(er.get("platform_meta_json") or "{}")
+                        except Exception:
+                            epm = {}
+                        er_url = str(er.get("post_url") or "").strip().rstrip("/")
+                        if (
+                            (lp.get("hub_post_id") and er["id"] == lp["hub_post_id"])
+                            or (fb_id and (epm.get("fb_graph_post_id") == fb_id or epm.get("fb_reel_video_id") == fb_id or fb_id in er_url))
+                            or (p_url and er_url and p_url.rstrip("/") == er_url)
+                        ):
+                            matched_row = er
+                            break
+                        if not matched_row and er.get("channel_id") == cid and er.get("scheduled_date") == c_date and norm_prefix and len(norm_prefix) >= 12:
+                            er_txt = re.sub(r"\s+", " ", f"{er.get('title','')} {er.get('caption','')}".lower()).strip()
+                            if norm_prefix in er_txt:
+                                matched_row = er
+                                break
+
+                    if matched_row:
+                        try:
+                            pm = json.loads(matched_row.get("platform_meta_json") or "{}")
+                        except Exception:
+                            pm = {}
+                        if fb_id and not pm.get("fb_graph_post_id"):
+                            pm["fb_graph_post_id"] = fb_id
+                        pm["metrics_views"] = max(views_v, int(pm.get("metrics_views") or 0))
+                        pm["metrics_clicks"] = max(clicks_v, int(pm.get("metrics_clicks") or 0))
+                        pm["metrics_likes"] = likes_v
+                        pm["metrics_replies"] = cmts_v
+                        pm["metrics_reposts"] = shrs_v
+                        if vid3s_v > 0:
+                            pm["metrics_video_3s"] = vid3s_v
+                        if avg_ms_v > 0:
+                            pm["metrics_avg_watch_ms"] = avg_ms_v
+                        if replays_v > 0:
+                            pm["metrics_replays"] = replays_v
+                        pm["perf_mult"] = mult
+                        pm["ads_recommended"] = is_ads_winner
+                        pm["metrics_updated_at"] = now_iso
+                        new_pm_json = json.dumps(pm, ensure_ascii=False)
+                        new_url = matched_row.get("post_url") or p_url or (f"https://www.facebook.com/{fb_id}" if fb_id else "")
+                        db.execute(
+                            """
+                            UPDATE posts
+                            SET post_url=?,
+                                status=CASE WHEN status IN ('approved','filled') THEN 'posted' ELSE status END,
+                                platform_meta_json=?,
+                                metrics_views=MAX(COALESCE(metrics_views, 0), ?),
+                                metrics_likes=?,
+                                metrics_replies=?,
+                                metrics_reposts=?,
+                                metrics_updated_at=?
+                            WHERE id=?
+                            """,
+                            (new_url, new_pm_json, views_v, likes_v, cmts_v, shrs_v, now_iso, matched_row["id"]),
+                        )
+                        matched_row["platform_meta_json"] = new_pm_json
+                        matched_row["post_url"] = new_url
+                        updated_cnt += 1
+                    elif import_external and c_date >= cutoff_date and (fb_id or p_url):
+                        new_id = f"post_fb_{hashlib.sha1((fb_id or p_url).encode('utf-8')).hexdigest()[:12]}"
+                        if any(er["id"] == new_id for er in existing_rows):
+                            continue
+                        pm_new = {
+                            "imported_from_meta": True,
+                            "fb_graph_post_id": fb_id,
+                            "fb_published_kind": "reel" if is_vid else "post",
+                            "metrics_views": views_v,
+                            "metrics_clicks": clicks_v,
+                            "metrics_likes": likes_v,
+                            "metrics_replies": cmts_v,
+                            "metrics_reposts": shrs_v,
+                            "metrics_video_3s": vid3s_v,
+                            "metrics_avg_watch_ms": avg_ms_v,
+                            "metrics_replays": replays_v,
+                            "perf_mult": mult,
+                            "ads_recommended": is_ads_winner,
+                            "metrics_updated_at": now_iso,
+                        }
+                        title_clean = raw_title[:110] or ("Facebook Reels" if is_vid else "Bài đăng Fanpage")
+                        eff_url = p_url or (f"https://www.facebook.com/{fb_id}" if fb_id else "")
+                        db.execute(
+                            """
+                            INSERT INTO posts(
+                                id, profile_id, channel_id, platform, title, caption, pillar, post_format,
+                                scheduled_date, scheduled_time, status, owner_agent, next_actor, post_url,
+                                platform_meta_json, metrics_views, metrics_likes, metrics_replies, metrics_reposts,
+                                metrics_updated_at, updated_at
+                            )
+                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                            """,
+                            (
+                                new_id, pid, cid, "fb", title_clean, raw_title,
+                                _infer_post_pillar_from_text(raw_title) if "_infer_post_pillar_from_text" in globals() else "knowledge",
+                                "video_reels" if is_vid else "single_image",
+                                c_date, "12:00", "posted", "meta_sync", "done", eff_url,
+                                json.dumps(pm_new, ensure_ascii=False),
+                                views_v, likes_v, cmts_v, shrs_v, now_iso, now_iso,
+                            ),
+                        )
+                        existing_rows.append({"id": new_id, "channel_id": cid, "scheduled_date": c_date, "post_url": eff_url, "platform_meta_json": json.dumps(pm_new, ensure_ascii=False), "title": title_clean, "caption": raw_title})
+                        imported_cnt += 1
+
+        if imported_cnt > 0:
+            _backfill_ref_codes(db)
+
+    return {
+        "ok": True,
+        "imported": imported_cnt,
+        "updated": updated_cnt,
+        "ads_winners": winners_cnt,
+    }
+
+
+def promote_fb_post_to_ads_handoff(
+    post_id: str,
+    budget_hint: str = "200.000đ/ngày",
+    objective_hint: str = "",
+    actor: str = "human",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    1-Click Organic Winner -> Ads Handoff:
+      1) Marks the post `ops_handoff='ads'`, `ops_status='pending'` for `Operation -> Bài chạy Ads & Seeding`.
+      2) Injects/updates a structured campaign task row directly in `Operation -> Ads Facebook -> Bảng giao việc` (`ads_fb_board`)
+         with exact Fanpage, Post ID / Permalink, Organic Views, Multiplier, and Goal (Messaging / Engagement).
+    """
+    post = get_post(post_id, db_path=db_path)
+    prof = get_profile(post["profile_id"], db_path=db_path)
+    ch = next((c for c in (prof.get("channels") or []) if c.get("id") == post.get("channel_id")), None)
+    ch_name = (ch or {}).get("name") or prof.get("name") or "Fanpage"
+    pmeta = dict(post.get("platform_meta") or {})
+    views = max(int(post.get("metrics_views") or 0), int(pmeta.get("metrics_views") or 0))
+    replays = int(pmeta.get("metrics_replays") or 0)
+    clicks = int(pmeta.get("metrics_clicks") or 0)
+    mult = float(pmeta.get("perf_mult") or 1.0)
+    fb_pid = str(pmeta.get("fb_graph_post_id") or pmeta.get("fb_reel_video_id") or "").strip()
+    obj = (objective_hint or ("Tin nhắn (Messaging) + Tương tác Reels" if post.get("post_format") == "video_reels" else "Tin nhắn (Messaging)")).strip()
+
+    perf_tag = f"{views:,} xem ({mult:.1f}x TB Page)" if views > 0 else "Bài chọn chạy Ads"
+    if replays > 0:
+        perf_tag += f" · {replays:,} replay"
+    if clicks > 0:
+        perf_tag += f" · {clicks:,} click"
+    ops_note = f"🔥 Đẩy vít Ads từ Content Hub ({perf_tag}) | Mục tiêu: {obj} | Ngân sách đề xuất: {budget_hint}"
+    if fb_pid:
+        ops_note += f" | Post ID: {fb_pid}"
+
+    pmeta["ads_promoted_at"] = _now()
+    pmeta["ads_promoted_by"] = actor
+    updated_post = update_post(
+        post["id"],
+        {
+            "ops_handoff": "ads",
+            "ops_status": "pending",
+            "ops_notes": ops_note,
+            "platform_meta": pmeta,
+        },
+        db_path=db_path,
+    )
+
+    # Sync directly into `ads_fb_board` in remote_kv_config
+    default_cols = [
+        {"id": "task", "name": "Nhiệm vụ / Bài FB", "type": "text"},
+        {"id": "page", "name": "Page / Dự án", "type": "text"},
+        {"id": "budget", "name": "Ngân sách / Ngày", "type": "text"},
+        {"id": "status", "name": "Trạng thái", "type": "status"},
+        {"id": "note", "name": "Ghi chú / Mục tiêu & Link", "type": "text"},
+    ]
+    now_iso = _now()
+    with get_db(db_path) as db:
+        row = db.execute("SELECT value_json FROM remote_kv_config WHERE key='ads_fb_board'").fetchone()
+        board: dict[str, Any] = {}
+        if row and row["value_json"]:
+            try:
+                board = json.loads(row["value_json"])
+            except Exception:
+                board = {}
+        if not isinstance(board, dict):
+            board = {}
+        board.setdefault("tool_url", "http://192.168.1.113:8000/")
+        if not board.get("columns"):
+            board["columns"] = default_cols
+        rows_list = list(board.get("rows") or [])
+
+        ref_lbl = f"#{post.get('ref_code')} " if post.get("ref_code") else ""
+        task_str = f"{ref_lbl}{(post.get('title') or post.get('caption') or 'Bài Facebook')[:85]}"
+        note_str = f"{obj} · {perf_tag}"
+        if post.get("post_url"):
+            note_str += f" · {post['post_url']}"
+        elif fb_pid:
+            note_str += f" · PostID:{fb_pid}"
+
+        existing_r = next((r for r in rows_list if isinstance(r, dict) and r.get("post_id") == post["id"]), None)
+        if existing_r:
+            existing_r["task"] = task_str
+            existing_r["page"] = ch_name
+            existing_r["budget"] = existing_r.get("budget") or budget_hint
+            existing_r["note"] = note_str
+        else:
+            rows_list.insert(0, {
+                "id": f"ar_{int(time.time()*1000)}",
+                "post_id": post["id"],
+                "fb_post_id": fb_pid,
+                "task": task_str,
+                "page": ch_name,
+                "budget": budget_hint,
+                "status": "Chờ chạy",
+                "note": note_str,
+            })
+        board["rows"] = rows_list
+        db.execute(
+            "INSERT INTO remote_kv_config(key, value_json, updated_at) VALUES('ads_fb_board', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
+            (json.dumps(board, ensure_ascii=False), now_iso),
+        )
+
+    create_hub_notification(
+        category="ads_handoff",
+        severity="priority",
+        title=f"🚀 Đã đẩy bài {post.get('ref_code') or ''} sang hàng đợi Vít Ads Facebook",
+        body=f"[{ch_name}] {perf_tag} — {budget_hint}",
+        profile_id=post["profile_id"],
+        link_url=post.get("post_url") or "",
+        meta={"post_id": post["id"], "fb_post_id": fb_pid},
+        db_path=db_path,
+    )
+    return {"ok": True, "post": updated_post, "ads_board_rows": len(rows_list)}
+
+
+def check_facebook_inbox_sla_via_graph_api(
+    profile_id: str = "",
+    sla_minutes: int = 10,
+    lookback_hours: int = 24,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Monitor Facebook Fanpage Messenger Inbox SLA via Graph API v25.0:
+      - Checks active conversations updated in the last `lookback_hours` (default 24h)
+      - Detects threads where the LAST message was sent by the customer (`from.id != page_id`)
+        and has been waiting unanswered for >= `sla_minutes` (default 10 minutes).
+      - Persists live snapshot in `settings('fb_inbox_sla_snapshot')` and fires critical SLA notifications
+        (with 30-min cooldown per conversation so Zalo/Telegram & Hub bell alert shift staff without spamming).
+    """
+    profs = [get_profile(profile_id, db_path=db_path)] if (profile_id or "").strip() else list_profiles(db_path=db_path)
+    now_utc = dt.datetime.now(dt.timezone.utc)
+    sla_min = max(3, int(sla_minutes or 10))
+    max_age_min = max(60, int(lookback_hours or 24) * 60)
+    breached: list[dict[str, Any]] = []
+    checked_pages = 0
+    errors: list[dict[str, str]] = []
+
+    for pr in profs:
+        pid = pr["id"]
+        _, _, raw_chs = _get_raw_profile_channels(pid, db_path=db_path)
+        for ch in raw_chs:
+            if ch.get("platform") != "fb" or ch.get("active") is False or ch.get("token_health") == "expired":
+                continue
+            tok = str(ch.get("access_token") or "").strip()
+            page_id = _extract_fb_page_id_from_channel(ch)
+            if not tok or not page_id:
+                continue
+            checked_pages += 1
+            try:
+                resp = _graph_api_request(
+                    f"https://graph.facebook.com/v25.0/{page_id}/conversations",
+                    method="GET",
+                    form_fields={
+                        "fields": "id,updated_time,unread_count,link,participants,messages.limit(2){from,message,created_time}",
+                        "limit": "25",
+                        "access_token": tok,
+                    },
+                    timeout=22,
+                )
+                for conv in (resp.get("data") if isinstance(resp.get("data"), list) else []):
+                    upd_raw = str(conv.get("updated_time") or "").strip()
+                    if not upd_raw:
+                        continue
+                    try:
+                        upd_dt = dt.datetime.fromisoformat(upd_raw.replace("+0000", "+00:00").replace("Z", "+00:00"))
+                    except Exception:
+                        continue
+                    age_min = int((now_utc - upd_dt).total_seconds() // 60)
+                    if age_min < sla_min or age_min > max_age_min:
+                        continue
+
+                    msgs = ((conv.get("messages") or {}).get("data")) if isinstance(conv.get("messages"), dict) else []
+                    unread_cnt = int(conv.get("unread_count") or 0)
+                    last_from_customer = False
+                    cust_name = "Khách hàng Messenger"
+                    last_msg_txt = ""
+
+                    if msgs and isinstance(msgs[0], dict):
+                        m0 = msgs[0]
+                        f0 = m0.get("from") if isinstance(m0.get("from"), dict) else {}
+                        fid = str(f0.get("id") or "").strip()
+                        if fid and fid != page_id:
+                            last_from_customer = True
+                            cust_name = str(f0.get("name") or cust_name).strip()
+                            last_msg_txt = str(m0.get("message") or "").strip()
+                    elif unread_cnt > 0:
+                        last_from_customer = True
+                        parts = ((conv.get("participants") or {}).get("data")) if isinstance(conv.get("participants"), dict) else []
+                        for pt in (parts or []):
+                            if isinstance(pt, dict) and str(pt.get("id") or "") != page_id:
+                                cust_name = str(pt.get("name") or cust_name).strip()
+                                break
+
+                    if not last_from_customer:
+                        continue
+
+                    conv_link = str(conv.get("link") or "").strip()
+                    inbox_url = (
+                        f"https://www.facebook.com{conv_link}"
+                        if conv_link.startswith("/")
+                        else (conv_link or f"https://business.facebook.com/latest/inbox/all?asset_id={page_id}")
+                    )
+                    item = {
+                        "conversation_id": str(conv.get("id") or ""),
+                        "profile_id": pid,
+                        "channel_id": ch["id"],
+                        "channel_name": ch.get("name") or page_id,
+                        "page_id": page_id,
+                        "customer_name": cust_name,
+                        "last_message": last_msg_txt[:160] or "(Khách gửi ảnh/nhãn dán hoặc tin nhắn chưa mở)",
+                        "wait_minutes": age_min,
+                        "unread_count": unread_cnt,
+                        "inbox_url": inbox_url,
+                        "updated_time": upd_raw,
+                    }
+                    breached.append(item)
+            except Exception as exc:
+                err_s = str(exc)[:180]
+                if is_meta_token_auth_error(err_s):
+                    mark_channel_token_health(pid, str(ch.get("id") or ""), "expired", err_s, db_path=db_path)
+                errors.append({"channel": ch.get("name") or page_id, "error": err_s})
+
+    breached.sort(key=lambda x: x["wait_minutes"], reverse=True)
+    snapshot = {
+        "ok": True,
+        "checked_at": _now(),
+        "sla_minutes": sla_min,
+        "pages_checked": checked_pages,
+        "breached_count": len(breached),
+        "waiting_threads": breached[:25],
+        "errors": errors,
+    }
+    with get_db(db_path) as db:
+        db.execute(
+            "INSERT INTO settings(key, value) VALUES('fb_inbox_sla_snapshot', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (json.dumps(snapshot, ensure_ascii=False),),
+        )
+
+    for b_it in breached[:5]:
+        create_hub_notification(
+            category="inbox_sla",
+            severity="critical",
+            title=f"🚨 Trễ SLA Inbox ({b_it['wait_minutes']} phút): {b_it['customer_name']}",
+            body=f"[{b_it['channel_name']}] {b_it['last_message'][:140]}",
+            profile_id=b_it["profile_id"],
+            link_url=b_it["inbox_url"],
+            meta=b_it,
+            dedupe_key=f"fb_sla:{b_it['conversation_id']}",
+            cooldown_sec=1800,
+            db_path=db_path,
+        )
+
+    return snapshot
+
+
+def get_cached_facebook_inbox_sla(profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        row = db.execute("SELECT value FROM settings WHERE key='fb_inbox_sla_snapshot'").fetchone()
+    if not row or not row["value"]:
+        return {"ok": True, "checked_at": "", "sla_minutes": 10, "breached_count": 0, "waiting_threads": []}
+    try:
+        snap = json.loads(row["value"])
+    except Exception:
+        return {"ok": True, "checked_at": "", "sla_minutes": 10, "breached_count": 0, "waiting_threads": []}
+    if profile_id and profile_id.strip() and profile_id != "all":
+        filtered = [t for t in (snap.get("waiting_threads") or []) if t.get("profile_id") == profile_id]
+        return {**snap, "breached_count": len(filtered), "waiting_threads": filtered}
+    return snap
 
 
 # ---------------------------------------------------------------------------
@@ -6540,9 +7503,28 @@ MEDICAL_OR_SALES_KEYWORDS = (
 )
 
 
+_OWN_STORE_PHONES = {"0964787144", "84964787144"}
+
+
+def detect_customer_phone_in_comment(comment_text: str) -> str:
+    """Detect Vietnamese mobile phone numbers left by customers in comments (ignoring the clinic's own hotline)."""
+    raw = str(comment_text or "")
+    if not raw:
+        return ""
+    for m in re.finditer(r"(?:\+?84|0)[\s\.\-]*[35789](?:[\s\.\-]*\d){8}\b", raw):
+        digits = re.sub(r"\D", "", m.group(0))
+        if digits.startswith("84") and len(digits) == 11:
+            norm = "0" + digits[2:]
+        else:
+            norm = digits
+        if len(norm) == 10 and norm not in _OWN_STORE_PHONES and digits not in _OWN_STORE_PHONES:
+            return norm
+    return ""
+
+
 def classify_comment_risk(comment_text: str) -> str:
     lower = (comment_text or "").lower()
-    if any(kw in lower for kw in MEDICAL_OR_SALES_KEYWORDS):
+    if detect_customer_phone_in_comment(comment_text) or any(kw in lower for kw in MEDICAL_OR_SALES_KEYWORDS):
         return "medical_sales"
     return "low"
 
@@ -6675,9 +7657,20 @@ def _ingest_comments_on_conn(
                     ),
                 )
 
-        prio_hits = detect_buying_intent_keywords(text)
-        is_prio = 1 if (prio_hits or risk == "medical_sales") else 0
+        prio_hits = list(detect_buying_intent_keywords(text))
+        det_phone = str(raw.get("detected_phone") or "").strip() or detect_customer_phone_in_comment(text)
+        has_phone = 1 if det_phone else 0
+        is_hidden_fb = 1 if raw.get("is_hidden_on_fb") else 0
+        post_kind = str(raw.get("post_kind") or "").strip()
+        if det_phone and "SĐT KHÁCH" not in prio_hits:
+            prio_hits.insert(0, "SĐT KHÁCH")
+        is_prio = 1 if (prio_hits or risk == "medical_sales" or has_phone) else 0
         prio_kw_str = ", ".join(prio_hits)
+
+        if raw.get("already_replied_on_fb"):
+            status = "replied"
+            rep_by = "page_admin"
+            rep_at = now
 
         author_disp = author or ("Khách Fanpage" if pl == "fb" else "@khach_threads")
         conn.execute(
@@ -6686,39 +7679,51 @@ def _ingest_comments_on_conn(
                 id, dedupe_hash, profile_id, channel_id, channel_name, platform, post_id, thread_url,
                 external_comment_id, author_handle, comment_text, risk_level, reply_mode,
                 ai_draft_reply, final_reply, status, replied_by, device_id, created_at, replied_at, updated_at,
-                is_priority, priority_keywords
+                is_priority, priority_keywords, is_hidden_on_fb, has_phone, detected_phone, post_kind
             )
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 cid_row, d_hash, profile_id, ch_id, ch_name, pl, str(raw.get("post_id") or ""), thread_url,
                 ext_id, author_disp, text, risk, effective_mode,
                 ai_draft, final_rep, status, rep_by, target_dev, now, rep_at, now,
-                is_prio, prio_kw_str,
+                is_prio, prio_kw_str, is_hidden_fb, has_phone, det_phone, post_kind,
             ),
         )
-        _insert_hub_notification_on_conn(
-            conn,
-            category="comment_priority" if is_prio else "comment_new",
-            severity="priority" if is_prio else "info",
-            title=(
-                f"🔥 Comment hỏi {', '.join(prio_hits[:2]).upper() or 'TƯ VẤN'} từ {author_disp}"
-                if is_prio
-                else f"💬 Comment mới ({pl.upper()}) từ {author_disp}"
-            ),
-            body=f"[{ch_name or pl.upper()}] {text[:180]}",
-            profile_id=profile_id,
-            link_url=thread_url,
-            meta={
-                "subtab": "mod_fb" if pl == "fb" else "mod_threads",
-                "comment_id": cid_row,
-                "platform": pl,
-                "channel_name": ch_name,
-                "author_handle": author_disp,
-                "is_priority": bool(is_prio),
-                "priority_keywords": prio_hits,
-            },
-        )
+        if status != "replied":
+            _insert_hub_notification_on_conn(
+                conn,
+                category="comment_phone_shield" if has_phone else ("comment_priority" if is_prio else "comment_new"),
+                severity="critical" if has_phone else ("priority" if is_prio else "info"),
+                title=(
+                    f"🛡️ Đã TỰ ẨN SĐT khách ({det_phone}) chống cướp đơn — {author_disp}"
+                    if (has_phone and is_hidden_fb)
+                    else (
+                        f"📞 Khách để lại SĐT ({det_phone}) — {author_disp}"
+                        if has_phone
+                        else (
+                            f"🔥 Comment hỏi {', '.join(prio_hits[:2]).upper() or 'TƯ VẤN'} từ {author_disp}"
+                            if is_prio
+                            else f"💬 Comment mới ({pl.upper()}) từ {author_disp}"
+                        )
+                    )
+                ),
+                body=f"[{ch_name or pl.upper()}] {text[:180]}",
+                profile_id=profile_id,
+                link_url=thread_url,
+                meta={
+                    "subtab": "mod_fb" if pl == "fb" else "mod_threads",
+                    "comment_id": cid_row,
+                    "platform": pl,
+                    "channel_name": ch_name,
+                    "author_handle": author_disp,
+                    "is_priority": bool(is_prio),
+                    "has_phone": bool(has_phone),
+                    "detected_phone": det_phone,
+                    "is_hidden_on_fb": bool(is_hidden_fb),
+                    "priority_keywords": prio_hits,
+                },
+            )
         row = conn.execute("SELECT * FROM social_comments_inbox WHERE id=?", (cid_row,)).fetchone()
         newly_created.append(dict(row))
 
@@ -6907,15 +7912,71 @@ def get_threads_inbox_summary(profile_id: str = "", db_path: Path = DB_PATH) -> 
     }
 
 
+def generate_ai_comment_reply(comment_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """
+    Use real LLM (DeepSeek / Gemini / OpenAI) to draft a tailored, clinical & empathetic Fanpage/Threads reply
+    matching the specific Fanpage's Persona and Project Brand Voice.
+    """
+    with get_db(db_path) as db:
+        row = db.execute("SELECT * FROM social_comments_inbox WHERE id=?", (comment_id.strip(),)).fetchone()
+        if not row:
+            raise KeyError(f"Không tìm thấy comment '{comment_id}'.")
+        cmt = dict(row)
+
+    prof = get_profile(cmt["profile_id"], db_path=db_path)
+    ch = next((c for c in (prof.get("channels") or []) if c.get("id") == cmt.get("channel_id")), None)
+    persona = str((ch or {}).get("persona") or "").strip()
+    b_voice = str(prof.get("brand_voice") or "").strip()
+    has_phone = bool(cmt.get("has_phone"))
+
+    sys_prompt = (
+        "Bạn là Dược sĩ / Chuyên viên tư vấn da liễu trực Fanpage thực chiến tại Việt Nam.\n"
+        f"- Dự án: {prof.get('name', '')}\n"
+        f"- Brand Voice gốc: {b_voice or 'Chuyên môn chuẩn y khoa, tận tâm, lịch sự, minh bạch.'}\n"
+        f"- Vai diễn riêng của kênh [{cmt.get('channel_name') or 'Fanpage'}]: {persona or 'Dược sĩ tư vấn 1:1 gần gũi, đúng trọng tâm chuyên môn.'}\n"
+        "QUY TẮC TRẢ LỜI COMMENT:\n"
+        "1. Ngắn gọn 1–3 câu tự nhiên như người thật gõ, xưng hô ấm áp (Dạ Dược sĩ Khải Hoàn chào anh/chị hoặc bạn), tuyệt đối không máy móc rập khuôn.\n"
+        "2. Trả lời đúng trọng tâm thắc mắc của khách (không cam kết khỏi 100%, không báo giá cứng trên comment công khai nếu cần soi tình trạng da, mời khách check tin nhắn Messenger để Dược sĩ xem kỹ tình trạng da 1:1).\n"
+        + ("3. Khách vừa để lại SỐ ĐIỆN THOẠI (hệ thống đã tự ẩn comment để bảo mật SĐT cho khách): hãy báo khách yên tâm hệ thống đã ẩn bình luận bảo mật SĐT và Dược sĩ đang liên hệ/nhắn qua Zalo & Messenger ngay.\n" if has_phone else "")
+        + "4. Chỉ trả về đúng nội dung câu trả lời, không thêm ngoặc kép hay lời giải thích."
+    )
+    user_prompt = (
+        f"Khách hàng [{cmt.get('author_handle', 'Khách')}] bình luận trên {cmt.get('channel_name', 'Fanpage')}:\n"
+        f"'{cmt.get('comment_text', '')}'\n"
+        "Hãy viết câu trả lời chuẩn nhất:"
+    )
+    reply_txt, model_tag = call_hub_llm(
+        system_prompt=sys_prompt,
+        user_prompt=user_prompt,
+        temperature=0.35,
+        max_tokens=320,
+        json_mode=False,
+        db_path=db_path,
+    )
+    clean_rep = reply_txt.strip().strip('"').strip("“”")
+    now = _now()
+    with get_db(db_path) as db:
+        db.execute(
+            "UPDATE social_comments_inbox SET ai_draft_reply=?, status=CASE WHEN status='replied' THEN 'replied' ELSE 'ai_drafted' END, updated_at=? WHERE id=?",
+            (clean_rep, now, cmt["id"]),
+        )
+        updated = dict(db.execute("SELECT * FROM social_comments_inbox WHERE id=?", (cmt["id"],)).fetchone())
+    return {"ok": True, "model_used": model_tag, "reply_text": clean_rep, "comment": updated}
+
+
 def sync_facebook_comments_via_graph_api(
     profile_id: str = "",
-    posts_per_page: int = 8,
+    posts_per_page: int = 10,
     max_pages: int = 20,
+    auto_hide_phones: bool = True,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     """
-    Pull recent customer comments from all tokenized Facebook Fanpages on Server Xeon (0 Chrome needed!),
-    using a rotating batch window (default 20 pages/cycle) so 100 Fanpages don't trigger Meta rate limits.
+    Pull recent customer comments from BOTH Native Facebook Reels (`/{page_id}/video_reels`)
+    AND Feed Posts (`/{page_id}/published_posts`) on Server Xeon (0 Chrome needed!):
+      - Auto-hides customer phone-number comments on Meta (`is_hidden=true`) to prevent competitor lead-poaching!
+      - Detects whether the Page admin already replied on Meta Business Suite (`already_replied_on_fb`)
+      - Pre-drafts real AI pharmacist replies (`deepseek-chat`) for new unanswered priority/question comments.
     """
     profs = [get_profile(profile_id, db_path=db_path)] if (profile_id or "").strip() else list_profiles(db_path=db_path)
     targets: list[tuple[str, dict[str, Any], str, str]] = []
@@ -6947,63 +8008,147 @@ def sync_facebook_comments_via_graph_api(
 
     total_fetched = 0
     total_new = 0
+    auto_hidden_phones = 0
     pages_synced = 0
     errors: list[dict[str, str]] = []
-    limit_n = max(1, min(int(posts_per_page or 8), 20))
+    limit_n = max(1, min(int(posts_per_page or 10), 20))
     by_proj_items: dict[str, list[dict[str, Any]]] = {}
+    seen_ext_cids: set[str] = set()
 
     for pid, ch, tok, page_id in targets:
         pages_synced += 1
-        try:
-            resp = _graph_api_request(
-                f"https://graph.facebook.com/v21.0/{page_id}/posts",
-                method="GET",
-                form_fields={
-                    "fields": f"id,permalink_url,comments.limit(12){{id,from,message,created_time}}",
-                    "limit": str(limit_n),
-                    "access_token": tok,
-                },
-            )
+        ch_name_clean = (ch.get("name") or "").strip().lower()
+
+        def _collect_from_edge(edge_name: str, post_kind_lbl: str) -> None:
+            nonlocal total_fetched, auto_hidden_phones
+            try:
+                resp = _graph_api_request(
+                    f"https://graph.facebook.com/v25.0/{page_id}/{edge_name}",
+                    method="GET",
+                    form_fields={
+                        "fields": "id,permalink_url,comments.limit(20){id,from,message,created_time,is_hidden,comments.limit(4){from}}",
+                        "limit": str(limit_n),
+                        "access_token": tok,
+                    },
+                )
+            except Exception:
+                resp = _graph_api_request(
+                    f"https://graph.facebook.com/v25.0/{page_id}/{edge_name}",
+                    method="GET",
+                    form_fields={
+                        "fields": "id,permalink_url,comments.limit(20){id,from,message,created_time}",
+                        "limit": str(limit_n),
+                        "access_token": tok,
+                    },
+                )
             for p_obj in (resp.get("data") if isinstance(resp.get("data"), list) else []):
-                plink = str(p_obj.get("permalink_url") or f"https://www.facebook.com/{p_obj.get('id', '')}").strip()
+                raw_plink = str(p_obj.get("permalink_url") or "").strip()
+                plink = (
+                    f"https://www.facebook.com{raw_plink}"
+                    if raw_plink.startswith("/")
+                    else (raw_plink or f"https://www.facebook.com/{p_obj.get('id', '')}")
+                )
                 cmts_data = (p_obj.get("comments") or {}).get("data") if isinstance(p_obj.get("comments"), dict) else []
                 for c_obj in (cmts_data or []):
                     if not isinstance(c_obj, dict):
+                        continue
+                    ext_cid = str(c_obj.get("id") or "").strip()
+                    if ext_cid and ext_cid in seen_ext_cids:
                         continue
                     msg = str(c_obj.get("message") or "").strip()
                     if len(msg) < 2:
                         continue
                     from_obj = c_obj.get("from") if isinstance(c_obj.get("from"), dict) else {}
                     from_id = str(from_obj.get("id") or "").strip()
-                    if from_id and from_id == page_id:
+                    from_name = str(from_obj.get("name") or "Khách Fanpage").strip()
+                    if (from_id and from_id == page_id) or (ch_name_clean and from_name.lower() == ch_name_clean):
                         continue
+                    if ext_cid:
+                        seen_ext_cids.add(ext_cid)
+
+                    # Check if Page Admin already replied in sub-thread
+                    sub_cmts = ((c_obj.get("comments") or {}).get("data")) if isinstance(c_obj.get("comments"), dict) else []
+                    already_rep = any(
+                        isinstance(sc, dict)
+                        and (
+                            str((sc.get("from") or {}).get("id") or "") == page_id
+                            or (ch_name_clean and str((sc.get("from") or {}).get("name") or "").strip().lower() == ch_name_clean)
+                        )
+                        for sc in (sub_cmts or [])
+                    )
+
+                    det_phone = detect_customer_phone_in_comment(msg)
+                    is_hidden = bool(c_obj.get("is_hidden"))
+                    if det_phone and auto_hide_phones and ext_cid and not is_hidden:
+                        try:
+                            _graph_api_request(
+                                f"https://graph.facebook.com/v25.0/{ext_cid}",
+                                method="POST",
+                                form_fields={"is_hidden": "true", "access_token": tok},
+                            )
+                            is_hidden = True
+                            auto_hidden_phones += 1
+                        except Exception:
+                            pass
+
                     total_fetched += 1
                     by_proj_items.setdefault(pid, []).append({
                         "platform": "fb",
                         "channel_id": ch["id"],
                         "channel_name": ch.get("name") or page_id,
                         "thread_url": plink,
-                        "external_comment_id": str(c_obj.get("id") or "").strip(),
-                        "author_handle": str(from_obj.get("name") or "Khách Fanpage").strip(),
+                        "external_comment_id": ext_cid,
+                        "author_handle": from_name,
                         "comment_text": msg,
+                        "detected_phone": det_phone,
+                        "is_hidden_on_fb": is_hidden,
+                        "already_replied_on_fb": already_rep,
+                        "post_kind": post_kind_lbl,
                     })
+
+        try:
+            # 1. Scan Native Reels comments first (where 90% of Khai Hoan traffic & buying questions live!)
+            try:
+                _collect_from_edge("video_reels", "reel")
+            except Exception:
+                pass
+            # 2. Scan Published Feed / Photo / Ads posts
+            _collect_from_edge("published_posts", "post")
         except Exception as exc:
             err_msg = str(exc)[:180]
             if is_meta_token_auth_error(err_msg):
                 mark_channel_token_health(pid, str(ch.get("id") or ""), "expired", err_msg, db_path=db_path)
             errors.append({"channel": ch.get("name") or page_id, "error": err_msg})
 
+    newly_inserted_all: list[dict[str, Any]] = []
     for pid, items_for_proj in by_proj_items.items():
         if items_for_proj:
             with get_db(db_path) as db:
                 created = _ingest_comments_on_conn(db, pid, items_for_proj, platform_default="fb")
                 total_new += len(created)
+                newly_inserted_all.extend(created)
+
+    # Pre-draft real AI pharmacist replies for up to 5 new unanswered priority/question FB comments
+    ai_drafted_cnt = 0
+    if newly_inserted_all and get_gemini_ai_config(db_path=db_path).get("has_key"):
+        candidates = [
+            c for c in newly_inserted_all
+            if c.get("status") != "replied" and (c.get("is_priority") or "?" in str(c.get("comment_text") or "") or len(str(c.get("comment_text") or "")) >= 14)
+        ]
+        for c_item in candidates[:5]:
+            try:
+                generate_ai_comment_reply(c_item["id"], db_path=db_path)
+                ai_drafted_cnt += 1
+            except Exception:
+                break
 
     return {
         "ok": True,
         "pages_synced": pages_synced,
         "comments_fetched": total_fetched,
         "new_comments": total_new,
+        "auto_hidden_phones": auto_hidden_phones,
+        "ai_drafted": ai_drafted_cnt,
         "errors": errors,
     }
 
@@ -7016,10 +8161,12 @@ def draft_or_send_comment_reply(
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     """
-    Manage a Threads/Social comment:
-    - action='draft': Anti updates `ai_draft_reply` (if channel is autopilot & low risk, can also pass action='send').
-    - action='send': Sends reply via Official Threads API (if token + external_comment_id present) OR queues `reply_comment` to Chrome Extension!
-    - action='ignore': Marks comment ignored so it clears the pending alert queue.
+    Manage a Facebook / Threads comment:
+    - action='ai_draft': Real LLM (`deepseek-chat` / `gemini`) drafts a Persona-matched pharmacist reply.
+    - action='hide' / 'unhide': Hides or unhides the comment on Facebook Graph API (`is_hidden=true/false`).
+    - action='draft': Saves manual/Anti draft into `ai_draft_reply`.
+    - action='send': Sends reply via Facebook/Threads Graph API (0 Chrome needed!) or Chrome Extension fallback.
+    - action='ignore': Marks comment ignored so it clears the pending queue.
     """
     now = _now()
     with get_db(db_path) as db:
@@ -7034,6 +8181,34 @@ def draft_or_send_comment_reply(
             db.execute("UPDATE social_comments_inbox SET status='ignored', updated_at=? WHERE id=?", (now, cmt["id"]))
             updated = dict(db.execute("SELECT * FROM social_comments_inbox WHERE id=?", (cmt["id"],)).fetchone())
         return {"ok": True, "action": "ignored", "comment": updated}
+
+    if act == "ai_draft":
+        out = generate_ai_comment_reply(cmt["id"], db_path=db_path)
+        return {"ok": True, "action": "ai_drafted", "model_used": out.get("model_used"), "comment": out["comment"]}
+
+    if act in ("hide", "unhide"):
+        if cmt["platform"] != "fb" or not cmt.get("external_comment_id"):
+            raise ValueError("Chỉ hỗ trợ ẩn/hiện trực tiếp trên Facebook với comment có external_comment_id.")
+        _, _, raw_chs = _get_raw_profile_channels(cmt["profile_id"], db_path=db_path)
+        ch = next((c for c in raw_chs if c.get("id") == cmt.get("channel_id")), None) or next(
+            (c for c in raw_chs if c.get("platform") == "fb" and c.get("access_token")), None
+        )
+        tok = str((ch or {}).get("access_token") or "").strip()
+        if not tok:
+            raise ValueError("Fanpage chưa gắn Token API để ẩn/hiện comment.")
+        hide_flag = (act == "hide")
+        _graph_api_request(
+            f"https://graph.facebook.com/v25.0/{cmt['external_comment_id']}",
+            method="POST",
+            form_fields={"is_hidden": "true" if hide_flag else "false", "access_token": tok},
+        )
+        with get_db(db_path) as db:
+            db.execute(
+                "UPDATE social_comments_inbox SET is_hidden_on_fb=?, updated_at=? WHERE id=?",
+                (1 if hide_flag else 0, now, cmt["id"]),
+            )
+            updated = dict(db.execute("SELECT * FROM social_comments_inbox WHERE id=?", (cmt["id"],)).fetchone())
+        return {"ok": True, "action": act, "is_hidden_on_fb": hide_flag, "comment": updated}
 
     clean_reply = (reply_text or cmt.get("ai_draft_reply") or "").strip()
     if not clean_reply:

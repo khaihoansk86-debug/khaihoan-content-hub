@@ -661,6 +661,62 @@ async function executeRemoteCommand(cmd, cfg) {
     return await sendTabMessage(tid, { action: "INSPECT_DOM", payload });
   }
 
+  if (action === "stage_eagle_media") {
+    const postId = String(payload?.post_id || "").trim();
+    const items = Array.isArray(payload?.items) ? payload.items : [];
+    if (!postId || !items.length) return { ok: false, error: "Thiếu post_id hoặc danh sách Eagle items." };
+    const rState = await fetch(`${base}/api/state`, {
+      headers: { "Authorization": `Bearer ${cfg.auth_token}` },
+    });
+    const st = await rState.json();
+    const post = (st.all_posts || []).find(p => p.id === postId);
+    if (!post) throw new Error(`Không tìm thấy bài ${postId}`);
+
+    const stagedMap = {};
+    const errors = [];
+    for (const it of items) {
+      const eid = String(it?.eagle_id || "").trim();
+      if (!eid) continue;
+      try {
+        const locUrl = `http://127.0.0.1:8897/_local/eagle/file?id=${encodeURIComponent(eid)}`;
+        const locResp = await fetch(locUrl);
+        if (!locResp.ok) throw new Error(`Eagle local HTTP ${locResp.status}`);
+        const blob = await locResp.blob();
+        const fname = it.filename || (it.type === "video" || (blob.type || "").startsWith("video/") ? `${eid}.mp4` : `${eid}.jpg`);
+        const fd = new FormData();
+        fd.append("file", blob, fname);
+        const upResp = await fetch(`${base}/api/media/upload`, {
+          method: "POST",
+          headers: { "Authorization": `Bearer ${cfg.auth_token}` },
+          body: fd,
+        });
+        const upJson = await upResp.json();
+        if (!upResp.ok || !upJson?.items?.length) throw new Error(upJson?.error || "Upload lên Xeon thất bại");
+        stagedMap[eid] = upJson.items[0];
+      } catch (e) {
+        errors.push(`${eid}: ${e?.message || e}`);
+      }
+    }
+
+    const stagedCount = Object.keys(stagedMap).length;
+    if (stagedCount > 0) {
+      const curMedia = Array.isArray(post.media) && post.media.length
+        ? post.media
+        : (post.eagle_id ? [{ eagle_id: post.eagle_id, type: post.post_format === "video_reels" ? "video" : "image" }] : []);
+      const nextMedia = curMedia.map(m => {
+        const hit = m?.eagle_id ? stagedMap[String(m.eagle_id)] : null;
+        if (!hit) return m;
+        return { ...m, url: hit.url, rel_path: hit.rel_path || "", filename: hit.filename || m.filename, type: hit.type || m.type };
+      });
+      await fetch(`${base}/api/posts/${encodeURIComponent(postId)}`, {
+        method: "PATCH",
+        headers: { "Authorization": `Bearer ${cfg.auth_token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ media: nextMedia }),
+      });
+    }
+    return { ok: stagedCount > 0, post_id: postId, staged_count: stagedCount, errors };
+  }
+
   if (action === "read_page") {
     try {
       return await sendTabMessage(targetTabId, { action: "READ_PAGE", payload });

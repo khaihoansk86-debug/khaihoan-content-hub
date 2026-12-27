@@ -2630,6 +2630,7 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
         "telemetry": _filter_telemetry_for_user(user, hub.get_telemetry_report()) if has_content else {},
         "channel_metrics": _filter_channel_metrics_for_user(user, hub.get_channel_metrics_dashboard(days=56)) if has_content else {},
         "threads_inbox": _filter_threads_inbox_for_user(user, hub.get_threads_inbox_summary()) if has_content else {},
+        "fb_inbox_sla": hub.get_cached_facebook_inbox_sla() if has_content else {"ok": True, "breached_count": 0, "waiting_threads": []},
         "notifications": hub.list_hub_notifications(
             limit=35,
             allowed_profile_ids=None if auth.can_manage_users(user) else visible_pids,
@@ -2866,6 +2867,13 @@ async def api_posts(request):
             platform_meta=body.get("platform_meta"),
             post_id=body.get("id", ""),
         )
+        try:
+            if res.get("eagle_id") or any((m or {}).get("eagle_id") and "/api/media/" not in str((m or {}).get("url") or "") for m in (res.get("media") or [])):
+                st_out = await asyncio.to_thread(hub.stage_post_eagle_media_to_server, res["id"])
+                if st_out.get("staged_local", 0) > 0:
+                    res = hub.get_post(res["id"])
+        except Exception:
+            pass
         hub.log_activity(user["display_name"], "create_post", "post", res["id"], f"Tạo bài '{res['title'] or 'Chưa có tiêu đề'}' ({res['platform']})", user_id=user["id"])
         await broadcast_event("posts_updated", res)
         return JSONResponse(res)
@@ -2967,6 +2975,15 @@ async def api_post_patch(request):
             if not auth.can_edit_post_status(user, body["status"]):
                 return JSONResponse({"error": f"Vai trò '{user['role']}' không được chuyển sang trạng thái '{body['status']}'."}, status_code=403)
         res = hub.update_post(post_id, body)
+        try:
+            if ("media" in body or "eagle_id" in body or res.get("status") in ("review", "approved")) and (
+                res.get("eagle_id") or any((m or {}).get("eagle_id") and "/api/media/" not in str((m or {}).get("url") or "") for m in (res.get("media") or []))
+            ):
+                st_out = await asyncio.to_thread(hub.stage_post_eagle_media_to_server, res["id"])
+                if st_out.get("staged_local", 0) > 0:
+                    res = hub.get_post(res["id"])
+        except Exception:
+            pass
         if "status" in body and body["status"] != existing["status"]:
             hub.log_activity(user["display_name"], "status_change", "post", post_id, f"{existing['status']} → {res['status']}: {res['title'] or post_id}", user_id=user["id"])
         await broadcast_event("posts_updated", res)
@@ -6434,9 +6451,26 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
         except Exception as p_exc:
             patrol_scan = {"ok": False, "error": str(p_exc), "queued": []}
 
-        # 4. Sync tokenized Facebook Page comments every 15 ticks (~15 min) & Insights every ~6h (360 ticks)
+        # 4. Deliver due/scheduled Facebook First Comments every tick (60s), check Inbox 10-min SLA every 5 ticks (~5m),
+        #    sync Reels+Posts comments every 15 ticks (~15m), and sync Insights + Token Health every ~6h (360 ticks)
+        fb_fc_out: dict[str, Any] = {}
+        try:
+            fb_fc_out = await asyncio.to_thread(hub.process_due_facebook_first_comments)
+            if fb_fc_out.get("delivered", 0) > 0:
+                await broadcast_event("posts_updated", fb_fc_out)
+        except Exception:
+            pass
+
         fb_cmt_sync: dict[str, Any] = {"skipped": True}
+        fb_sla_sync: dict[str, Any] = {"skipped": True}
         tick_n = int(_SCHEDULER_RUNTIME.get("ticks_count", 0))
+        if tick_n == 2 or tick_n % 5 == 2:
+            try:
+                fb_sla_sync = await asyncio.to_thread(hub.check_facebook_inbox_sla_via_graph_api, "", 10, 24)
+                if fb_sla_sync.get("breached_count", 0) > 0:
+                    await broadcast_event("fb_inbox_sla_updated", fb_sla_sync)
+            except Exception as sla_exc:
+                fb_sla_sync = {"ok": False, "error": str(sla_exc)}
         if tick_n % 15 == 1:
             try:
                 fb_cmt_sync = await asyncio.to_thread(hub.sync_facebook_comments_via_graph_api, "")
@@ -6446,6 +6480,7 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
                 fb_cmt_sync = {"ok": False, "error": str(fc_exc)}
         if tick_n == 3 or tick_n % 360 == 3:
             try:
+                await asyncio.to_thread(hub.inspect_facebook_tokens_health, "")
                 await asyncio.to_thread(hub.sync_facebook_insights_via_graph_api, "")
             except Exception:
                 pass
@@ -6467,6 +6502,8 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
             "drip_results": drip_results,
             "patrol_queued_count": len(patrol_scan.get("queued") or []),
             "patrol_queued": patrol_scan.get("queued") or [],
+            "fb_first_comments": fb_fc_out,
+            "fb_inbox_sla": fb_sla_sync,
             "fb_comments_sync": fb_cmt_sync,
         }
         _SCHEDULER_RUNTIME["last_summary"] = summary
@@ -6556,6 +6593,96 @@ async def api_fb_comment_reply(request):
             actor=user["username"],
         )
         await broadcast_event("fb_comments_updated", res.get("comment") or {"id": cid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_reconcile_posts(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        if pid and pid != "all" and not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền đồng bộ bài của Dự án này."}, status_code=403)
+        if bool(body.get("refresh_insights")):
+            await asyncio.to_thread(hub.sync_facebook_insights_via_graph_api, pid)
+        res = await asyncio.to_thread(
+            hub.reconcile_facebook_published_posts_to_hub,
+            profile_id=pid,
+            import_external=bool(body.get("import_external", True)),
+            lookback_days=int(body.get("lookback_days") or 45),
+        )
+        await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_promote_post_ads(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        post_id = request.path_params["post_id"]
+        existing = hub.get_post(post_id)
+        if not auth.can_access_profile(user, existing["profile_id"]):
+            return JSONResponse({"error": "Không có quyền thao tác bài của Dự án này."}, status_code=403)
+        body = await request.json() if await request.body() else {}
+        res = await asyncio.to_thread(
+            hub.promote_fb_post_to_ads_handoff,
+            post_id=post_id,
+            budget_hint=str(body.get("budget") or "200.000đ/ngày"),
+            objective_hint=str(body.get("objective") or ""),
+            actor=user.get("display_name") or user.get("username") or "human",
+        )
+        hub.log_activity(user["display_name"], "promote_fb_ads", "post", post_id, f"Đẩy bài #{existing.get('ref_code') or post_id} sang hàng đợi chạy Ads Facebook", user_id=user["id"])
+        await broadcast_event("posts_updated", res.get("post") or {"id": post_id})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_inbox_sla_check(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        sla_min = int(body.get("sla_minutes") or 10)
+        res = await asyncio.to_thread(hub.check_facebook_inbox_sla_via_graph_api, pid, sla_min, 24)
+        await broadcast_event("fb_inbox_sla_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_tokens_inspect(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        res = await asyncio.to_thread(hub.inspect_facebook_tokens_health, pid)
+        await broadcast_event("profiles_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_stage_media(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        post_id = request.path_params["post_id"]
+        res = await asyncio.to_thread(hub.stage_post_eagle_media_to_server, post_id)
+        if res.get("staged_local", 0) > 0:
+            await broadcast_event("posts_updated", {"id": post_id})
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -7780,6 +7907,11 @@ routes = [
     Route("/api/fb/comments", api_fb_comments_list, methods=["GET"]),
     Route("/api/fb/comments/sync", api_fb_comments_sync, methods=["POST"]),
     Route("/api/fb/comments/{cid}/reply", api_fb_comment_reply, methods=["POST"]),
+    Route("/api/fb/reconcile-posts", api_fb_reconcile_posts, methods=["POST"]),
+    Route("/api/fb/posts/{post_id}/promote-ads", api_fb_promote_post_ads, methods=["POST"]),
+    Route("/api/fb/inbox-sla/check", api_fb_inbox_sla_check, methods=["POST"]),
+    Route("/api/fb/tokens/inspect", api_fb_tokens_inspect, methods=["POST"]),
+    Route("/api/posts/{post_id}/stage-media", api_post_stage_media, methods=["POST"]),
     Route("/api/fb/wall-slots", api_fb_wall_slots, methods=["POST"]),
     Route("/api/fb/clone-pages", api_fb_clone_pages, methods=["POST"]),
     Route("/api/fb/audit", api_fb_audit_post, methods=["POST"]),

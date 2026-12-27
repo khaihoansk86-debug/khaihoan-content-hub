@@ -351,6 +351,17 @@ const $ = id => document.getElementById(id);
         scheduleSseReload(1500);
         if (SHOP_SUBTAB === 'mod_fb') loadFbCommentsForShop(CURRENT_PAGE, true);
       });
+      es.addEventListener('fb_inbox_sla_updated', ev => {
+        if (!CURRENT_USER) return;
+        try {
+          const d = JSON.parse(ev.data || '{}');
+          const snap = d.data || d;
+          if (snap && typeof snap.breached_count === 'number') {
+            STATE.fb_inbox_sla = snap;
+          }
+        } catch (_) {}
+        scheduleSseReload(1200);
+      });
     }
 
     // -----------------------------------------------------------------
@@ -3509,27 +3520,45 @@ const $ = id => document.getElementById(id);
         box.innerHTML = `<div style="font-size:12px;color:var(--text-dim);padding:14px;text-align:center;">Chưa ghi nhận comment khách mới trên 4 Fanpage đã gắn Token. Bấm <b>📡 Quét Comment FB ngay</b> để Server Xeon kéo từ Graph API.</div>`;
         return;
       }
-      box.innerHTML = list.slice(0, 15).map(c => {
+      box.innerHTML = list.slice(0, 20).map(c => {
         const isRep = c.status === 'replied';
-        const isPrio = Boolean(c.is_priority) || c.risk_level === 'medical_sales';
+        const hasPhone = Boolean(c.has_phone);
+        const isHidden = Boolean(c.is_hidden_on_fb);
+        const isPrio = Boolean(c.is_priority) || c.risk_level === 'medical_sales' || hasPhone;
         const draft = (isRep ? (c.final_reply || c.ai_draft_reply) : c.ai_draft_reply) || '';
+        const kindBadge = c.post_kind === 'reel'
+          ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;">🎬 Reels</span>`
+          : `<span class="pill" style="font-size:10px;background:rgba(59,130,246,0.14);color:#93c5fd;">📘 Bài viết</span>`;
+        const phoneShieldBadge = hasPhone
+          ? (isHidden
+              ? `<span class="pill" style="font-size:10px;background:rgba(16,185,129,0.22);color:#6ee7b7;border:1px solid rgba(16,185,129,0.4);" data-tip="Đã tự ẩn bình luận trên Facebook để đối thủ không thấy SĐT khách">🛡️ Đã ẩn bảo vệ SĐT: ${esc(c.detected_phone || '')}</span>`
+              : `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.22);color:#fcd34d;">📞 SĐT: ${esc(c.detected_phone || '')}</span>`)
+          : (isHidden ? `<span class="pill" style="font-size:10px;background:rgba(148,163,184,0.18);color:#cbd5e1;">🙈 Đang ẩn trên FB</span>` : '');
         return `
-          <div style="display:grid;grid-template-columns:1fr 1.1fr;gap:10px;padding:10px 12px;border-radius:8px;border:1px solid ${isPrio ? 'rgba(239,68,68,0.45)' : 'var(--border)'};background:${isPrio ? 'rgba(239,68,68,0.06)' : '#10131e'};">
-            <div style="display:flex;flex-direction:column;gap:4px;">
+          <div style="display:grid;grid-template-columns:1fr 1.15fr;gap:10px;padding:10px 12px;border-radius:8px;border:1px solid ${hasPhone ? 'rgba(16,185,129,0.45)' : (isPrio ? 'rgba(239,68,68,0.45)' : 'var(--border)')};background:${hasPhone ? 'rgba(16,185,129,0.05)' : (isPrio ? 'rgba(239,68,68,0.06)' : '#10131e')};">
+            <div style="display:flex;flex-direction:column;gap:5px;">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <strong style="font-size:12px;color:var(--text);">📘 ${esc(c.author_handle || 'Khách Fanpage')}</strong>
+                <strong style="font-size:12px;color:var(--text);">${esc(c.author_handle || 'Khách Fanpage')}</strong>
+                ${kindBadge}
                 <span class="pill" style="font-size:10px;color:#93c5fd;" data-tip="${esc(c.channel_name || '')}">${esc(_compactChannelName(c.channel_name || '', 26))}</span>
-                ${isPrio ? `<span class="pill" style="font-size:10px;background:rgba(239,68,68,0.2);color:#fca5a5;">🔥 ${esc((c.priority_keywords || 'TƯ VẤN').toUpperCase())}</span>` : ''}
+                ${phoneShieldBadge}
+                ${isPrio && !hasPhone ? `<span class="pill" style="font-size:10px;background:rgba(239,68,68,0.2);color:#fca5a5;">🔥 ${esc((c.priority_keywords || 'TƯ VẤN').toUpperCase())}</span>` : ''}
                 ${isRep ? `<span class="pill" style="font-size:10px;background:rgba(16,185,129,0.18);color:#6ee7b7;">✓ Đã trả lời</span>` : ''}
               </div>
               <div style="font-size:12.5px;color:#e2e8f0;line-height:1.45;">${esc(c.comment_text || '')}</div>
-              ${c.thread_url ? `<a href="${esc(c.thread_url)}" target="_blank" style="font-size:11px;color:#60a5fa;text-decoration:none;width:fit-content;">Mở bài gốc trên FB ↗</a>` : ''}
+              ${c.thread_url ? `<a href="${esc(c.thread_url)}" target="_blank" style="font-size:11px;color:#60a5fa;text-decoration:none;width:fit-content;">Mở bài/Reels gốc trên FB ↗</a>` : ''}
             </div>
             <div style="display:flex;flex-direction:column;gap:6px;">
-              <textarea id="fbCmtReply_${esc(c.id)}" class="brand-input" style="min-height:58px;font-size:12px;resize:vertical;">${esc(draft)}</textarea>
-              <div style="display:flex;justify-content:flex-end;gap:6px;">
-                <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11px;color:var(--text-dim);" onclick="ignoreFbComment('${esc(c.id)}')">Ẩn</button>
-                <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;background:#2563eb;" onclick="sendFbTokenCommentReply('${esc(c.id)}')">${isRep ? '↻ Trả lời thêm' : '⚡ Trả lời qua Token API'}</button>
+              <textarea id="fbCmtReply_${esc(c.id)}" class="brand-input" placeholder="Bấm 🤖 AI Soạn để Dược sĩ AI viết câu trả lời đúng vai diễn Fanpage..." style="min-height:58px;font-size:12px;resize:vertical;">${esc(draft)}</textarea>
+              <div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                  <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#c084fc;border-color:rgba(192,132,252,0.35);" onclick="aiDraftFbCommentReply('${esc(c.id)}', this)">🤖 AI Soạn</button>
+                  ${c.external_comment_id ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:${isHidden ? '#6ee7b7' : '#fcd34d'};" onclick="toggleHideFbCommentOnMeta('${esc(c.id)}', ${isHidden ? 'false' : 'true'})">${isHidden ? '👁 Hiện lại trên FB' : '🛡️ Ẩn trên FB'}</button>` : ''}
+                </div>
+                <div style="display:flex;gap:5px;">
+                  <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:var(--text-dim);" onclick="ignoreFbComment('${esc(c.id)}')">Bỏ qua</button>
+                  <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;background:#2563eb;" onclick="sendFbTokenCommentReply('${esc(c.id)}')">${isRep ? '↻ Trả lời thêm' : '⚡ Gửi trả lời API'}</button>
+                </div>
               </div>
             </div>
           </div>
@@ -3538,12 +3567,105 @@ const $ = id => document.getElementById(id);
     }
 
     window.syncFbGraphCommentsNow = async pid => {
-      toast('📡 Server Xeon đang kéo comment mới từ các Fanpage qua Token Graph API...');
+      toast('📡 Server Xeon đang quét comment cả Reels + Bài viết & tự ẩn SĐT khách...');
       try {
         const res = await req('/api/fb/comments/sync', { method: 'POST', body: JSON.stringify({ profile_id: pid || CURRENT_PAGE }) });
-        toast(`✅ Đã quét ${res.pages_synced} Fanpage (${res.comments_fetched} comment, ${res.new_comments} câu mới)!`);
+        const shieldTxt = res.auto_hidden_phones > 0 ? ` · 🛡️ Tự ẩn ${res.auto_hidden_phones} SĐT khách` : '';
+        const aiTxt = res.ai_drafted > 0 ? ` · 🤖 AI nháp sẵn ${res.ai_drafted} câu` : '';
+        toast(`✅ Quét ${res.pages_synced} Fanpage (${res.comments_fetched} cmt, ${res.new_comments} mới${shieldTxt}${aiTxt})!`);
         await loadFbCommentsForShop(pid || CURRENT_PAGE, true);
       } catch (e) { toast(`❌ ${e.message}`); }
+    };
+
+    window.aiDraftFbCommentReply = async (cid, btnEl) => {
+      if (btnEl) { btnEl.disabled = true; btnEl.textContent = '⏳ AI...'; }
+      try {
+        const res = await req(`/api/fb/comments/${encodeURIComponent(cid)}/reply`, {
+          method: 'POST',
+          body: JSON.stringify({ action: 'ai_draft' }),
+        });
+        const box = $(`fbCmtReply_${cid}`);
+        if (box && res.comment?.ai_draft_reply) box.value = res.comment.ai_draft_reply;
+        toast(`🤖 AI (${res.model_used || 'deepseek'}) đã soạn câu trả lời đúng vai diễn Fanpage!`);
+      } catch (e) {
+        toast(`❌ ${e.message}`, 'error');
+      } finally {
+        if (btnEl) { btnEl.disabled = false; btnEl.textContent = '🤖 AI Soạn'; }
+      }
+    };
+
+    window.toggleHideFbCommentOnMeta = async (cid, hideFlag) => {
+      try {
+        await req(`/api/fb/comments/${encodeURIComponent(cid)}/reply`, {
+          method: 'POST',
+          body: JSON.stringify({ action: hideFlag ? 'hide' : 'unhide' }),
+        });
+        toast(hideFlag ? '🛡️ Đã ẩn bình luận trên Facebook (chỉ Admin Page thấy)!' : '👁 Đã hiện lại bình luận trên Facebook!');
+        await loadFbCommentsForShop(CURRENT_PAGE, true);
+      } catch (e) { toast(`❌ ${e.message}`, 'error'); }
+    };
+
+    window.reconcileFbPublishedPostsNow = async pid => {
+      toast('🔄 Đang kéo toàn bộ bài & Reels từ Meta về Lịch Hub + chấm điểm bài thắng...');
+      try {
+        const res = await req('/api/fb/reconcile-posts', {
+          method: 'POST',
+          body: JSON.stringify({ profile_id: pid || CURRENT_PAGE, import_external: true, refresh_insights: false }),
+        });
+        await loadData();
+        toast(`✅ Đã kéo ${res.imported || 0} bài/Reels mới từ Meta, cập nhật view ${res.updated || 0} bài (${res.ads_winners || 0} bài 🔥 Đề xuất Vít Ads)!`);
+      } catch (e) { toast(`❌ ${e.message}`, 'error'); }
+    };
+
+    window.promoteFbPostToAdsNow = async (postId, ev) => {
+      if (ev) ev.stopPropagation();
+      if (!postId) return;
+      try {
+        const res = await req(`/api/fb/posts/${encodeURIComponent(postId)}/promote-ads`, {
+          method: 'POST',
+          body: JSON.stringify({ budget: '200.000đ/ngày' }),
+        });
+        if (typeof ADS_BOARD_CACHE !== 'undefined') ADS_BOARD_CACHE = null;
+        await loadData();
+        toast('🚀 Đã đẩy bài thẳng sang Operation → Bài chạy Ads & Bảng giao việc Ads Facebook!');
+      } catch (e) { toast(`❌ ${e.message}`, 'error'); }
+    };
+
+    window.checkFbInboxSlaNow = async pid => {
+      toast('🔍 Đang kiểm tra hội thoại Messenger khách chờ quá 10 phút...');
+      try {
+        const res = await req('/api/fb/inbox-sla/check', {
+          method: 'POST',
+          body: JSON.stringify({ profile_id: pid || CURRENT_PAGE, sla_minutes: 10 }),
+        });
+        STATE.fb_inbox_sla = res;
+        if (SHOP_SUBTAB === 'mod_fb') renderFacebookModuleView();
+        toast(res.breached_count > 0 ? `🚨 Phát hiện ${res.breached_count} khách nhắn tin chờ quá 10 phút chưa trả lời!` : '✅ Toàn bộ hộp thư Inbox Fanpage đều đạt chuẩn SLA (<10 phút)!');
+      } catch (e) { toast(`❌ ${e.message}`, 'error'); }
+    };
+
+    window.inspectFbTokensHealthNow = async pid => {
+      toast('🛡️ Đang kiểm tra hạn sử dụng & quyền tất cả Page Token với Meta...');
+      try {
+        const res = await req('/api/fb/tokens/inspect', {
+          method: 'POST',
+          body: JSON.stringify({ profile_id: pid || CURRENT_PAGE }),
+        });
+        await loadData();
+        toast(`🛡️ Token Fanpage: ${res.valid || 0} tốt · ${res.expiring_soon || 0} sắp hết hạn · ${res.expired || 0} hết hạn · ${res.missing || 0} chưa gắn!`);
+      } catch (e) { toast(`❌ ${e.message}`, 'error'); }
+    };
+
+    window.stageEagleMediaToXeonNow = async (postId, ev) => {
+      if (ev) ev.stopPropagation();
+      toast('☁️ Đang đồng bộ file Media gốc từ Eagle máy trạm lên kho Server Xeon...');
+      try {
+        const res = await req(`/api/posts/${encodeURIComponent(postId)}/stage-media`, { method: 'POST' });
+        await loadData();
+        if (res.staged_local > 0) toast(`✅ Đã lưu ${res.staged_local} file vào ổ cứng Server Xeon (sẵn sàng đăng ngầm 24/7)!`);
+        else if (res.queued_command_id) toast('☁️ Đã gửi lệnh kéo file xuống Chrome máy trạm Eagle — sẽ tự tải lên Xeon trong vài giây!');
+        else toast('ℹ️ File đã có sẵn trên Xeon hoặc hãy bật Chrome máy có Eagle để kéo file lên.');
+      } catch (e) { toast(`❌ ${e.message}`, 'error'); }
     };
 
     window.sendFbTokenCommentReply = async cid => {
@@ -3587,6 +3709,7 @@ const $ = id => document.getElementById(id);
         .filter(p => !FB_MOD_CHANNEL_FILTER || p.channel_id === FB_MOD_CHANNEL_FILTER || (fbChannels.length <= 1 && !p.channel_id));
       const allFbPosts = chFilteredPosts.filter(p => {
         if (!FB_MOD_STATUS_FILTER) return true;
+        if (FB_MOD_STATUS_FILTER === 'ads_winners') return Boolean((p.platform_meta || {}).ads_recommended || Number((p.platform_meta || {}).perf_mult || 0) >= 2.2);
         if (FB_MOD_STATUS_FILTER === 'link_warn') return /https?:\/\/\S+/i.test(p.caption || '');
         if (FB_MOD_STATUS_FILTER === 'need_media_anti') {
           const hasM = Array.isArray(p.media) && p.media.length > 0;
@@ -3612,6 +3735,7 @@ const $ = id => document.getElementById(id);
         draft: chFilteredPosts.filter(p => p.status === 'draft' || p.status === 'review').length,
         approved: chFilteredPosts.filter(p => p.status === 'approved' || p.status === 'filled').length,
         posted: chFilteredPosts.filter(p => p.status === 'posted').length,
+        ads_winners: chFilteredPosts.filter(p => Boolean((p.platform_meta || {}).ads_recommended || Number((p.platform_meta || {}).perf_mult || 0) >= 2.2)).length,
         link_warn: chFilteredPosts.filter(p => /https?:\/\/\S+/i.test(p.caption || '')).length,
         need_media_anti: chFilteredPosts.filter(p => !(Array.isArray(p.media) && p.media.length > 0) && p.post_format !== 'text_only' && p.status !== 'posted' && (p.next_actor === 'anti' || p.status === 'draft')).length,
       };
@@ -3621,13 +3745,18 @@ const $ = id => document.getElementById(id);
         const pCnt = _countPostsForChannel(ch, (STATE.all_posts || []).filter(x => x.profile_id === shop.id), fbChannels);
         const hasApi = Boolean(ch.has_token && ch.page_id);
         const tokExpired = ch.token_health === 'expired';
-        const stCls = tokExpired ? 'expired' : (hasApi ? 'api' : 'chrome');
+        const tokExpiring = ch.token_health === 'expiring_soon';
+        const daysLeft = typeof ch.token_days_left === 'number' ? ch.token_days_left : null;
+        const isNeverExp = ch.token_kind === 'page_never_expire' || (daysLeft !== null && daysLeft >= 9000);
+        const stCls = tokExpired ? 'expired' : (tokExpiring ? 'chrome' : (hasApi ? 'api' : 'chrome'));
         const stTxt = tokExpired
           ? 'Token hết hạn'
-          : (hasApi ? `Server API${ch.token_kind === 'page_never_expire' ? ' · Vĩnh viễn' : ''}` : 'Chrome Fallback');
+          : (hasApi
+              ? `Server API${isNeverExp ? ' · Vĩnh viễn' : (daysLeft !== null ? ` · Còn ${daysLeft}d` : '')}`
+              : 'Chrome Fallback');
         const stTip = tokExpired
           ? `Token lỗi: ${ch.token_error || 'Hết hạn / mất quyền'}`
-          : (hasApi ? `Page ID: ${ch.page_id} — Server Xeon tự đăng ngầm 24/7 qua Graph API` : 'Chưa gắn Token — bấm Token để Server Xeon tự đăng');
+          : (hasApi ? `Page ID: ${ch.page_id} — Server Xeon tự đăng Native Reels + Ảnh + First Comment 24/7` : 'Chưa gắn Token — bấm Token để Server Xeon tự đăng');
         const subMeta = ch.persona
           ? `<div style="font-size:11px;color:#c4b5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-tip="Vai diễn: ${esc(ch.persona)}"><i data-lucide="sparkles" style="width:11px;height:11px;vertical-align:-1px;margin-right:4px;"></i>${esc(ch.persona)}</div>`
           : (ch.page_id ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">ID: ${esc(ch.page_id)}</div>` : '');
@@ -3670,6 +3799,15 @@ const $ = id => document.getElementById(id);
         const fbMediaGalleryHtml = _renderInlineMediaGalleryHtml(p, { size: 108, maxHeight: 136 });
         const photoBrief = String((p.platform_meta || {}).photo_brief || p.handoff_note || '').trim();
         const waitAntiImg = mediaArr.length === 0 && p.post_format !== 'text_only' && p.status !== 'posted' && p.next_actor === 'anti';
+        const pmObj = p.platform_meta || {};
+        const pViews = Math.max(Number(p.metrics_views || 0), Number(pmObj.metrics_views || 0));
+        const pLikes = Math.max(Number(p.metrics_likes || 0), Number(pmObj.metrics_likes || 0));
+        const pCmts = Math.max(Number(p.metrics_replies || 0), Number(pmObj.metrics_replies || 0));
+        const pClicks = Number(pmObj.metrics_clicks || 0);
+        const pReplays = Number(pmObj.metrics_replays || 0);
+        const pMult = Number(pmObj.perf_mult || 0);
+        const isAdsWinner = Boolean(pmObj.ads_recommended || (pMult >= 2.2 && pViews >= 250));
+        const inAdsQueue = p.ops_handoff === 'ads';
         return `
           <tr>
             <td style="white-space:nowrap;vertical-align:top;"><span class="ref-code-pill" onclick="copyRefCode('${esc(refTxt)}','${esc(refTxt)}',event)">${esc(refTxt)}</span></td>
@@ -3679,12 +3817,24 @@ const $ = id => document.getElementById(id);
                   <span style="display:inline-flex;align-items:center;gap:5px;color:#93c5fd;font-weight:600;" data-tip="${esc(ch ? ch.name : '')}">${_mpPlatBadgeHtml('fb')}<span>${esc(ch ? ch.name : 'Fanpage')}</span></span>
                   <span>·</span>
                   <span>⏰ ${esc(p.scheduled_date || 'Chưa đặt ngày')} ${esc(p.scheduled_time || '')}</span>
-                  ${fc ? `<span class="pill" style="font-size:10px;background:rgba(99,102,241,0.16);color:#c7d2fe;" title="${esc(fc)}">💬 First Comment${(p.platform_meta || {}).first_comment_posted ? ' ✓' : ''}</span>` : ''}
-                  ${p.post_format === 'video_reels' ? `<span class="pill" style="font-size:10px;color:#fcd34d;">🎬 Reels</span>` : ''}
+                  ${pmObj.imported_from_meta ? `<span class="pill" style="font-size:10px;background:rgba(59,130,246,0.15);color:#93c5fd;">🔄 Meta Sync</span>` : ''}
+                  ${fc ? `<span class="pill" style="font-size:10px;background:rgba(99,102,241,0.16);color:#c7d2fe;" title="${esc(fc)}">💬 First Comment${pmObj.first_comment_posted ? ' ✓' : (pmObj.pending_first_comment ? ' ⏳' : '')}</span>` : ''}
+                  ${(p.post_format === 'video_reels' || pmObj.fb_published_kind === 'reel') ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;">🎬 Native Reels</span>` : ''}
                   ${mediaArr.length > 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ ${mediaArr.length} ảnh</span>` : ''}
+                  ${hasEagleOnly && p.status !== 'posted' ? `<button type="button" class="fb-card-btn" style="padding:1px 7px;font-size:10px;color:#fcd34d;border-color:rgba(245,158,11,0.4);" onclick="stageEagleMediaToXeonNow('${esc(p.id)}', event)" data-tip="File gốc đang ở Eagle máy trạm — bấm để kéo lên ổ cứng Xeon đăng ngầm 24/7">☁️ Kéo clip Eagle lên Xeon</button>` : ''}
                   ${waitAntiImg ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;">🤖 Chờ ảnh Anti</span>` : ''}
                   ${hookOver ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.16);color:#fcd34d;">✂️ Hook ${firstLine.length}/125kt</span>` : ''}
+                  ${isAdsWinner ? `<span class="fb-status-pill api" style="font-size:10px;padding:1px 7px;">🔥 Ăn đề xuất (${pMult.toFixed(1)}x TB)</span>` : ''}
+                  ${inAdsQueue ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.2);color:#fde68a;">📢 Đã đẩy sang Ads</span>` : ''}
                 </div>
+                ${pViews > 0 ? `
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.2px;color:#cbd5e1;font-variant-numeric:tabular-nums;">
+                    <span>👁 <strong style="color:#34d399;">${_fmtMetricNum(pViews)}</strong> xem</span>
+                    ${pReplays > 0 ? `<span>🔄 <strong>${_fmtMetricNum(pReplays)}</strong> replay</span>` : ''}
+                    ${pClicks > 0 ? `<span>👆 <strong style="color:#fbbf24;">${_fmtMetricNum(pClicks)}</strong> click</span>` : ''}
+                    <span>❤️ ${pLikes} · 💬 ${pCmts}</span>
+                  </div>
+                ` : ''}
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <strong style="font-size:13.5px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
                 </div>
@@ -3713,15 +3863,41 @@ const $ = id => document.getElementById(id);
                 <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#93c5fd;" onclick="openMobilePreviewModal('${esc(p.id)}', event)" data-tip="Giả lập hiển thị trên Điện thoại">📱 ĐT</button>
                 ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt</button>` : ''}
                 ${p.status !== 'posted' ? `
-                  <button type="button" class="btn-notion primary" style="padding:3px 9px;font-size:11px;background:#2563eb;" onclick="publishFacebookPostSmart('${esc(p.id)}', false, event)" title="${hasApi ? 'Đăng lên Facebook qua Graph API + First Comment' : 'Đăng lên Facebook qua Chrome Profile'}">
+                  <button type="button" class="btn-notion primary" style="padding:3px 9px;font-size:11px;background:#2563eb;" onclick="publishFacebookPostSmart('${esc(p.id)}', false, event)" title="${hasApi ? 'Đăng lên Facebook qua Graph API (Native Reels / Ảnh + First Comment)' : 'Đăng lên Facebook qua Chrome Profile'}">
                     📘 Đăng
                   </button>
-                ` : (p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" class="btn-notion" style="padding:3px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem ↗</a>` : '')}
+                ` : `
+                  ${!inAdsQueue ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:${isAdsWinner ? '#fde68a' : '#cbd5e1'};border-color:${isAdsWinner ? 'rgba(245,158,11,0.5)' : 'var(--border)'};background:${isAdsWinner ? 'rgba(245,158,11,0.14)' : 'transparent'};" onclick="promoteFbPostToAdsNow('${esc(p.id)}', event)" data-tip="Đẩy thẳng bài này sang tab Operation → Bài chạy Ads & Bảng giao việc Ads Facebook">${isAdsWinner ? '🔥 Vít Ads' : '📢 Đẩy Ads'}</button>` : ''}
+                  ${p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" class="btn-notion" style="padding:3px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem ↗</a>` : ''}
+                `}
               </div>
             </td>
           </tr>
         `;
-      }).join('') || `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào. Giao lệnh cho <b>Anti</b> hoặc bấm <b>+ Tạo bài FB mới</b>.</td></tr>`;
+      }).join('') || `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào. Giao lệnh cho <b>Anti</b> hoặc bấm <b>🔄 Kéo bài &amp; Reels từ Meta</b>.</td></tr>`;
+
+      const slaRaw = STATE.fb_inbox_sla || {};
+      const slaThreads = (slaRaw.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === shop.id);
+      const slaBannerHtml = slaThreads.length ? `
+        <div style="padding:11px 14px;border-radius:10px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.08);display:flex;flex-direction:column;gap:8px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <strong style="font-size:13px;color:#fca5a5;">🚨 Cảnh báo SLA Trực Inbox: Có ${slaThreads.length} khách nhắn Messenger quá ${slaRaw.sla_minutes || 10} phút chưa được trả lời!</strong>
+            <button type="button" class="fb-card-btn" style="padding:3px 9px;font-size:11px;" onclick="checkFbInboxSlaNow('${esc(shop.id)}')">🔄 Kiểm tra lại</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:8px;">
+            ${slaThreads.slice(0, 6).map(t => `
+              <div style="padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(239,68,68,0.28);display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <div style="min-width:0;flex:1;">
+                  <div style="font-size:12px;font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">💬 ${esc(t.customer_name)} · <span style="color:#f87171;">chờ ${t.wait_minutes} phút</span></div>
+                  <div style="font-size:11px;color:#93c5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.channel_name)}</div>
+                  <div style="font-size:11.3px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">“${esc(t.last_message)}”</div>
+                </div>
+                <a href="${esc(t.inbox_url)}" target="_blank" class="fb-card-btn primary" style="padding:4px 9px;font-size:11px;text-decoration:none;flex-shrink:0;">Trả lời ↗</a>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : '';
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:12px;">
@@ -3730,13 +3906,19 @@ const $ = id => document.getElementById(id);
               ${_mpPlatBadgeHtml('fb')}
               <strong style="font-size:14px;color:#f8fafc;letter-spacing:-0.01em;">Fanpage Facebook</strong>
               <span class="fb-status-pill api" style="font-size:11px;padding:2px 8px;">${tokenizedCnt}/${fbChannels.length} kết nối API</span>
+              ${slaThreads.length === 0 && tokenizedCnt > 0 ? `<span class="pill" style="font-size:10.5px;background:rgba(16,185,129,0.12);color:#6ee7b7;" data-tip="Server Xeon tự canh SLA Inbox mỗi 5 phút">✓ Inbox SLA &lt;10p</span>` : ''}
               ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="fb-card-btn" onclick="toggleFbModulePageFilter('')"><i data-lucide="x" style="width:12px;height:12px;"></i> Hiện tất cả ${fbChannels.length} Page</button>` : ''}
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+              ${tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;color:#93c5fd;border-color:rgba(59,130,246,0.35);" onclick="reconcileFbPublishedPostsNow('${esc(shop.id)}')" data-tip="Đồng bộ ngược bài & Reels đã đăng trên Meta về Lịch Hub + chấm điểm bài thắng để Vít Ads">🔄 Kéo bài &amp; Reels Meta</button>` : ''}
+              ${tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;" onclick="checkFbInboxSlaNow('${esc(shop.id)}')" data-tip="Kiểm tra khách nhắn Messenger quá 10 phút chưa ai trả lời">💬 Check SLA Inbox</button>` : ''}
+              ${isMgr && tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;" onclick="inspectFbTokensHealthNow('${esc(shop.id)}')" data-tip="Kiểm tra hạn Token của toàn bộ Fanpage">🛡️ Hạn Token</button>` : ''}
               ${isMgr ? `<button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;color:#6ee7b7;border-color:rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')"><i data-lucide="key-round" style="width:13px;height:13px;"></i> Nạp Token</button>` : ''}
               <button type="button" class="mp-cta-btn" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}')"><i data-lucide="plus" style="width:14px;height:14px;"></i> Tạo bài FB mới</button>
             </div>
           </div>
+
+          ${slaBannerHtml}
 
           ${fbChannels.length ? `<div class="fb-page-engine-grid">${pageCardsHtml}</div>` : ''}
 
@@ -3747,6 +3929,7 @@ const $ = id => document.getElementById(id);
               <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" onclick="setFbStatusFilter('review')">Chờ duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'review').length}</span></button>
               <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="setFbStatusFilter('approved')">Đã duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'approved').length}</span></button>
               <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" onclick="setFbStatusFilter('posted')">Đã đăng <span class="cnt">${stCounts.posted}</span></button>
+              ${stCounts.ads_winners > 0 ? `<button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'ads_winners' ? 'active' : ''}" style="color:#fde68a;border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.1);" onclick="setFbStatusFilter('ads_winners')">🔥 Đề xuất Vít Ads <span class="cnt">${stCounts.ads_winners}</span></button>` : ''}
               ${stCounts.need_media_anti > 0 ? `<button type="button" class="fb-filter-chip warn ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'active' : ''}" onclick="setFbStatusFilter('need_media_anti')"><i data-lucide="image-plus" style="width:13px;height:13px;"></i> Chờ Anti chọn ảnh <span class="cnt">${stCounts.need_media_anti}</span></button>` : ''}
               ${stCounts.link_warn > 0 ? `<button type="button" class="fb-filter-chip danger ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'active' : ''}" onclick="setFbStatusFilter('link_warn')"><i data-lucide="alert-triangle" style="width:13px;height:13px;"></i> Bị kẹt Link <span class="cnt">${stCounts.link_warn}</span></button>` : ''}
             </div>
@@ -5952,7 +6135,10 @@ const $ = id => document.getElementById(id);
              </div>`
           : `<span style="color:#64748b;">0</span>`;
         const verdictBadge = isWin
-          ? `<span class="fb-status-pill api" style="font-size:10.5px;padding:2px 8px;">🔥 Ăn đề xuất (${p.mult.toFixed(1)}x TB)</span>`
+          ? `<div style="display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
+               <span class="fb-status-pill api" style="font-size:10.5px;padding:2px 8px;">🔥 Ăn đề xuất (${p.mult.toFixed(1)}x TB)</span>
+               ${p.id && p.platform === 'fb' ? `<button type="button" class="fb-card-btn" style="padding:2px 7px;font-size:10px;color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);" onclick="promoteFbPostToAdsNow('${esc(p.id)}', event)">🚀 Vít Ads</button>` : ''}
+             </div>`
           : (isFlop
               ? `<span class="fb-status-pill expired" style="font-size:10.5px;padding:2px 8px;">⚠️ Flop (${p.mult.toFixed(1)}x TB)</span>`
               : `<span class="pill" style="font-size:10.5px;color:#cbd5e1;">Đạt chuẩn (${p.mult.toFixed(1)}x)</span>`);
