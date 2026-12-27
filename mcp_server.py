@@ -1157,6 +1157,42 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_submit_ai_platform_strategy",
+        description=(
+            "Ghi bản Đúc kết Chiến lược Content thực chiến của AI (Anti / Gemini Web) cho RIÊNG TỪNG NỀN TẢNG "
+            "('fb', 'threads', 'tiktok') lên tab Báo cáo & AI trên Web Hub (không trộn lẫn Facebook với Threads/TikTok)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "ID Dự án (vd: 'khai_hoan') hoặc 'all' cho Toàn hệ thống"},
+                "platform": {"type": "string", "enum": ["fb", "threads", "tiktok", "ig"], "description": "Nền tảng đúc kết riêng biệt"},
+                "channel_id": {"type": "string", "description": "ID Page/Kênh cụ thể (tùy chọn, để trống = toàn nền tảng đó)"},
+                "days": {"type": "integer", "description": "Khung ngày phân tích (7, 14 hoặc 28)"},
+                "executive_verdict": {"type": "string", "description": "Chẩn đoán cốt lõi dẫn chứng số liệu thật"},
+                "winning_formula": {"type": "string", "description": "Công thức bài thắng gắn với thuật toán nền tảng"},
+                "weakness_to_fix": {"type": "string", "description": "Điểm nghẽn lớn nhất cần sửa ngay"},
+                "voice_and_format_rule": {"type": "string", "description": "Quy tắc giọng văn & định dạng riêng của nền tảng"},
+                "action_plan": {"type": "array", "items": {"type": "string"}, "description": "3 hành động cụ thể tuần này"},
+                "next_post_ideas": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "hook": {"type": "string"},
+                            "format": {"type": "string"},
+                            "rationale": {"type": "string"},
+                        },
+                    },
+                    "description": "3 ý tưởng bài/clip mới kèm câu Hook viết sẵn",
+                },
+                "append_to_skill": {"type": "boolean", "description": "Ghi nối bài học vào [DAILY_LEARNINGS] của Skill nền tảng"},
+            },
+            "required": ["platform", "executive_verdict", "winning_formula", "action_plan"],
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 # Attach standard MCP ToolAnnotations to every tool so Gemini Web / Claude / ChatGPT:
@@ -1595,6 +1631,41 @@ async def _dispatch_async(name: str, args: dict) -> object:
         return {"devices": hub.list_device_bindings()}
     if name == "hub_get_telemetry_report":
         return hub.get_telemetry_report(profile_id=args.get("profile_id", ""))
+    if name == "hub_submit_ai_platform_strategy":
+        pl = str(args.get("platform") or "fb").strip().lower()
+        pid_in = str(args.get("profile_id") or "all").strip() or "all"
+        cid_in = str(args.get("channel_id") or "").strip()
+        w_days = int(args.get("days") or 14)
+        digest_payload = {
+            "executive_verdict": str(args.get("executive_verdict") or "").strip(),
+            "winning_formula": str(args.get("winning_formula") or "").strip(),
+            "weakness_to_fix": str(args.get("weakness_to_fix") or "").strip(),
+            "voice_and_format_rule": str(args.get("voice_and_format_rule") or "").strip(),
+            "action_plan": [str(x) for x in (args.get("action_plan") or []) if str(x).strip()],
+            "next_post_ideas": list(args.get("next_post_ideas") or []),
+        }
+        saved = hub.save_ai_platform_strategy_digest(
+            profile_id=pid_in,
+            platform_name=pl,
+            digest=digest_payload,
+            channel_id=cid_in,
+            days=w_days,
+            model_used="anti_mcp_agent",
+            updated_by="anti_mcp",
+        )
+        if args.get("append_to_skill"):
+            sks = hub.list_platform_skills(platform_name=pl)
+            if sks:
+                hub.upsert_platform_skill(
+                    skill_id=sks[0]["id"],
+                    daily_learnings=f"- [Anti MCP] {digest_payload['executive_verdict']} | {digest_payload['winning_formula']}"[:600],
+                    append_daily=True,
+                    overwrite_core=False,
+                    change_note=f"Anti MCP Strategy ({pl})",
+                    updated_by="anti_mcp",
+                )
+        await broadcast_event("skills_updated", {"platform": pl, "profile_id": pid_in})
+        return saved
     if name == "hub_one_shot_threads_post":
         pid_in = str(args.get("post_id") or "").strip()
         prof_id = str(args.get("profile_id") or "khai_hoan").strip() or "khai_hoan"
@@ -5972,9 +6043,83 @@ async def api_performance_summary(request):
             for s in skills_list
         ]
         summary["filter"] = {"profile_id": profile_id, "platform": platform, "channel_id": channel_id, "days": days}
+        ai_dig = hub.get_ai_platform_strategy_digests(
+            profile_id=profile_id or "all",
+            platform_name=platform,
+            channel_id=channel_id,
+            days=days,
+        )
+        summary["ai_strategy"] = ai_dig
         return JSONResponse(summary)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_ai_strategy_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    profile_id = str(request.query_params.get("profile_id") or "all").strip()
+    platform = str(request.query_params.get("platform") or "").strip().lower()
+    channel_id = str(request.query_params.get("channel_id") or "").strip()
+    days = min(max(int(request.query_params.get("days") or 14), 7), 56)
+    if profile_id and profile_id != "all" and not auth.can_access_profile(user, profile_id):
+        return JSONResponse({"error": "Không có quyền xem dự án này."}, status_code=403)
+    res = hub.get_ai_platform_strategy_digests(
+        profile_id=profile_id,
+        platform_name=platform,
+        channel_id=channel_id,
+        days=days,
+    )
+    return JSONResponse(res)
+
+
+async def api_ai_strategy_generate(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    profile_id = str(body.get("profile_id") or "all").strip()
+    platform = str(body.get("platform") or "fb").strip().lower()
+    channel_id = str(body.get("channel_id") or "").strip()
+    days = min(max(int(body.get("days") or 14), 7), 56)
+    append_skill = bool(body.get("append_to_skill", False))
+    run_all = bool(body.get("all_platforms", False))
+    if profile_id and profile_id != "all" and not auth.can_access_profile(user, profile_id):
+        return JSONResponse({"error": "Không có quyền thao tác dự án này."}, status_code=403)
+
+    import asyncio as _asyncio
+    actor = user.get("display_name") or user.get("username") or "ai"
+    targets = ["fb", "threads", "tiktok"] if run_all else [platform]
+    results: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+    for pl in targets:
+        try:
+            out = await _asyncio.to_thread(
+                hub.generate_ai_platform_strategy,
+                profile_id=profile_id,
+                platform_name=pl,
+                channel_id=channel_id if not run_all else "",
+                days=days,
+                append_to_skill=append_skill,
+                updated_by=actor,
+            )
+            results[pl] = out.get("digest")
+        except Exception as exc:
+            errors[pl] = str(exc)
+    if not results and errors:
+        return JSONResponse({"ok": False, "error": "; ".join(f"{k}: {v}" for k, v in errors.items()), "errors": errors}, status_code=400)
+    merged = hub.get_ai_platform_strategy_digests(
+        profile_id=profile_id,
+        platform_name="" if run_all else platform,
+        channel_id=channel_id if not run_all else "",
+        days=days,
+    )
+    merged["errors"] = errors
+    return JSONResponse(merged)
 
 
 async def api_skill_versions(request):
@@ -7695,6 +7840,8 @@ routes = [
     Route("/api/local-agent/jobs/{job_id}/suggest", api_local_agent_job_suggest, methods=["POST"]),
     Route("/api/local-agent/jobs/{job_id}/commit", api_local_agent_job_commit, methods=["POST"]),
     Route("/api/performance-summary", api_performance_summary, methods=["GET"]),
+    Route("/api/analytics/ai-strategy", api_ai_strategy_get, methods=["GET"]),
+    Route("/api/analytics/ai-strategy/generate", api_ai_strategy_generate, methods=["POST"]),
     Route("/api/skills/{skill_id}/versions", api_skill_versions, methods=["GET"]),
     Route("/api/skills/{skill_id}/rollback", api_skill_rollback, methods=["POST"]),
     Route("/api/posts/{post_id}/media-commit", api_post_media_commit, methods=["POST"]),

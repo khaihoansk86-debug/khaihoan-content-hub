@@ -4558,6 +4558,7 @@ const $ = id => document.getElementById(id);
       project_scope: '', // '' = CURRENT_PAGE project | 'all' = Toàn hệ thống (mọi Dự án) | '<profile_id>'
       platform: '',
       channel_id: '',
+      ai_plat: 'fb', // Active platform tab inside AI Strategy Block ('fb' | 'threads' | 'tiktok')
       days: 14,
       traffic_mode: 'all', // 'all' | 'organic' | 'paid'
       post_filter: 'all', // 'all' | 'winners' | 'flops' | 'video' | 'photo'
@@ -4565,6 +4566,8 @@ const $ = id => document.getElementById(id);
       kpi_expand: '', // '' | 'views' | 'video' | 'engagement' | 'traffic' | 'inbox' | 'followers'
     };
     let _ANALYTICS_LAST_CTX = '';
+    const _AI_STRATEGY_MEM = {};
+    let _AI_STRATEGY_BUSY = false;
     const ANALYTICS_TREE_OPEN_PLATS = new Set(['fb']);
     const ANALYTICS_TREE_OPEN_PAGES = new Set();
     const ANALYTICS_ACCORDION_OPEN = new Set();
@@ -5043,185 +5046,302 @@ const $ = id => document.getElementById(id);
       renderCurrentPage();
     };
 
-    function _buildProjectVoiceAndRecommendationsHtml(opts) {
-      const {
-        isAllProjects, profiles, shop, selChannelObj, activePlat, nDays,
-        unifiedPosts, curOrgViews, curPaidViews, orgSharePct, discoveryPct,
-        trueVideoHookPct, avgWatchSec, curOtherClicks, curClicks, curLinkClicks,
-        curInbox, curNewConv, allShopMetrics, perChannelWindow,
-      } = opts;
-      const PILLAR_VI = {
-        knowledge: 'Kiến thức / Chuyên môn y khoa',
-        before_after: 'Case thực tế / Kết quả điều trị',
-        promo: 'Ưu đãi / Chốt lịch & Inbox',
-        lifestyle: 'Đời thường / Hậu trường Dược sĩ',
+    window.setAiStrategyPlatformTab = pl => {
+      PERF_DIGEST_FILTER.ai_plat = String(pl || 'fb');
+      _paintAiStrategyBlock();
+    };
+
+    window.runLiveAiPlatformStrategy = async (allPlats = false) => {
+      if (_AI_STRATEGY_BUSY) return;
+      _AI_STRATEGY_BUSY = true;
+      const effProj = _getEffectiveAnalyticsProjectScope();
+      const targetPlat = PERF_DIGEST_FILTER.platform || PERF_DIGEST_FILTER.ai_plat || 'fb';
+      const targetCh = PERF_DIGEST_FILTER.channel_id || '';
+      const nDays = Number(PERF_DIGEST_FILTER.days || 14);
+      const btn = $('btnRunLiveAiStrategy');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '⏳ AI đang đọc số liệu & đúc kết...';
+      }
+      try {
+        const res = await req('/api/analytics/ai-strategy/generate', {
+          method: 'POST',
+          body: JSON.stringify({
+            profile_id: effProj || 'all',
+            platform: targetPlat,
+            channel_id: allPlats ? '' : targetCh,
+            days: nDays,
+            all_platforms: Boolean(allPlats),
+            append_to_skill: true,
+          }),
+        });
+        const effCid = allPlats ? '' : targetCh;
+        const cachePrefix = `${effProj || 'all'}|${effCid}|${nDays}`;
+        _AI_STRATEGY_MEM[cachePrefix] = {
+          ...(res || {}),
+          digests: { ...((_AI_STRATEGY_MEM[cachePrefix] || {}).digests || {}), ...((res && res.digests) || {}) },
+        };
+        toast(allPlats ? '🤖 AI đã đúc kết riêng cả 3 nền tảng (Facebook · Threads · TikTok)!' : `🤖 AI đã đúc kết chiến lược ${targetPlat.toUpperCase()} từ dữ liệu thật!`);
+      } catch (e) {
+        toast('Lỗi gọi AI đúc kết: ' + e.message, 'error');
+      } finally {
+        _AI_STRATEGY_BUSY = false;
+        _paintAiStrategyBlock();
+      }
+    };
+
+    window.createPostFromAiHook = (pid, plat, cid, hookText, fmtHint) => {
+      const targetPid = (pid && pid !== 'all') ? pid : (((STATE.profiles || [])[0] || {}).id || '');
+      if (!targetPid) return;
+      const postFmt = /reel|tiktok|clip|video/i.test(fmtHint || '') ? 'video_reels' : (/thread|chuỗi/i.test(fmtHint || '') ? 'text_only' : 'single_image');
+      req('/api/posts', {
+        method: 'POST',
+        body: JSON.stringify({
+          profile_id: targetPid,
+          platform: plat || 'fb',
+          channel_id: cid || '',
+          title: String(hookText || '').slice(0, 120),
+          caption: `${hookText || ''}\n\n[Định dạng AI gợi ý: ${fmtHint || ''}]`,
+          pillar: 'knowledge',
+          post_format: postFmt,
+          scheduled_date: getLocalDateStr(),
+          scheduled_time: '09:00',
+          status: 'draft',
+          owner_agent: 'human',
+        }),
+      }).then(async newDoc => {
+        await loadData();
+        openSidePeek(newDoc.id);
+        toast('✨ Đã tạo nháp bài mới kèm Hook của AI!');
+      }).catch(err => toast(err.message, 'error'));
+    };
+
+    async function _loadAndPaintAiStrategyBlock() {
+      const effProj = _getEffectiveAnalyticsProjectScope() || 'all';
+      const effCid = PERF_DIGEST_FILTER.channel_id || '';
+      const nDays = Number(PERF_DIGEST_FILTER.days || 14);
+      const cacheKey = `${effProj}|${effCid}|${nDays}`;
+      _paintAiStrategyBlock();
+      try {
+        const qs = new URLSearchParams({
+          profile_id: effProj,
+          days: String(nDays),
+          ...(effCid ? { channel_id: effCid } : {}),
+        });
+        const res = await req(`/api/analytics/ai-strategy?${qs.toString()}`);
+        _AI_STRATEGY_MEM[cacheKey] = res;
+        _paintAiStrategyBlock();
+      } catch (_) {}
+    }
+
+    function _paintAiStrategyBlock() {
+      const mount = $('aiPlatformStrategyMount');
+      if (!mount) return;
+      const profiles = STATE.profiles || [];
+      const effProj = _getEffectiveAnalyticsProjectScope() || 'all';
+      const isAllProjects = (effProj === 'all');
+      const shop = isAllProjects ? null : (profiles.find(x => x.id === effProj) || profiles[0]);
+      const nDays = Number(PERF_DIGEST_FILTER.days || 14);
+      const rawAllMetrics = (STATE.channel_metrics && Array.isArray(STATE.channel_metrics.channels)) ? STATE.channel_metrics.channels : [];
+      const allShopMetrics = isAllProjects ? rawAllMetrics : rawAllMetrics.filter(c => c.profile_id === (shop ? shop.id : effProj));
+      const availPlats = _PLAT_ORDER.filter(pl => allShopMetrics.some(c => c.platform === pl));
+      if (!availPlats.length) availPlats.push('fb', 'threads', 'tiktok');
+
+      // Sync active AI platform tab strictly to top filter if user filtered 1 platform, otherwise allow independent FB | Threads | TikTok tab switching
+      let curPlat = PERF_DIGEST_FILTER.platform || PERF_DIGEST_FILTER.ai_plat || availPlats[0] || 'fb';
+      if (!availPlats.includes(curPlat)) curPlat = availPlats[0] || 'fb';
+      PERF_DIGEST_FILTER.ai_plat = curPlat;
+
+      const platChs = allShopMetrics.filter(c => c.platform === curPlat && (!PERF_DIGEST_FILTER.channel_id || c.channel_id === PERF_DIGEST_FILTER.channel_id));
+      const allPosts = STATE.all_posts || STATE.posts || [];
+      const platPosts = _collectScopedUnifiedPosts(isAllProjects ? 'all' : (shop ? shop.id : 'all'), platChs, allPosts, nDays)
+        .filter(p => p.platform === curPlat);
+      const winners = platPosts.filter(p => p.mult >= 1.25 && p.views >= 20);
+      const top3 = (winners.length ? winners : platPosts).slice(0, 3);
+
+      const cacheKey = `${effProj}|${PERF_DIGEST_FILTER.channel_id || ''}|${nDays}`;
+      const aiBundle = _AI_STRATEGY_MEM[cacheKey] || {};
+      const platDigestRec = ((aiBundle.digests || {})[curPlat]) || null;
+      const dg = platDigestRec ? (platDigestRec.digest || {}) : null;
+
+      const PLAT_DNA = {
+        fb: { name: 'Facebook Fanpage & Reels', badge: _mpPlatBadgeHtml('fb'), color: '#3b82f6', rule: 'Ưu tiên Reels Hook 3s + Đa ảnh Mobile (4 tấm) · Cấm chèn link trong caption chính (đẩy xuống First Comment).' },
+        threads: { name: 'Threads (@account Thảo luận)', badge: _mpPlatBadgeHtml('threads'), color: '#e2e8f0', rule: 'Chuỗi đối đáp 2–4 tầng (<500 ký tự), giọng người thật chia sẻ quan điểm / tư duy ngược + đi cấy comment vào Hot Threads cùng ngách.' },
+        tiktok: { name: 'TikTok Short Video', badge: _mpPlatBadgeHtml('tiktok'), color: '#f43f5e', rule: 'Visual + Text Hook 0–3s trên màn hình, nhịp dựng nhanh 20–35s, từ khóa SEO trong phụ đề & caption.' },
+        ig: { name: 'Instagram', badge: _mpPlatBadgeHtml('ig'), color: '#ec4899', rule: 'Carousel giáo dục sạch đẹp tối ưu lượt Save & Reels thẩm mỹ tối ưu lượt Share DM.' },
       };
+      const dna = PLAT_DNA[curPlat] || PLAT_DNA.fb;
 
-      const winners = unifiedPosts.filter(p => p.mult >= 1.25 && p.views >= 20);
-      const top3 = (winners.length ? winners : unifiedPosts).slice(0, 3);
-      const vidPosts = unifiedPosts.filter(p => p.is_video && p.views > 0);
-      const imgPosts = unifiedPosts.filter(p => !p.is_video && p.views > 0);
-      const vidAvg = vidPosts.length ? Math.round(vidPosts.reduce((s, p) => s + p.views, 0) / vidPosts.length) : 0;
-      const imgAvg = imgPosts.length ? Math.round(imgPosts.reduce((s, p) => s + p.views, 0) / imgPosts.length) : 0;
+      // Platform Sub-Tabs (Facebook != Threads != TikTok)
+      const platTabsHtml = availPlats.map(pl => {
+        const meta = PLAT_DNA[pl] || { name: pl.toUpperCase(), badge: _mpPlatBadgeHtml(pl) };
+        const hasSavedAi = Boolean(((aiBundle.digests || {})[pl] || {}).digest);
+        const isAct = curPlat === pl;
+        const lockedByTop = Boolean(PERF_DIGEST_FILTER.platform && PERF_DIGEST_FILTER.platform !== pl);
+        if (lockedByTop) return '';
+        return `
+          <button type="button" class="mp-seg-btn ${isAct ? 'active' : ''}" onclick="setAiStrategyPlatformTab('${esc(pl)}')" style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;">
+            ${meta.badge}
+            <span>${esc(meta.name.split(' (')[0])}</span>
+            ${hasSavedAi ? `<span style="width:6px;height:6px;border-radius:50%;background:#34d399;" data-tip="Đã có bản AI đúc kết thật"></span>` : ''}
+          </button>
+        `;
+      }).join('');
 
-      const pillarMap = {};
-      unifiedPosts.forEach(p => {
-        const pk = p.pillar || 'knowledge';
-        if (!pillarMap[pk]) pillarMap[pk] = { cnt: 0, views: 0 };
-        pillarMap[pk].cnt += 1;
-        pillarMap[pk].views += Number(p.views || 0);
-      });
-      const bestPillarEntry = Object.entries(pillarMap)
-        .sort((a, b) => (b[1].views / Math.max(1, b[1].cnt)) - (a[1].views / Math.max(1, a[1].cnt)))[0];
-      const bestPillarName = bestPillarEntry ? (PILLAR_VI[bestPillarEntry[0]] || bestPillarEntry[0]) : 'Kiến thức / Giải quyết nỗi đau da';
-
-      // Build data-driven recommendations tailored to current scope
-      const recs = [];
-      if (vidAvg > 0 && imgAvg > 0) {
-        if (vidAvg >= imgAvg * 1.25) {
-          recs.push(`<b>Đẩy mạnh Reels/Video ngắn:</b> TB đạt <b>${_fmtMetricNum(vidAvg)} view/clip</b> (cao gấp <b>${(vidAvg / Math.max(1, imgAvg)).toFixed(1)}x</b> bài ảnh ${_fmtMetricNum(imgAvg)} view). Hãy chuyển các bài kiến thức dài sang clip 20–35s có chữ Hook 3 giây đầu.`);
-        } else if (imgAvg >= vidAvg * 1.2) {
-          recs.push(`<b>Tận dụng Đa ảnh / Carousel kể chuyện:</b> Bài ảnh đang đạt TB <b>${_fmtMetricNum(imgAvg)} view/bài</b> (vượt Video ${_fmtMetricNum(vidAvg)} view). Tập trung mở đầu gắt trong 2 dòng đầu để kéo lượt bấm <i>"Xem thêm"</i>.`);
-        } else {
-          recs.push(`<b>Phối hợp song song Video (${_fmtMetricNum(vidAvg)} view/bài) &amp; Đa ảnh (${_fmtMetricNum(imgAvg)} view/bài):</b> Xen kẽ Reels kéo người lạ (${discoveryPct}% non-follower) và bài ảnh chuyên sâu giữ chân khách cũ.`);
-        }
-      } else if (vidAvg > 0) {
-        recs.push(`<b>Format chủ lực Video/Reels:</b> TB <b>${_fmtMetricNum(vidAvg)} view/clip</b>, giữ chân TB <b>${avgWatchSec}</b> (Hook 3s: <b>${trueVideoHookPct}</b>). Ưu tiên nhân bản cấu trúc mở đầu của Top 3 bài thắng bên cạnh.`);
-      }
-
-      if (curAllOrPaidCheck(curOrgViews, curPaidViews) && orgSharePct < 25) {
-        recs.push(`<b>Tăng tỷ trọng Organic tự nhiên (hiện ${orgSharePct}%):</b> ${100 - orgSharePct}% view đang phụ thuộc Paid Ads. Cần tăng lịch đăng Reels bắt đúng câu hỏi thật của khách &amp; gắn CTA thảo luận dưới comment để kéo đề xuất tự nhiên.`);
-      } else if (discoveryPct >= 50) {
-        recs.push(`<b>Đang ăn đề xuất người lạ rất tốt (${discoveryPct}% Non-follower):</b> Luôn chốt dòng định vị thương hiệu + điều hướng First Comment / Inbox tư vấn 1:1 để chuyển người lạ thành Follower &amp; khách nhắn mới.`);
-      }
-
-      const underPostingChs = allShopMetrics.filter(c => Number(c.posts_7d || 0) === 0);
-      if (!selChannelObj && underPostingChs.length > 0) {
-        const names = underPostingChs.slice(0, 2).map(c => c.channel_name).join(', ');
-        recs.push(`<b>Bù lịch kênh bỏ trống 7 ngày qua (${underPostingChs.length} kênh):</b> <i>${esc(names)}${underPostingChs.length > 2 ? '...' : ''}</i> chưa có bài lên sóng tuần qua — dùng lại ý tưởng bài thắng để cross-post đổi giọng văn.`);
-      }
-
-      if (curInbox > 0 || curOtherClicks > 0) {
-        recs.push(`<b>Tối ưu điểm chạm chuyển đổi:</b> ${nDays} ngày có <b>${_fmtMetricNum(curOtherClicks)}</b> lượt bấm đọc tiếp caption/ảnh → tạo ra <b>${_fmtMetricNum(curInbox)}</b> luồng hộp thư (<b>+${_fmtMetricNum(curNewConv)} khách mới</b>). Giữ nguyên tắc không chèn link trong thân bài chính, dồn link/ưu đãi xuống First Comment.`);
-      }
-      if (!recs.length) {
-        recs.push(`<b>Tuyến nội dung ưu tiên:</b> Tập trung tuyến <b>${esc(bestPillarName)}</b> và bấm <i>Đồng bộ Meta API</i> để hệ thống chấm điểm Hook 3s &amp; bài ăn đề xuất.`);
-      }
-
-      function curAllOrPaidCheck(org, paid) { return (org + paid) > 200 && paid > 0; }
-
-      // Column 1: Voice & Persona Block (adapts between All Projects vs Single Project vs Single Channel)
-      let voiceColHtml = '';
-      if (isAllProjects) {
-        const projCards = profiles.map(pr => {
-          const pChs = allShopMetrics.filter(c => c.profile_id === pr.id);
-          const pViews = pChs.reduce((s, c) => s + Number((perChannelWindow[c.channel_id] || {}).views || 0), 0);
-          const pInb = pChs.reduce((s, c) => s + Number((perChannelWindow[c.channel_id] || {}).inbox || 0), 0);
-          const personas = (pr.channels || []).filter(c => c.active !== false && c.persona).length;
+      // Column 1: Platform-Specific Voice, Personas & Winning Posts of THIS Platform ONLY
+      const selChObj = PERF_DIGEST_FILTER.channel_id
+        ? (shop ? (shop.channels || []).find(c => c.id === PERF_DIGEST_FILTER.channel_id) : null)
+        : null;
+      let voiceBoxHtml = '';
+      if (isAllProjects && profiles.length > 1) {
+        voiceBoxHtml = profiles.map(pr => {
+          const pPlatChs = (pr.channels || []).filter(c => c.active !== false && c.platform === curPlat);
           return `
-            <div onclick="setAnalyticsProjectScope('${esc(pr.id)}')" style="padding:9px 11px;border:1px solid rgba(255,255,255,0.08);border-radius:9px;background:rgba(255,255,255,0.025);cursor:pointer;display:flex;flex-direction:column;gap:4px;" data-tip="Bấm để đi sâu vào riêng dự án ${esc(pr.name)}">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <strong style="font-size:12.5px;color:#f8fafc;">📁 ${esc(pr.name)}</strong>
-                <span style="font-size:11px;color:#34d399;font-weight:600;">${_fmtMetricNum(pViews)} xem · ${pInb} inbox ▸</span>
+            <div onclick="setAnalyticsProjectScope('${esc(pr.id)}')" style="padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.025);cursor:pointer;">
+              <div style="display:flex;justify-content:space-between;font-size:12px;">
+                <strong style="color:#f8fafc;">📁 ${esc(pr.name)}</strong>
+                <span style="color:#93c5fd;font-size:11px;">${pPlatChs.length} kênh ${curPlat.toUpperCase()} ▸</span>
               </div>
-              <div style="font-size:11.5px;color:#cbd5e1;line-height:1.42;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
-                🎙️ ${esc(pr.brand_voice || 'Chưa cấu hình giọng văn thương hiệu cho dự án này.')}
-              </div>
-              <div style="font-size:10.5px;color:#94a3b8;">${pChs.length} kênh hoạt động${personas ? ` · ${personas} kênh có vai diễn riêng` : ''}</div>
+              <div style="font-size:11.3px;color:#cbd5e1;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">🎙️ ${esc(pr.brand_voice || 'Chưa đặt Brand Voice')}</div>
             </div>
           `;
         }).join('');
-        voiceColHtml = `
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-              <span style="font-size:12px;font-weight:700;color:#c084fc;">🎙️ Tổng hợp Dự án &amp; Giọng văn (${profiles.length} dự án)</span>
-              <span style="font-size:10.5px;color:#94a3b8;">Bấm dự án để xem riêng</span>
-            </div>
-            ${projCards}
-          </div>
-        `;
       } else if (shop) {
-        const activeChs = (shop.channels || []).filter(c => c.active !== false && (!activePlat || c.platform === activePlat));
-        const chPersonas = activeChs.filter(c => c.persona);
-        const selPersona = selChannelObj ? (selChannelObj.persona || '') : '';
-        voiceColHtml = `
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-              <span style="font-size:12px;font-weight:700;color:#c084fc;">🎙️ Giọng văn &amp; Định vị — ${esc(selChannelObj ? selChannelObj.name : shop.name)}</span>
-              <button type="button" class="fb-card-btn" style="padding:2px 8px;font-size:10.5px;" onclick="jumpToEditBrandVoice('${esc(shop.id)}')">✏️ Sửa giọng văn</button>
+        const platPersonas = (shop.channels || []).filter(c => c.active !== false && c.platform === curPlat && c.persona);
+        voiceBoxHtml = `
+          <div style="padding:9px 11px;border-radius:9px;background:rgba(192,132,252,0.07);border:1px solid rgba(192,132,252,0.22);font-size:11.8px;color:#f1f5f9;line-height:1.46;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+              <span style="color:#c084fc;font-weight:700;">🎙️ Tôn giọng gốc (${esc(shop.name)}):</span>
+              <button type="button" class="fb-card-btn" style="padding:1px 7px;font-size:10px;" onclick="jumpToEditBrandVoice('${esc(shop.id)}')">✏️ Sửa</button>
             </div>
-            <div style="padding:9px 11px;border-radius:9px;background:rgba(192,132,252,0.07);border:1px solid rgba(192,132,252,0.22);font-size:12px;color:#f1f5f9;line-height:1.48;">
-              <div><span style="color:#c084fc;font-weight:700;">Tôn giọng Dự án:</span> ${esc(shop.brand_voice || 'Chưa đặt Brand Voice chung — bấm Sửa giọng văn để thiết lập cho Anti & Content.')}</div>
-              ${selChannelObj ? `<div style="margin-top:5px;padding-top:5px;border-top:1px dashed rgba(255,255,255,0.1);"><span style="color:#93c5fd;font-weight:700;">Vai diễn riêng kênh này:</span> ${esc(selPersona || 'Đang kế thừa tôn giọng chuẩn của Dự án')}</div>` : ''}
+            <div>${esc(shop.brand_voice || 'Chưa đặt Brand Voice chung.')}</div>
+            ${selChObj && selChObj.persona ? `<div style="margin-top:5px;padding-top:5px;border-top:1px dashed rgba(255,255,255,0.12);color:#bae6fd;"><b>🎭 Vai diễn kênh ${esc(selChObj.name)}:</b> ${esc(selChObj.persona)}</div>` : ''}
+            ${!selChObj && platPersonas.length ? `<div style="margin-top:5px;display:flex;flex-wrap:wrap;gap:4px;">${platPersonas.map(cp => `<span class="pill" style="font-size:10px;background:rgba(99,102,241,0.15);color:#c7d2fe;">🎭 ${esc(cp.name)}: ${esc(cp.persona.slice(0, 36))}</span>`).join('')}</div>` : ''}
+            <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.07);color:#94a3b8;font-size:11px;">
+              <strong style="color:#e2e8f0;">Đặc thù ${esc(dna.name)}:</strong> ${esc((dg && dg.voice_and_format_rule) ? dg.voice_and_format_rule : dna.rule)}
             </div>
-            ${!selChannelObj && chPersonas.length ? `
-              <div style="display:flex;flex-wrap:wrap;gap:5px;">
-                ${chPersonas.slice(0, 4).map(cp => `<span class="pill" style="font-size:10.5px;background:rgba(99,102,241,0.14);color:#c7d2fe;" data-tip="${esc(cp.name + ': ' + cp.persona)}">🎭 ${esc(_compactChannelName(cp.name, 20))}: ${esc(cp.persona.slice(0, 32))}</span>`).join('')}
-              </div>
-            ` : ''}
-            <div style="font-size:11px;color:#94a3b8;">Tuyến thắng nhất hiện tại: <strong style="color:#34d399;">${esc(bestPillarName)}</strong></div>
           </div>
         `;
       }
 
-      // Column 2: Winning Posts / Hooks for current scope
       const topPostsHtml = top3.map((p, i) => {
         const clickAct = p.id ? `openSidePeek('${esc(p.id)}')` : (p.permalink_url ? `window.open('${esc(p.permalink_url)}','_blank')` : '');
-        const scopeTag = isAllProjects && p.profile_name
-          ? `${p.profile_name} · ${p.channel_name}`
-          : p.channel_name;
+        const metricTxt = p.views > 0
+          ? `${_fmtMetricNum(p.views)} xem${p.mult >= 1.2 ? ` (${p.mult.toFixed(1)}x)` : ''}`
+          : (p.likes || p.comments ? `❤️ ${p.likes} · 💬 ${p.comments}` : esc(p.date || 'Đã đăng'));
         return `
-          <div onclick="${clickAct}" style="padding:8px 10px;border-radius:8px;border:1px solid rgba(16,185,129,0.28);background:rgba(16,185,129,0.05);cursor:${clickAct ? 'pointer' : 'default'};display:flex;flex-direction:column;gap:3px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10.8px;">
-              <span style="color:#93c5fd;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-tip="${esc(scopeTag)}">#${i + 1} · ${esc(scopeTag)}</span>
-              <span style="color:#34d399;font-weight:700;flex-shrink:0;">${_fmtMetricNum(p.views)} xem${p.mult >= 1.2 ? ` (${p.mult.toFixed(1)}x)` : ''}</span>
+          <div onclick="${clickAct}" style="padding:7px 10px;border-radius:8px;border:1px solid rgba(16,185,129,0.26);background:rgba(16,185,129,0.05);cursor:${clickAct ? 'pointer' : 'default'};display:flex;flex-direction:column;gap:2px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10.5px;">
+              <span style="color:#93c5fd;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">#${i + 1} · ${esc(p.channel_name)}</span>
+              <span style="color:#34d399;font-weight:700;flex-shrink:0;">${metricTxt}</span>
             </div>
-            <div style="font-size:12px;font-weight:600;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-tip="${esc(p.title)}">
-              ${p.is_video ? '🎬 ' : '🖼 '}${esc(p.title)}
-            </div>
+            <div style="font-size:11.8px;font-weight:600;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-tip="${esc(p.title)}">${esc(p.title)}</div>
           </div>
         `;
-      }).join('') || `<div style="font-size:12px;color:var(--text-dim);padding:8px 0;">Chưa có bài đăng nào có số liệu trong phạm vi này.</div>`;
+      }).join('') || `<div style="padding:10px;border-radius:8px;border:1px dashed rgba(255,255,255,0.1);font-size:11.5px;color:#94a3b8;">Chưa có bài ${esc(dna.name)} nào đã đăng có số liệu trong phạm vi này.</div>`;
 
-      const winnersColHtml = `
-        <div style="display:flex;flex-direction:column;gap:7px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
-            <span style="font-size:12px;font-weight:700;color:#34d399;">🏆 Bài Tốt &amp; Hook Mẫu ${isAllProjects ? '(Tổng hợp toàn hệ thống)' : (selChannelObj ? '(Của riêng Page này)' : '(Của Dự án này)')}</span>
-            <span style="font-size:10.5px;color:#94a3b8;">${winners.length} bài ăn đề xuất</span>
+      // Column 2 & 3: REAL AI SYNTHESIS (NO HARDCODED GUESSING!)
+      const createPid = shop ? shop.id : ((profiles[0] || {}).id || '');
+      const createCid = PERF_DIGEST_FILTER.channel_id || (platChs.length === 1 ? platChs[0].channel_id : '');
+      let aiSynthesisColsHtml = '';
+
+      if (dg && dg.executive_verdict) {
+        const actions = Array.isArray(dg.action_plan) ? dg.action_plan : [];
+        const ideas = Array.isArray(dg.next_post_ideas) ? dg.next_post_ideas : [];
+        const modelBadge = esc(platDigestRec.model_used || 'AI');
+        const timeBadge = esc((platDigestRec.updated_at || '').slice(5, 16).replace('T', ' '));
+
+        aiSynthesisColsHtml = `
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:700;color:#34d399;">🧠 AI Chẩn Đoán &amp; Công Thức Thắng (${esc(dna.name.split(' (')[0])})</span>
+              <span class="pill" style="font-size:10px;background:rgba(16,185,129,0.15);color:#6ee7b7;">🤖 ${modelBadge} · ${timeBadge}</span>
+            </div>
+            <div style="padding:9px 11px;border-radius:8px;background:rgba(16,185,129,0.07);border-left:3px solid #10b981;font-size:12px;color:#f1f5f9;line-height:1.48;">
+              <strong style="color:#6ee7b7;">Chẩn đoán thực tế:</strong> ${esc(dg.executive_verdict)}
+            </div>
+            ${dg.winning_formula ? `
+              <div style="padding:8px 10px;border-radius:8px;background:rgba(59,130,246,0.07);border-left:3px solid #3b82f6;font-size:11.8px;color:#e2e8f0;line-height:1.46;">
+                <strong style="color:#93c5fd;">Công thức đang ăn thuật toán:</strong> ${esc(dg.winning_formula)}
+              </div>
+            ` : ''}
+            ${dg.weakness_to_fix ? `
+              <div style="padding:8px 10px;border-radius:8px;background:rgba(244,63,94,0.07);border-left:3px solid #f43f5e;font-size:11.8px;color:#fecdd3;line-height:1.46;">
+                <strong style="color:#fda4af;">Điểm nghẽn cần sửa ngay:</strong> ${esc(dg.weakness_to_fix)}
+              </div>
+            ` : ''}
           </div>
-          ${topPostsHtml}
-        </div>
-      `;
 
-      // Column 3: Actionable Content Recommendations + 1-click Prompt / New Post
-      const promptScopeId = isAllProjects ? '' : (shop ? shop.id : '');
-      const createTargetPid = shop ? shop.id : ((profiles[0] || {}).id || '');
-      const createTargetPlat = selChannelObj ? selChannelObj.platform : (activePlat || 'fb');
-      const createTargetCid = selChannelObj ? selChannelObj.id : '';
-      const recsColHtml = `
-        <div style="display:flex;flex-direction:column;gap:7px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-            <span style="font-size:12px;font-weight:700;color:#38bdf8;">💡 Đề Xuất Hành Động Cho Content (${nDays} ngày)</span>
-            <div style="display:flex;gap:5px;">
-              <button type="button" class="fb-card-btn" style="padding:2px 8px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.35);" onclick="copyGeminiDigestPrompt('${esc(promptScopeId)}','${esc(activePlat)}','${esc(selChannelObj ? selChannelObj.name : '')}')">📋 Copy lệnh AI đúc kết</button>
-              ${createTargetPid ? `<button type="button" class="fb-card-btn primary" style="padding:2px 8px;font-size:10.5px;" onclick="createNewPostForShop('${esc(createTargetPid)}','${esc(createTargetPlat)}','${esc(createTargetCid)}')">+ Viết bài mới</button>` : ''}
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <span style="font-size:12px;font-weight:700;color:#38bdf8;">🎯 Kế Hoạch Hành Động &amp; Hook Mẫu AI Viết Riêng Cho ${esc(dna.name.split(' (')[0])}</span>
+            ${actions.length ? `
+              <div style="display:flex;flex-direction:column;gap:5px;font-size:11.6px;color:#e2e8f0;line-height:1.44;">
+                ${actions.slice(0, 3).map((act, idx) => `<div style="padding:6px 9px;border-radius:7px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.16);"><b>${idx + 1}.</b> ${esc(act)}</div>`).join('')}
+              </div>
+            ` : ''}
+            ${ideas.length ? `
+              <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
+                <div style="font-size:11px;font-weight:700;color:#c084fc;">✨ 3 Đề bài &amp; Câu Hook AI soạn sẵn (Bấm để mở nháp viết ngay):</div>
+                ${ideas.slice(0, 3).map(idObj => {
+                  const hk = String(idObj.hook || '').trim();
+                  const fm = String(idObj.format || '').trim();
+                  const rt = String(idObj.rationale || '').trim();
+                  return `
+                    <div style="padding:8px 10px;border-radius:8px;background:rgba(168,85,247,0.07);border:1px solid rgba(168,85,247,0.22);display:flex;flex-direction:column;gap:4px;">
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+                        <span class="pill" style="font-size:10px;background:rgba(168,85,247,0.2);color:#e9d5ff;">${esc(fm || curPlat.toUpperCase())}</span>
+                        <button type="button" class="fb-card-btn primary" style="padding:2px 8px;font-size:10px;" data-hook="${esc(hk)}" data-fmt="${esc(fm)}" onclick="createPostFromAiHook('${esc(createPid)}','${esc(curPlat)}','${esc(createCid)}',this.dataset.hook,this.dataset.fmt)">+ Lên nháp Hook này</button>
+                      </div>
+                      <div style="font-size:12px;font-weight:700;color:#f8fafc;line-height:1.4;">“${esc(hk)}”</div>
+                      ${rt ? `<div style="font-size:11px;color:#94a3b8;">↳ ${esc(rt)}</div>` : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : ''}
+          </div>
+        `;
+      } else {
+        aiSynthesisColsHtml = `
+          <div style="grid-column: span 2;padding:22px 18px;border-radius:10px;border:1px dashed rgba(56,189,248,0.35);background:rgba(15,23,42,0.55);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;">
+            <div style="font-size:13.5px;font-weight:700;color:#f8fafc;">🤖 Chưa chạy AI đúc kết cho nền tảng ${esc(dna.name)} ở phạm vi này</div>
+            <div style="font-size:12px;color:#94a3b8;max-width:620px;line-height:1.5;">
+              Hệ thống tuyệt đối <b>không dùng câu mẫu đoán mò</b>. Bấm nút <b>"🤖 AI Phân Tích &amp; Đúc Kết Ngay"</b> ở góc phải phía trên để AI đọc trực tiếp toàn bộ chỉ số thật, bài thắng/bài flop, câu hỏi khách hàng và Brand Voice của riêng <b>${esc(dna.name)}</b>.
+            </div>
+            <button type="button" class="mp-cta-btn" onclick="runLiveAiPlatformStrategy(false)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>
+              ${_AI_STRATEGY_BUSY ? '⏳ AI đang đọc số liệu & đúc kết...' : `🤖 Chạy AI Đúc Kết ${esc(dna.name.split(' (')[0])} Ngay`}
+            </button>
+          </div>
+        `;
+      }
+
+      mount.innerHTML = `
+        <div class="brand-voice-card" style="padding:14px 16px;gap:12px;border-color:rgba(99,102,241,0.35);background:linear-gradient(180deg, rgba(19,23,38,0.96), rgba(14,17,28,0.96));">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.07);">
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <strong style="font-size:14px;color:#f8fafc;">🧠 Trung Tâm AI Đúc Kết Chiến Lược &amp; Giọng Văn Theo Từng Nền Tảng</strong>
+              <div class="mp-seg">${platTabsHtml}</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btnRunLiveAiStrategy" class="mp-cta-btn" onclick="runLiveAiPlatformStrategy(false)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>
+                ${_AI_STRATEGY_BUSY ? '⏳ AI đang đọc số liệu & đúc kết...' : `🤖 AI Đúc Kết ${esc(dna.name.split(' (')[0])}`}
+              </button>
+              ${!PERF_DIGEST_FILTER.platform ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;color:#bae6fd;border-color:rgba(56,189,248,0.35);" onclick="runLiveAiPlatformStrategy(true)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>⚡ Đúc kết cả 3 nền tảng</button>` : ''}
+              <button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;" onclick="copyGeminiDigestPrompt('${esc(isAllProjects ? '' : (shop ? shop.id : ''))}','${esc(curPlat)}','${esc(selChObj ? selChObj.name : '')}')">📋 Copy lệnh cho Anti</button>
             </div>
           </div>
-          <div style="display:flex;flex-direction:column;gap:6px;font-size:11.8px;color:#e2e8f0;line-height:1.45;">
-            ${recs.slice(0, 3).map(r => `<div style="padding:6px 9px;border-radius:7px;background:rgba(56,189,248,0.06);border-left:2.5px solid #38bdf8;">${r}</div>`).join('')}
-          </div>
-        </div>
-      `;
 
-      return `
-        <div class="brand-voice-card" style="padding:13px 16px;border-color:rgba(99,102,241,0.32);background:linear-gradient(180deg, rgba(19,23,38,0.95), rgba(15,18,30,0.95));">
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(295px,1fr));gap:14px;align-items:start;">
-            ${voiceColHtml}
-            ${winnersColHtml}
-            ${recsColHtml}
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;align-items:start;">
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              ${voiceBoxHtml}
+              <div style="font-size:11.5px;font-weight:700;color:#34d399;margin-top:2px;">🏆 Bài Tốt / Mẫu Thực Tế Trên ${esc(dna.name.split(' (')[0])} (${platPosts.length} bài)</div>
+              ${topPostsHtml}
+            </div>
+            ${aiSynthesisColsHtml}
           </div>
         </div>
       `;
+      refreshIcons();
     }
 
     function renderShopMetricsView() {
@@ -5857,12 +5977,6 @@ const $ = id => document.getElementById(id);
 
       const modeBadgeLbl = trafficMode === 'organic' ? '🌱 Chỉ Organic' : (trafficMode === 'paid' ? '📢 Chỉ Paid Ads' : 'Tổng Organic + Ads');
       const manualTargetPid = shop ? shop.id : ((profiles[0] || {}).id || '');
-      const projectVoiceBriefHtml = _buildProjectVoiceAndRecommendationsHtml({
-        isAllProjects, profiles, shop, selChannelObj, activePlat, nDays,
-        unifiedPosts, curOrgViews, curPaidViews, orgSharePct, discoveryPct,
-        trueVideoHookPct, avgWatchSec, curOtherClicks, curClicks, curLinkClicks,
-        curInbox, curNewConv, allShopMetrics, perChannelWindow,
-      });
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:13px;font-variant-numeric:tabular-nums;">
@@ -5921,9 +6035,6 @@ const $ = id => document.getElementById(id);
               </div>
             ` : ''}
           </div>
-
-          <!-- PROJECT / CHANNEL VOICE, WINNING HOOKS & AI RECOMMENDATIONS -->
-          ${projectVoiceBriefHtml}
 
           <!-- TIER 1: 6 CONTENT & CONVERSION KPI CARDS -->
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(275px,1fr));gap:10px;">
@@ -6032,7 +6143,7 @@ const $ = id => document.getElementById(id);
 
           ${kpiBreakdownHtml}
 
-          <!-- TIER 2: 4 CHARTS (ORGANIC VS PAID AREA, DONUT SHARE, CUSTOMER ACTIONS, FOLLOWER NET DELTA) -->
+          <!-- TIER 2A: TOP PRIMARY CHARTS (ORGANIC VS PAID AREA + DONUT SHARE) -->
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px;">
             <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -6062,7 +6173,13 @@ const $ = id => document.getElementById(id);
               </div>
               ${_buildDonutChartHtml(donutSlices, donutCenterTop, donutCenterSub, donutClickFn)}
             </div>
+          </div>
 
+          <!-- TIER 2.5 (RIGHT BELOW FIRST CHART ROW): REAL AI PLATFORM-SEPARATED STRATEGY & VOICE SYNTHESIS -->
+          <div id="aiPlatformStrategyMount"></div>
+
+          <!-- TIER 2B: CONVERSION & FOLLOWER DELTA CHARTS -->
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(420px,1fr));gap:12px;">
             <div class="brand-voice-card" style="padding:14px 16px;gap:8px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
                 <strong style="font-size:13.5px;color:var(--text);">Chuyển đổi Khách hàng theo ngày</strong>
@@ -6145,6 +6262,7 @@ const $ = id => document.getElementById(id);
         </div>
       `;
       refreshIcons();
+      _loadAndPaintAiStrategyBlock();
       loadPerfDigestPanel(isAllProjects ? 'all' : (shop ? shop.id : 'all'));
     }
 
@@ -6155,11 +6273,12 @@ const $ = id => document.getElementById(id);
     };
 
     window.copyGeminiDigestPrompt = (profileId, platform, channelName) => {
-      const pidArg = (profileId && profileId !== 'all') ? `"${profileId}"` : '""';
-      const scope = channelName ? `kênh ${channelName}` : (platform ? `nền tảng ${platform.toUpperCase()}` : (profileId && profileId !== 'all' ? `dự án ${profileId}` : 'toàn bộ các dự án trên hệ thống'));
-      const txt = `Đọc hub_daily_performance_summary(profile_id=${pidArg}, days=${PERF_DIGEST_FILTER.days}) cho ${scope}. Đối chiếu Brand Voice của dự án, rút ra 3 bài học thực chiến từ bài thắng/bài flop & câu hỏi khách hàng thật, rồi đề xuất 3 chủ đề bài mới đúng giọng văn và cập nhật vào [DAILY_LEARNINGS] bằng hub_upsert_skill(append_daily=True, overwrite_core=False).`;
+      const pidArg = (profileId && profileId !== 'all') ? `"${profileId}"` : '"all"';
+      const pl = platform || PERF_DIGEST_FILTER.ai_plat || 'fb';
+      const scope = channelName ? `kênh ${channelName} (${pl.toUpperCase()})` : `nền tảng ${pl.toUpperCase()} (${profileId && profileId !== 'all' ? 'dự án ' + profileId : 'toàn hệ thống'})`;
+      const txt = `Đọc hub_daily_performance_summary(profile_id=${pidArg === '"all"' ? '""' : pidArg}, days=${PERF_DIGEST_FILTER.days}) cho riêng ${scope}. Phân tích đúng đặc thù thuật toán của ${pl.toUpperCase()} (không trộn lẫn Facebook với Threads/TikTok, không đoán mò số liệu), rồi ghi bản đúc kết chiến lược + 3 câu Hook mới lên Hub bằng hub_submit_ai_platform_strategy(profile_id=${pidArg}, platform="${pl}", days=${PERF_DIGEST_FILTER.days}, append_to_skill=True, ...).`;
       navigator.clipboard?.writeText(txt);
-      showToast('Đã copy Prompt gửi Anti / Gemini đúc kết chiến lược Content!', 'success');
+      showToast(`Đã copy lệnh cho Anti đúc kết riêng nền tảng ${pl.toUpperCase()}!`, 'success');
     };
 
     window.viewSkillVersionsModal = async (skillId, skillName) => {

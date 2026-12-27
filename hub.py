@@ -409,6 +409,20 @@ def get_db(db_path: Path = DB_PATH):
         CREATE INDEX IF NOT EXISTS idx_skill_versions_skill
         ON skill_versions(skill_id, created_at DESC);
 
+        CREATE TABLE IF NOT EXISTS ai_strategy_digests (
+            id TEXT PRIMARY KEY,
+            scope_key TEXT UNIQUE NOT NULL,
+            profile_id TEXT NOT NULL,
+            platform TEXT NOT NULL,
+            channel_id TEXT DEFAULT '',
+            window_days INTEGER NOT NULL DEFAULT 14,
+            model_used TEXT DEFAULT '',
+            evidence_json TEXT DEFAULT '{}',
+            digest_json TEXT DEFAULT '{}',
+            updated_by TEXT DEFAULT 'ai',
+            updated_at TEXT NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS threads_hot_feed (
             id TEXT PRIMARY KEY,
             profile_id TEXT DEFAULT '',
@@ -10455,7 +10469,9 @@ def clean_scraped_thread_text_and_age(content: str, time_label: str = "") -> tup
 
 
 def get_gemini_ai_config(db_path: Path = DB_PATH) -> dict[str, Any]:
-    env_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    env_gemini_key = (os.environ.get("GEMINI_API_KEY") or "").strip()
+    env_ds_key = (os.environ.get("DEEPSEEK_API_KEY") or "").strip()
+    env_oa_key = (os.environ.get("OPENAI_API_KEY") or "").strip()
     saved: dict[str, Any] = {}
     with get_db(db_path) as db:
         row = db.execute("SELECT value FROM settings WHERE key='gemini_ai_config'").fetchone()
@@ -10464,29 +10480,195 @@ def get_gemini_ai_config(db_path: Path = DB_PATH) -> dict[str, Any]:
                 saved = json.loads(row["value"])
             except Exception:
                 saved = {}
-    key = str(saved.get("api_key") or env_key or "").strip()
+    key = str(saved.get("api_key") or env_gemini_key or "").strip()
     model = str(saved.get("model") or os.environ.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+    ds_key = str(saved.get("deepseek_api_key") or env_ds_key or "").strip()
+    ds_base = str(saved.get("deepseek_base_url") or os.environ.get("DEEPSEEK_BASE_URL") or "https://api.deepseek.com").strip().rstrip("/")
+    ds_model = str(saved.get("deepseek_model") or os.environ.get("DEEPSEEK_MODEL") or "deepseek-chat").strip()
+    oa_key = str(saved.get("openai_api_key") or env_oa_key or "").strip()
+    oa_base = str(saved.get("openai_base_url") or os.environ.get("OPENAI_BASE_URL") or "https://api.openai.com/v1").strip().rstrip("/")
+    oa_model = str(saved.get("openai_model") or os.environ.get("OPENAI_MODEL") or "gpt-4o-mini").strip()
+
+    active_provider = "none"
+    active_model = ""
+    if ds_key:
+        active_provider = "deepseek"
+        active_model = ds_model
+    elif key:
+        active_provider = "gemini"
+        active_model = model
+    elif oa_key:
+        active_provider = "openai"
+        active_model = oa_model
+
+    any_key = ds_key or key or oa_key
     return {
-        "has_key": bool(key),
-        "key_preview": f"{key[:6]}...{key[-4:]}" if len(key) > 12 else ("***" if key else ""),
+        "has_key": bool(any_key),
+        "provider": active_provider,
+        "active_model": active_model,
+        "key_preview": f"{any_key[:6]}...{any_key[-4:]}" if len(any_key) > 12 else ("***" if any_key else ""),
         "model": model,
+        "deepseek_model": ds_model,
+        "deepseek_base_url": ds_base,
         "_raw_key": key,
+        "_deepseek_key": ds_key,
+        "_openai_key": oa_key,
+        "_openai_base": oa_base,
+        "_openai_model": oa_model,
     }
 
 
-def save_gemini_ai_config(api_key: str | None = None, model: str = "gemini-2.5-flash", db_path: Path = DB_PATH) -> dict[str, Any]:
+def save_gemini_ai_config(
+    api_key: str | None = None,
+    model: str = "gemini-2.5-flash",
+    deepseek_api_key: str | None = None,
+    deepseek_base_url: str | None = None,
+    deepseek_model: str | None = None,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
     cur = get_gemini_ai_config(db_path=db_path)
     next_key = cur["_raw_key"] if api_key is None else str(api_key).strip()
+    next_ds_key = cur.get("_deepseek_key", "") if deepseek_api_key is None else str(deepseek_api_key).strip()
+    # Auto-detect if admin pasted an sk-... DeepSeek key into the single API key prompt
+    if api_key is not None and next_key.startswith("sk-") and deepseek_api_key is None:
+        next_ds_key = next_key
+        next_key = cur["_raw_key"]
     next_model = (model or cur["model"] or "gemini-2.5-flash").strip()
-    payload = {"api_key": next_key, "model": next_model, "updated_at": _now()}
+    next_ds_base = (deepseek_base_url or cur.get("deepseek_base_url") or "https://api.deepseek.com").strip().rstrip("/")
+    next_ds_model = (deepseek_model or cur.get("deepseek_model") or "deepseek-chat").strip()
+    payload = {
+        "api_key": next_key,
+        "model": next_model,
+        "deepseek_api_key": next_ds_key,
+        "deepseek_base_url": next_ds_base,
+        "deepseek_model": next_ds_model,
+        "updated_at": _now(),
+    }
     with get_db(db_path) as db:
         db.execute(
             "INSERT INTO settings(key, value) VALUES('gemini_ai_config', ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             (json.dumps(payload, ensure_ascii=False),),
         )
     res = get_gemini_ai_config(db_path=db_path)
-    res.pop("_raw_key", None)
+    for k in list(res.keys()):
+        if k.startswith("_"):
+            res.pop(k, None)
     return res
+
+
+def call_hub_llm(
+    system_prompt: str,
+    user_prompt: str,
+    temperature: float = 0.35,
+    max_tokens: int = 1600,
+    json_mode: bool = False,
+    db_path: Path = DB_PATH,
+) -> tuple[str, str]:
+    """
+    Unified real LLM caller for Content Hub (DeepSeek -> Gemini -> OpenAI-compatible).
+    Returns `(response_text, "provider:model")`, or raises RuntimeError if no LLM works.
+    """
+    cfg = get_gemini_ai_config(db_path=db_path)
+    last_err = "Chưa cấu hình khóa AI (DeepSeek / Gemini / OpenAI)."
+
+    # 1. DeepSeek (OpenAI-compatible API)
+    ds_key = cfg.get("_deepseek_key") or ""
+    if ds_key:
+        ds_base = cfg.get("deepseek_base_url") or "https://api.deepseek.com"
+        ds_model = cfg.get("deepseek_model") or "deepseek-chat"
+        endpoint = f"{ds_base}/chat/completions" if ds_base.endswith("/v1") else f"{ds_base}/v1/chat/completions"
+        body: dict[str, Any] = {
+            "model": ds_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {ds_key}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=38) as resp:
+                out = json.loads(resp.read().decode("utf-8", errors="replace"))
+                txt = str(((out.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                if txt:
+                    return txt, f"deepseek:{ds_model}"
+        except Exception as exc:
+            last_err = f"DeepSeek lỗi: {exc}"
+
+    # 2. Google Gemini API
+    gm_key = cfg.get("_raw_key") or ""
+    if gm_key:
+        gm_model = cfg.get("model") or "gemini-2.5-flash"
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(gm_model)}:generateContent?key={urllib.parse.quote(gm_key)}"
+        gen_cfg: dict[str, Any] = {"temperature": temperature, "maxOutputTokens": max_tokens}
+        if json_mode:
+            gen_cfg["responseMimeType"] = "application/json"
+        req_body = {
+            "contents": [{"parts": [{"text": f"{system_prompt}\n\n{user_prompt}"}]}],
+            "generationConfig": gen_cfg,
+        }
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(req_body, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=35) as resp:
+                out = json.loads(resp.read().decode("utf-8", errors="replace"))
+                cands = out.get("candidates") or []
+                if cands:
+                    parts = ((cands[0].get("content") or {}).get("parts")) or []
+                    txt = "".join(str(p.get("text") or "") for p in parts).strip()
+                    if txt:
+                        return txt, f"gemini:{gm_model}"
+        except Exception as exc:
+            last_err = f"Gemini lỗi: {exc}"
+
+    # 3. OpenAI-compatible fallback
+    oa_key = cfg.get("_openai_key") or ""
+    if oa_key and not oa_key.endswith("..."):
+        oa_base = cfg.get("_openai_base") or "https://api.openai.com/v1"
+        oa_model = cfg.get("_openai_model") or "gpt-4o-mini"
+        endpoint = f"{oa_base}/chat/completions" if oa_base.endswith("/v1") else f"{oa_base}/v1/chat/completions"
+        body_oa: dict[str, Any] = {
+            "model": oa_model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            body_oa["response_format"] = {"type": "json_object"}
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(body_oa, ensure_ascii=False).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {oa_key}"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=35) as resp:
+                out = json.loads(resp.read().decode("utf-8", errors="replace"))
+                txt = str(((out.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+                if txt:
+                    return txt, f"openai:{oa_model}"
+        except Exception as exc:
+            last_err = f"OpenAI lỗi: {exc}"
+
+    raise RuntimeError(last_err)
 
 
 def _extract_project_niche_keywords(prof: dict[str, Any]) -> list[str]:
@@ -10588,50 +10770,480 @@ def draft_ai_reply_for_hot_thread(
     brand_voice = str(prof.get("brand_voice") or "").strip()
 
     ai_cfg = get_gemini_ai_config(db_path=db_path)
-    api_key = ai_cfg.get("_raw_key", "")
-    if api_key and content:
+    if ai_cfg.get("has_key") and content:
         skills = list_platform_skills(platform_name="threads", db_path=db_path)
         skill_guide = ""
         if skills:
             s0 = skills[0]
             skill_guide = f"{s0.get('core_guide','')[:900]}\n{s0.get('daily_learnings','')[:500]}".strip()
 
-        prompt = (
-            "Bạn là chuyên gia nội dung thực chiến trên Threads Việt Nam.\n"
+        sys_p = "Bạn là chuyên gia nội dung thực chiến trên Threads Việt Nam. Chỉ trả về đúng 1 bình luận tiếng Việt tự nhiên, không ngoặc kép, không lời dẫn."
+        user_p = (
             f"- Dự án: {prof.get('name', '')}\n"
             f"- Tài khoản đi comment: {ch_name}\n"
             f"- Vai diễn (Persona) riêng của tài khoản: {persona or brand_voice or 'Dược sĩ / Chuyên gia chăm sóc da gần gũi, chia sẻ thật tâm'}\n"
             f"{f'- Quy tắc Skill Threads:{chr(10)}{skill_guide}{chr(10)}' if skill_guide else ''}"
             "YÊU CẦU BẮT BUỘC:\n"
             "1. Viết ĐÚNG 1 câu trả lời/bình luận tiếng Việt tự nhiên (2-3 câu ngắn, dưới 320 ký tự) phản hồi thẳng vào vấn đề trong bài Threads gốc dưới đây.\n"
-            "2. Chia sẻ giá trị chuyên môn thật sự giúp chủ bài viết, giọng đời thường như người thật lướt Threads, TUYỆT ĐỐI KHÔNG chèn link, KHÔNG hashtag, KHÔNG chèo kéo lộ liễu kiểu 'inbox shop ngay'.\n"
-            "3. Chỉ trả về đúng nội dung comment, không ngoặc kép, không lời dẫn.\n\n"
+            "2. Chia sẻ giá trị chuyên môn thật sự giúp chủ bài viết, giọng đời thường như người thật lướt Threads, TUYỆT ĐỐI KHÔNG chèn link, KHÔNG hashtag, KHÔNG chèo kéo lộ liễu kiểu 'inbox shop ngay'.\n\n"
             f"BÀI THREADS GỐC ({hot_item.get('author_handle','')}): {content}"
         )
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{urllib.parse.quote(ai_cfg['model'])}:generateContent?key={urllib.parse.quote(api_key)}"
-        req_body = {
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"temperature": 0.65, "maxOutputTokens": 260},
-        }
-        req = urllib.request.Request(
-            url,
-            data=json.dumps(req_body, ensure_ascii=False).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                raw_json = json.loads(resp.read().decode("utf-8", errors="replace"))
-                cands = raw_json.get("candidates") or []
-                if cands:
-                    parts = ((cands[0].get("content") or {}).get("parts")) or []
-                    txt = "".join(str(p.get("text") or "") for p in parts).strip().strip('"').strip("'")
-                    if len(txt) >= 20:
-                        return txt[:460], f"gemini:{ai_cfg['model']}"
+            txt, model_tag = call_hub_llm(sys_p, user_p, temperature=0.6, max_tokens=280, json_mode=False, db_path=db_path)
+            txt = txt.strip().strip('"').strip("'")
+            if len(txt) >= 20:
+                return txt[:460], model_tag
         except Exception:
             pass
 
     return _contextual_Vietnamese_reply_fallback(content, persona, ch_name), "contextual_smart"
+
+
+_PLATFORM_ALGORITHM_RULES: dict[str, str] = {
+    "fb": (
+        "FACEBOOK FANPAGE & REELS (Meta Graph API 2026):\n"
+        "- Thuật toán thưởng: Hook 3 giây đầu của Reels, thời lượng xem trung bình (giây), lượt xem lại (Replay), lượt bấm 'Xem thêm' đọc tiếp caption dài / mở album đa ảnh, và bình luận thảo luận 2 chiều.\n"
+        "- Cấm kỵ: TUYỆT ĐỐI KHÔNG chèn URL/link ngoài trong thân bài chính (bóp reach nặng) — luôn đẩy link/đặt lịch/ưu đãi xuống First Comment.\n"
+        "- Phân hóa rõ thực lực Organic Content vs lưu lượng chạy Paid Ads; tận dụng Reels để ăn đề xuất Non-followers rồi chốt bằng Case Study / Dược sĩ tư vấn 1:1 qua Inbox."
+    ),
+    "threads": (
+        "THREADS (@account chuỗi thảo luận & cấy reply):\n"
+        "- Thuật toán thưởng: Tốc độ và chiều sâu chuỗi đối đáp (reply-to-reply), góc nhìn chuyên môn phản biện / tư duy ngược (contrarian hook), câu hỏi mở kích thích tranh luận và chuỗi bài 2-4 tầng (<500 ký tự/tầng).\n"
+        "- Chiến thuật đôi: (1) Đăng Wall ngắn gọn, đời thường như người thật chia sẻ kinh nghiệm; (2) Đi cấy bình luận chuyên môn có giá trị cao vào các Hot Threads cùng ngách đang viral để hút profile visits.\n"
+        "- Cấm kỵ: Văn phong quảng cáo fanpage cứng nhắc, spam hashtag, chèo kéo 'inbox shop ngay' hoặc rải link thô."
+    ),
+    "tiktok": (
+        "TIKTOK SHORT VIDEO:\n"
+        "- Thuật toán thưởng: Tỷ lệ giữ chân qua 2-3 giây đầu (Visual + Text Hook trên màn hình + câu nói đầu tiên), tỷ lệ xem hết clip (Completion Rate), Replays, Saves (Lưu lại) và Search SEO trong caption/phụ đề.\n"
+        "- Cấu trúc kịch bản: 0-3s nêu thẳng nỗi đau/sai lầm gây sốc -> 3-20s giải thích cơ chế ngắn gọn dễ hiểu + bằng chứng trực quan -> 5s cuối CTA lưu clip hoặc bình luận tình trạng da."
+    ),
+    "ig": (
+        "INSTAGRAM REELS & CAROUSEL:\n"
+        "- Thuật toán thưởng: Lượt Lưu (Saves) trên Carousel giáo dục (5-8 trang tỷ lệ 4:5) và lượt Chia sẻ qua DM (Shares) trên Reels thẩm mỹ sạch đẹp."
+    ),
+}
+
+
+def _build_platform_evidence_bundle(
+    profile_id: str,
+    platform_name: str,
+    channel_id: str = "",
+    days: int = 14,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Gather 100% verified metrics, top/flop posts, customer inquiries, hot threads & brand voice for 1 specific platform."""
+    pl = (platform_name or "fb").strip().lower()
+    window_days = max(7, min(int(days or 14), 56))
+    pid_norm = "" if (not profile_id or profile_id == "all") else profile_id.strip()
+
+    dash = get_channel_metrics_dashboard(profile_id=pid_norm, days=window_days, db_path=db_path)
+    perf = get_daily_performance_summary(profile_id=pid_norm, days=min(window_days, 30), db_path=db_path)
+    all_profs = list_profiles(db_path=db_path)
+    scoped_profs = [p for p in all_profs if not pid_norm or p["id"] == pid_norm]
+
+    chs = [
+        c for c in (dash.get("channels") or [])
+        if c.get("platform") == pl and (not channel_id or c.get("channel_id") == channel_id)
+    ]
+
+    tot_views = 0
+    org_views = 0
+    paid_views = 0
+    nonfol_views = 0
+    vid_3s = 0
+    vid_30s = 0
+    vid_ms = 0
+    eng = 0
+    visits = 0
+    clicks = 0
+    link_clicks = 0
+    other_clicks = 0
+    inbox = 0
+    new_conv = 0
+    fol_new = 0
+    fol_un = 0
+    followers_now = sum(int(c.get("followers") or 0) for c in chs)
+    posted_7d = sum(int(c.get("posted_7d") or 0) for c in chs)
+
+    live_posts_all: list[dict[str, Any]] = []
+    for c in chs:
+        for h in (c.get("history") or [])[-window_days:]:
+            tot_views += int(h.get("views") or 0)
+            org_views += int(h.get("organic_views") if "organic_views" in h else (h.get("views") or 0))
+            paid_views += int(h.get("paid_views") or 0)
+            nonfol_views += int(h.get("non_follower_views") or 0)
+            vid_3s += int(h.get("video_views") or 0)
+            vid_30s += int(h.get("video_complete_30s") or 0)
+            vid_ms += int(h.get("video_time_ms") or 0)
+            eng += int(h.get("engagements") or 0)
+            visits += int(h.get("page_visits") or 0)
+            clicks += int(h.get("post_clicks") or 0)
+            link_clicks += int(h.get("link_clicks") or 0)
+            other_clicks += int(h.get("other_clicks") or 0)
+            inbox += int(h.get("inbox_threads") or 0)
+            new_conv += int(h.get("new_conversations") or 0)
+            fol_new += int(h.get("follows") or 0)
+            fol_un += int(h.get("unfollows") or 0)
+        for lp in (c.get("live_posts") or []):
+            live_posts_all.append({**lp, "channel_name": c.get("channel_name", ""), "channel_id": c.get("channel_id", "")})
+
+    # Merge Hub DB posted posts for this platform (critical for Threads & TikTok where Graph API live_posts isn't used)
+    with get_db(db_path) as db:
+        q_sql = "SELECT * FROM posts WHERE platform=? AND status='posted' AND COALESCE(deleted_at,'')=''"
+        q_args: list[Any] = [pl]
+        if pid_norm:
+            q_sql += " AND profile_id=?"
+            q_args.append(pid_norm)
+        if channel_id:
+            q_sql += " AND channel_id=?"
+            q_args.append(channel_id)
+        q_sql += " ORDER BY scheduled_date DESC, updated_at DESC LIMIT 40"
+        hub_posted = [_hydrate_post(r) for r in db.execute(q_sql, q_args).fetchall()]
+
+    seen_titles: set[str] = set()
+    unified_posts: list[dict[str, Any]] = []
+    for lp in live_posts_all:
+        t_clean = str(lp.get("title") or "").strip()
+        sig = (lp.get("permalink_url") or t_clean[:50]).lower()
+        if not sig or sig in seen_titles:
+            continue
+        seen_titles.add(sig)
+        unified_posts.append({
+            "title": t_clean[:140],
+            "channel_name": lp.get("channel_name", ""),
+            "format": lp.get("format", "post"),
+            "date": lp.get("created_date", ""),
+            "views": int(lp.get("views") or 0),
+            "video_3s": int(lp.get("video_3s") or 0),
+            "avg_watch_sec": round(int(lp.get("avg_watch_ms") or 0) / 1000.0, 1),
+            "replays": int(lp.get("replays") or 0),
+            "clicks": int(lp.get("clicks") or 0),
+            "other_clicks": int(lp.get("other_clicks") or 0),
+            "likes": int(lp.get("likes") or 0),
+            "comments": int(lp.get("comments") or 0),
+            "shares": int(lp.get("shares") or 0),
+        })
+    for hp in hub_posted:
+        t_clean = (str(hp.get("title") or "").strip() or str(hp.get("caption") or "").strip().splitlines()[0] if str(hp.get("caption") or "").strip() else "").strip()
+        sig = (hp.get("post_url") or t_clean[:50]).lower()
+        if not sig or sig in seen_titles:
+            continue
+        seen_titles.add(sig)
+        pm = hp.get("platform_meta") or {}
+        unified_posts.append({
+            "title": t_clean[:140],
+            "caption_preview": re.sub(r"\s+", " ", str(hp.get("caption") or "")).strip()[:200],
+            "thread_parts": len(pm.get("thread_parts") or []),
+            "video_script": str(pm.get("video_script") or "")[:160],
+            "format": hp.get("post_format") or "post",
+            "date": hp.get("scheduled_date") or "",
+            "views": int(hp.get("metrics_views") or 0),
+            "likes": int(hp.get("metrics_likes") or 0),
+            "comments": int(hp.get("metrics_replies") or 0),
+            "shares": int(hp.get("metrics_reposts") or 0),
+            "clicks": int(pm.get("metrics_clicks") or 0),
+        })
+
+    unified_posts.sort(
+        key=lambda x: x.get("views", 0) + x.get("likes", 0) * 5 + x.get("comments", 0) * 15 + x.get("clicks", 0) * 5 + x.get("replays", 0) * 3,
+        reverse=True,
+    )
+    top_winners = unified_posts[:5]
+    bottom_flops = [p for p in reversed(unified_posts) if p not in top_winners][:4]
+
+    plat_questions = [
+        q for q in (perf.get("top_customer_questions") or [])
+        if (not q.get("platform") or q.get("platform") == pl or pl in ("fb", "tiktok"))
+    ][:8]
+    hot_threads = (perf.get("hot_threads_radar") or [])[:5] if pl == "threads" else []
+    plat_skills = [
+        {"id": s["id"], "name": s["name"], "core": (s.get("prompt_guide") or "")[:360], "daily_learnings": (s.get("daily_learnings") or "")[:320]}
+        for s in list_platform_skills(platform_name=pl, db_path=db_path)
+    ]
+
+    voices = []
+    for p in scoped_profs:
+        p_chs = [
+            {"id": c.get("id"), "name": c.get("name"), "persona": c.get("persona", "")}
+            for c in (p.get("channels") or [])
+            if c.get("active", True) and c.get("platform") == pl and (not channel_id or c.get("id") == channel_id)
+        ]
+        voices.append({
+            "profile_id": p["id"],
+            "project_name": p["name"],
+            "brand_voice": p.get("brand_voice", ""),
+            "channels": p_chs,
+        })
+
+    return {
+        "scope_profile_id": pid_norm or "all",
+        "platform": pl,
+        "channel_id": channel_id or "",
+        "window_days": window_days,
+        "channels_summary": [
+            {
+                "channel_id": c.get("channel_id"),
+                "name": c.get("channel_name"),
+                "followers": c.get("followers", 0),
+                "posted_7d": c.get("posted_7d", 0),
+                "data_source": c.get("data_source", ""),
+            }
+            for c in chs
+        ],
+        "kpi_totals": {
+            "followers": followers_now,
+            "total_views": tot_views,
+            "organic_views": org_views,
+            "paid_views": paid_views,
+            "non_follower_views": nonfol_views,
+            "video_3s_views": vid_3s,
+            "video_30s_complete": vid_30s,
+            "avg_video_watch_sec": round((vid_ms / 1000.0) / vid_3s, 1) if vid_3s > 0 else 0,
+            "engagements": eng,
+            "page_visits": visits,
+            "post_clicks": clicks,
+            "link_clicks": link_clicks,
+            "read_more_photo_clicks": other_clicks,
+            "inbox_active_threads": inbox,
+            "new_messaging_customers": new_conv,
+            "net_follows": fol_new - fol_un,
+            "posted_last_7d": posted_7d,
+            "analyzed_posts_count": len(unified_posts),
+        },
+        "voices": voices,
+        "top_winning_posts": top_winners,
+        "underperforming_posts": bottom_flops,
+        "customer_questions": [{"author": q.get("author"), "text": q.get("text"), "channel": q.get("channel_name")} for q in plat_questions],
+        "question_topics": perf.get("top_question_topics") or [],
+        "hot_threads_in_niche": [{"author": h.get("author_handle"), "keyword": h.get("keyword_matched"), "text": str(h.get("content") or "")[:150]} for h in hot_threads],
+        "platform_skills": plat_skills,
+    }
+
+
+def _make_strategy_scope_key(profile_id: str, platform_name: str, channel_id: str, days: int) -> str:
+    p = "all" if (not profile_id or profile_id == "all") else profile_id.strip()
+    pl = (platform_name or "fb").strip().lower()
+    ch = (channel_id or "").strip()
+    return f"{p}|{pl}|{ch}|{int(days or 14)}"
+
+
+def get_ai_platform_strategy_digests(
+    profile_id: str = "",
+    platform_name: str = "",
+    channel_id: str = "",
+    days: int = 14,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Read stored AI-authored platform strategy digests for the requested project/platform/channel scope."""
+    p_norm = "all" if (not profile_id or profile_id == "all") else profile_id.strip()
+    w_days = max(7, min(int(days or 14), 56))
+    target_plats = [platform_name.strip().lower()] if (platform_name or "").strip() else ["fb", "threads", "tiktok"]
+
+    digests: dict[str, Any] = {}
+    with get_db(db_path) as db:
+        for pl in target_plats:
+            skey = _make_strategy_scope_key(p_norm, pl, channel_id if platform_name else "", w_days)
+            row = db.execute("SELECT * FROM ai_strategy_digests WHERE scope_key=?", (skey,)).fetchone()
+            if not row and channel_id:
+                fallback_key = _make_strategy_scope_key(p_norm, pl, "", w_days)
+                row = db.execute("SELECT * FROM ai_strategy_digests WHERE scope_key=?", (fallback_key,)).fetchone()
+            if not row:
+                # Also accept any recent digest for same (profile_id, platform) if window_days differs
+                row = db.execute(
+                    "SELECT * FROM ai_strategy_digests WHERE profile_id=? AND platform=? AND channel_id=? ORDER BY updated_at DESC LIMIT 1",
+                    (p_norm, pl, channel_id if platform_name else ""),
+                ).fetchone()
+            if row:
+                try:
+                    d_obj = json.loads(row["digest_json"] or "{}")
+                except Exception:
+                    d_obj = {}
+                digests[pl] = {
+                    "id": row["id"],
+                    "scope_key": row["scope_key"],
+                    "profile_id": row["profile_id"],
+                    "platform": row["platform"],
+                    "channel_id": row["channel_id"],
+                    "window_days": row["window_days"],
+                    "model_used": row["model_used"],
+                    "updated_by": row["updated_by"],
+                    "updated_at": row["updated_at"],
+                    "digest": d_obj,
+                }
+    ai_cfg = get_gemini_ai_config(db_path=db_path)
+    return {
+        "ok": True,
+        "profile_id": p_norm,
+        "window_days": w_days,
+        "ai_ready": ai_cfg.get("has_key", False),
+        "ai_provider": ai_cfg.get("provider", "none"),
+        "ai_model": ai_cfg.get("active_model", ""),
+        "digests": digests,
+    }
+
+
+def save_ai_platform_strategy_digest(
+    profile_id: str,
+    platform_name: str,
+    digest: dict[str, Any],
+    channel_id: str = "",
+    days: int = 14,
+    model_used: str = "anti_mcp",
+    evidence: dict[str, Any] | None = None,
+    updated_by: str = "ai",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Persist a structured AI strategy digest (from LLM API or Anti MCP agent) into `ai_strategy_digests`."""
+    p_norm = "all" if (not profile_id or profile_id == "all") else profile_id.strip()
+    pl = (platform_name or "fb").strip().lower()
+    w_days = max(7, min(int(days or 14), 56))
+    skey = _make_strategy_scope_key(p_norm, pl, channel_id, w_days)
+    now = _now()
+    rec_id = f"aidig_{uuid.uuid4().hex[:10]}"
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO ai_strategy_digests(id, scope_key, profile_id, platform, channel_id, window_days, model_used, evidence_json, digest_json, updated_by, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(scope_key) DO UPDATE SET
+                model_used=excluded.model_used,
+                evidence_json=excluded.evidence_json,
+                digest_json=excluded.digest_json,
+                updated_by=excluded.updated_by,
+                updated_at=excluded.updated_at
+            """,
+            (
+                rec_id,
+                skey,
+                p_norm,
+                pl,
+                (channel_id or "").strip(),
+                w_days,
+                model_used,
+                json.dumps(evidence or {}, ensure_ascii=False),
+                json.dumps(digest or {}, ensure_ascii=False),
+                updated_by,
+                now,
+            ),
+        )
+    return get_ai_platform_strategy_digests(profile_id=p_norm, platform_name=pl, channel_id=channel_id, days=w_days, db_path=db_path)
+
+
+def generate_ai_platform_strategy(
+    profile_id: str = "",
+    platform_name: str = "fb",
+    channel_id: str = "",
+    days: int = 14,
+    append_to_skill: bool = False,
+    updated_by: str = "ai",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Invoke a REAL LLM (DeepSeek / Gemini / OpenAI) on 100% verified platform metrics, winning/flop posts,
+    real customer questions, and project Brand Voice to produce a platform-specific Content Strategy Digest.
+    NEVER fabricates numbers or guesses blindly.
+    """
+    pl = (platform_name or "fb").strip().lower()
+    p_norm = "all" if (not profile_id or profile_id == "all") else profile_id.strip()
+    if p_norm != "all":
+        p_norm = get_profile(p_norm, db_path=db_path)["id"]
+    w_days = max(7, min(int(days or 14), 56))
+
+    evidence = _build_platform_evidence_bundle(
+        profile_id=p_norm,
+        platform_name=pl,
+        channel_id=channel_id,
+        days=w_days,
+        db_path=db_path,
+    )
+    plat_rules = _PLATFORM_ALGORITHM_RULES.get(pl, _PLATFORM_ALGORITHM_RULES["fb"])
+    plat_label = {"fb": "Facebook Fanpage & Reels", "threads": "Threads (@account)", "tiktok": "TikTok Short Video", "ig": "Instagram"}.get(pl, pl.upper())
+
+    sys_prompt = (
+        "Bạn là Giám đốc Chiến lược Nội dung (Head of Content Strategy) thực chiến cho chuỗi Dược mỹ phẩm / Nhà thuốc / Phòng khám Da liễu tại Việt Nam.\n"
+        "NGUYÊN TẮC CỐT TỬ (KHÔNG ĐOÁN MÒ):\n"
+        "1. Mọi nhận định BẮT BUỘC phải trích dẫn đúng con số thật, tên bài viết thật hoặc câu hỏi thật của khách hàng có trong JSON dữ liệu đầu vào.\n"
+        "2. Nếu một chỉ số trong dữ liệu bằng 0 hoặc chưa cào (ví dụ TikTok/Threads chưa có số view chi tiết từng bài), PHẢI nói thẳng là 'chưa có dữ liệu đo lường view chi tiết' và phân tích dựa trên nội dung bài đã đăng / câu hỏi khách hàng / Hot Threads thật — TUYỆT ĐỐI KHÔNG BỊA SỐ.\n"
+        f"3. Phân tích ĐÚNG ĐẶC THÙ NỀN TẢNG [{plat_label}] — không bao giờ dùng chung công thức của Facebook áp sang Threads hay TikTok:\n"
+        f"{plat_rules}\n"
+        "4. Trả về ĐÚNG 1 JSON hợp lệ (không markdown bọc ngoài nếu không cần) theo schema yêu cầu."
+    )
+
+    user_prompt = (
+        f"Hãy phân tích dữ liệu thật {w_days} ngày qua của nền tảng [{plat_label}] và trả về JSON theo đúng cấu trúc sau:\n"
+        "{\n"
+        '  "executive_verdict": "1-2 câu chẩn đoán sắc bén nhất về tình trạng hiện tại của nền tảng này (trích dẫn số liệu thật Organic vs Ads, giữ chân, inbox hoặc nhịp đăng)",\n'
+        '  "winning_formula": "Đúc kết công thức vì sao các bài Top đang thắng (hoặc đánh giá các bài/chuỗi đã đăng) gắn với đặc thù thuật toán nền tảng này",\n'
+        '  "weakness_to_fix": "Điểm nghẽn lớn nhất cần chấn chỉnh ngay (bài flop, lệ thuộc Ads, kênh bỏ trống lịch, thiếu Token hoặc Hook yếu)",\n'
+        '  "voice_and_format_rule": "Chỉ dẫn cụ thể về Giọng văn (Brand Voice / Persona) & Định dạng riêng cho nền tảng này (khác biệt rõ với nền tảng khác)",\n'
+        '  "action_plan": [\n'
+        '    "Hành động 1 cụ thể cho đội Content tuần này (kèm con số/bằng chứng)",\n'
+        '    "Hành động 2 cụ thể",\n'
+        '    "Hành động 3 cụ thể"\n'
+        "  ],\n"
+        '  "next_post_ideas": [\n'
+        '    {"hook": "Câu Hook mở đầu viết sẵn đúng giọng văn & đúng chuẩn nền tảng này", "format": "Định dạng (VD: Reels 25s / Chuỗi Thread 3 tầng / Đa ảnh 4 tấm / Clip TikTok POV)", "rationale": "Lý do đề xuất (bắt từ câu hỏi khách nào hoặc nhân bản từ bài thắng nào)"}\n'
+        "  ]\n"
+        "}\n"
+        "(Yêu cầu `next_post_ideas` có đúng 3 ý tưởng bài viết thực chiến).\n\n"
+        f"DỮ LIỆU THẬT TỪ SERVER ({plat_label}):\n"
+        f"{json.dumps(evidence, ensure_ascii=False)}"
+    )
+
+    raw_txt, model_tag = call_hub_llm(
+        system_prompt=sys_prompt,
+        user_prompt=user_prompt,
+        temperature=0.32,
+        max_tokens=1700,
+        json_mode=True,
+        db_path=db_path,
+    )
+    cleaned = raw_txt.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    start_brace = cleaned.find("{")
+    end_brace = cleaned.rfind("}")
+    if start_brace >= 0 and end_brace > start_brace:
+        cleaned = cleaned[start_brace : end_brace + 1]
+    parsed = json.loads(cleaned)
+    if not isinstance(parsed, dict):
+        raise ValueError("AI trả về định dạng không phải JSON object.")
+
+    saved = save_ai_platform_strategy_digest(
+        profile_id=p_norm,
+        platform_name=pl,
+        digest=parsed,
+        channel_id=channel_id,
+        days=w_days,
+        model_used=model_tag,
+        evidence=evidence,
+        updated_by=updated_by,
+        db_path=db_path,
+    )
+
+    if append_to_skill:
+        skills = list_platform_skills(platform_name=pl, db_path=db_path)
+        if skills:
+            sk = skills[0]
+            bullet = f"- [{dt.date.today().isoformat()} · {model_tag}] {parsed.get('executive_verdict','')} | Công thức: {parsed.get('winning_formula','')}"
+            upsert_platform_skill(
+                skill_id=sk["id"],
+                daily_learnings=bullet[:600],
+                append_daily=True,
+                overwrite_core=False,
+                change_note=f"AI Strategy Digest ({plat_label})",
+                updated_by=updated_by,
+                db_path=db_path,
+            )
+
+    return {
+        "ok": True,
+        "platform": pl,
+        "profile_id": p_norm,
+        "model_used": model_tag,
+        "digest": (saved.get("digests") or {}).get(pl),
+    }
 
 
 def _resolve_threads_channels_for_profile(prof: dict[str, Any]) -> list[dict[str, Any]]:
