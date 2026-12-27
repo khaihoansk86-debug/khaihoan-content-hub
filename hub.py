@@ -7967,7 +7967,7 @@ def generate_ai_comment_reply(comment_id: str, db_path: Path = DB_PATH) -> dict[
 
 def sync_facebook_comments_via_graph_api(
     profile_id: str = "",
-    posts_per_page: int = 10,
+    posts_per_page: int = 25,
     max_pages: int = 20,
     auto_hide_phones: bool = True,
     db_path: Path = DB_PATH,
@@ -8012,7 +8012,7 @@ def sync_facebook_comments_via_graph_api(
     auto_hidden_phones = 0
     pages_synced = 0
     errors: list[dict[str, str]] = []
-    limit_n = max(1, min(int(posts_per_page or 10), 20))
+    limit_n = max(1, min(int(posts_per_page or 25), 40))
     by_proj_items: dict[str, list[dict[str, Any]]] = {}
     seen_ext_cids: set[str] = set()
 
