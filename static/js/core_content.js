@@ -168,12 +168,26 @@ const $ = id => document.getElementById(id);
       return String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
     }
 
+    let _LOAD_DATA_INFLIGHT = false;
+    let _SSE_RELOAD_TIMER = null;
+    window.scheduleSseReload = function(delayMs = 1200) {
+      if (!CURRENT_USER) return;
+      clearTimeout(_SSE_RELOAD_TIMER);
+      _SSE_RELOAD_TIMER = setTimeout(() => {
+        if (CURRENT_USER) loadData({ fromSse: true });
+      }, delayMs);
+    };
+
     async function loadData(opts = {}) {
+      if (opts.fromSse && _LOAD_DATA_INFLIGHT) return;
+      _LOAD_DATA_INFLIGHT = true;
       try {
         STATE = await req('/api/state?_t=' + Date.now());
       } catch (_) {
+        _LOAD_DATA_INFLIGHT = false;
         return;
       }
+      _LOAD_DATA_INFLIGHT = false;
       CURRENT_USER = STATE.user || CURRENT_USER;
       hideLoginOverlay();
       applyRoleVisibility();
@@ -184,7 +198,14 @@ const $ = id => document.getElementById(id);
         activeEl &&
         ['SELECT', 'INPUT', 'TEXTAREA'].includes(activeEl.tagName)
       );
-      if (!isInteractingWithControl) {
+      const isViewingNotes = Boolean(
+        opts.fromSse && (
+          CURRENT_PAGE === 'private_notes' ||
+          SHOP_SUBTAB === 'shop_notes' ||
+          (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN)
+        )
+      );
+      if (!isInteractingWithControl && !isViewingNotes) {
         renderCurrentPage();
       }
       renderProfilesDrawer();
@@ -262,10 +283,10 @@ const $ = id => document.getElementById(id);
 
     function setupSSE() {
       const es = new EventSource('/api/events');
-      es.addEventListener('posts_updated', () => { if (CURRENT_USER) loadData({ fromSse: true }); });
-      es.addEventListener('profiles_updated', () => { if (CURRENT_USER) loadData({ fromSse: true }); });
-      es.addEventListener('message_created', () => { if (CURRENT_USER) loadData({ fromSse: true }); });
-      es.addEventListener('dev_updated', () => { if (CURRENT_USER) loadData({ fromSse: true }); });
+      es.addEventListener('posts_updated', () => scheduleSseReload(1000));
+      es.addEventListener('profiles_updated', () => scheduleSseReload(1200));
+      es.addEventListener('message_created', () => scheduleSseReload(1200));
+      es.addEventListener('dev_updated', () => scheduleSseReload(1200));
       es.addEventListener('operation_updated', () => {
         if (CURRENT_USER && CURRENT_PAGE === 'operation') renderOperationHubView();
         if (CURRENT_USER && CURRENT_PAGE === 'shopee' && typeof renderShopeeWorkspaceView === 'function') renderShopeeWorkspaceView();
@@ -274,12 +295,19 @@ const $ = id => document.getElementById(id);
         if (!CURRENT_USER) return;
         // Only re-render page on device heartbeats when viewing Fleet or Home; otherwise skip full DOM rebuild so open dropdowns/trees never flicker
         if (CURRENT_PAGE === 'fleet' || CURRENT_PAGE === 'home') {
-          loadData({ fromSse: true });
+          scheduleSseReload(2000);
         }
       });
-      es.addEventListener('skills_updated', () => { if (CURRENT_USER) loadData({ fromSse: true }); });
+      es.addEventListener('skills_updated', () => scheduleSseReload(1500));
       es.addEventListener('notes_updated', () => {
-        if (CURRENT_USER && SHOP_SUBTAB === 'shop_notes') renderCurrentPage();
+        if (!CURRENT_USER) return;
+        // Never yank or overwrite notes while user has the note drawer open or is editing
+        if (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN) return;
+        if (SHOP_SUBTAB === 'shop_notes' && typeof renderNotesWorkspace === 'function') {
+          renderNotesWorkspace('shop', CURRENT_PAGE);
+        } else if (CURRENT_PAGE === 'private_notes' && typeof renderNotesWorkspace === 'function') {
+          renderNotesWorkspace('personal', '');
+        }
       });
       es.addEventListener('comment_created', ev => {
         if (!ACTIVE_DOC_ID) return;
@@ -297,17 +325,17 @@ const $ = id => document.getElementById(id);
         } catch (_) {
           toast('🔔 Có comment Threads mới vừa đổ về Radar!');
         }
-        loadData();
+        scheduleSseReload(1200);
         if (SHOP_SUBTAB === 'mod_threads') loadThreadsCommentsForShop(CURRENT_PAGE);
       });
       es.addEventListener('threads_comments_updated', () => {
         if (!CURRENT_USER) return;
-        loadData();
+        scheduleSseReload(1500);
         if (SHOP_SUBTAB === 'mod_threads') loadThreadsCommentsForShop(CURRENT_PAGE);
       });
       es.addEventListener('fb_comments_updated', () => {
         if (!CURRENT_USER) return;
-        loadData();
+        scheduleSseReload(1500);
         if (SHOP_SUBTAB === 'mod_fb') loadFbCommentsForShop(CURRENT_PAGE, true);
       });
     }

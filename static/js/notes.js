@@ -71,21 +71,57 @@
       return html || '<div style="color:var(--text-dim);font-size:13px;">Chưa có nội dung. Bấm <b>✏️ Sửa</b> để bắt đầu viết.</div>';
     }
 
-    async function renderNotesWorkspace(scope, profileId) {
+    let _NOTES_REQ_SEQ = 0;
+    const _NOTES_MEM_CACHE = {};
+
+    function _isStillOnNotesTab(scope, profileId) {
+      if (scope === 'personal') return CURRENT_PAGE === 'private_notes';
+      return SHOP_SUBTAB === 'shop_notes' && CURRENT_PAGE === (profileId || '');
+    }
+
+    async function renderNotesWorkspace(scope, profileId, opts = {}) {
       NOTES_CTX = { scope, profileId: profileId || '' };
       const mount = $('dbViewMount');
-      try {
-        const qs = scope === 'shop' ? `scope=shop&profile_id=${encodeURIComponent(profileId)}` : 'scope=personal';
-        const res = await req('/api/notes?' + qs);
-        NOTES_CACHE = res.notes || [];
-        if (scope === 'personal') $('countPersonalNotes').textContent = NOTES_CACHE.length;
+      if (!mount) return;
+      const cacheKey = `${scope}:${profileId || ''}`;
+      const mySeq = ++_NOTES_REQ_SEQ;
+
+      // Instant render from memory cache (0ms response, no laggy flash)
+      if (Array.isArray(_NOTES_MEM_CACHE[cacheKey])) {
+        NOTES_CACHE = _NOTES_MEM_CACHE[cacheKey];
         if (!NOTES_CACHE.some(n => n.id === ACTIVE_NOTE_ID)) {
           ACTIVE_NOTE_ID = null;
           NOTE_PEEK_OPEN = false;
         }
         drawNotesSplitUI(mount);
+      } else {
+        mount.innerHTML = `<div style="padding:28px;text-align:center;color:var(--text-dim);font-size:13px;">Đang tải ghi chú...</div>`;
+      }
+
+      try {
+        const qs = scope === 'shop' ? `scope=shop&profile_id=${encodeURIComponent(profileId)}` : 'scope=personal';
+        const res = await req('/api/notes?' + qs);
+        // Guard against stale async response if user already switched tabs or triggered a newer load
+        if (mySeq !== _NOTES_REQ_SEQ || !_isStillOnNotesTab(scope, profileId)) return;
+        const freshNotes = res.notes || [];
+        const prevSig = JSON.stringify(_NOTES_MEM_CACHE[cacheKey] || null);
+        const nextSig = JSON.stringify(freshNotes);
+        _NOTES_MEM_CACHE[cacheKey] = freshNotes;
+        NOTES_CACHE = freshNotes;
+        if (scope === 'personal' && $('countPersonalNotes')) $('countPersonalNotes').textContent = NOTES_CACHE.length;
+        if (!NOTES_CACHE.some(n => n.id === ACTIVE_NOTE_ID)) {
+          ACTIVE_NOTE_ID = null;
+          NOTE_PEEK_OPEN = false;
+        }
+        // Only redraw if data changed or forced (avoids resetting scroll/focus)
+        if (opts.force || prevSig !== nextSig) {
+          drawNotesSplitUI(mount);
+        }
       } catch (e) {
-        mount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
+        if (mySeq !== _NOTES_REQ_SEQ || !_isStillOnNotesTab(scope, profileId)) return;
+        if (!Array.isArray(_NOTES_MEM_CACHE[cacheKey])) {
+          mount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
+        }
       }
     }
 
