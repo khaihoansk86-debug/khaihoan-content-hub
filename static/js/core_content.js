@@ -1220,8 +1220,13 @@ const $ = id => document.getElementById(id);
       }
     }
 
+    let SHOP_PLAN_VIEW = 'month'; // 'month' | 'week' | 'matrix'
     let SHOP_PLAN_WEEK_OFFSET = 0;
     let SHOP_PLAN_SELECTED_DATE = '';
+    window.setShopPlanView = v => {
+      SHOP_PLAN_VIEW = v || 'month';
+      renderCurrentPage();
+    };
     window.shiftShopPlanWeek = delta => {
       SHOP_PLAN_WEEK_OFFSET = delta === 0 ? 0 : SHOP_PLAN_WEEK_OFFSET + delta;
       renderCurrentPage();
@@ -1232,10 +1237,101 @@ const $ = id => document.getElementById(id);
       SHOP_PLAN_SELECTED_DATE = '';
       renderCurrentPage();
     };
+    window.setShopPlanChannel = cid => {
+      ACTIVE_CHANNEL_ID = cid || '';
+      renderCurrentPage();
+    };
     window.selectShopPlanDay = ds => {
       SHOP_PLAN_SELECTED_DATE = (SHOP_PLAN_SELECTED_DATE === ds) ? '' : ds;
       renderCurrentPage();
     };
+
+    function _renderMetaWeekCalendarHtml(posts, chNameMap, pMap, weekOffset) {
+      const todayStr = getLocalDateStr();
+      const base = new Date();
+      const dow = (base.getDay() + 6) % 7;
+      const monday = new Date(base.getFullYear(), base.getMonth(), base.getDate() - dow + (weekOffset * 7));
+      const dayNames = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ Nhật'];
+      const days = [];
+      for (let i = 0; i < 7; i++) {
+        const d = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+        const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        days.push({ ds, dayName: dayNames[i], dayNum: d.getDate(), monthNum: d.getMonth() + 1, isToday: ds === todayStr });
+      }
+      const statusBorder = st => st === 'posted' ? '#10b981' : (st === 'approved' ? '#3b82f6' : (st === 'review' ? '#f59e0b' : '#64748b'));
+      const statusLabel = st => (STATUS_MAP[st] || {}).label || st;
+      const rangeLabel = `${String(days[0].dayNum).padStart(2, '0')}/${String(days[0].monthNum).padStart(2, '0')} – ${String(days[6].dayNum).padStart(2, '0')}/${String(days[6].monthNum).padStart(2, '0')}/${monday.getFullYear()}`;
+
+      const colsHtml = days.map(d => {
+        const dayPosts = posts.filter(p => p.scheduled_date === d.ds)
+          .sort((a, b) => (a.scheduled_time || '09:00').localeCompare(b.scheduled_time || '09:00'));
+        const cardsHtml = dayPosts.map(p => {
+          const chName = chNameMap[p.channel_id] || (pMap[p.profile_id] || {}).name || p.platform.toUpperCase();
+          const thumb = p.image_path ? resolveMediaUrl(p.image_path) : '';
+          const bd = statusBorder(p.status);
+          const cleanTitle = (p.title || p.caption || 'Chưa có tiêu đề').replace(/^\[[^\]]+\]\s*/, '');
+          return `
+            <div draggable="true"
+                 ondragstart="DRAGGED_POST_ID='${esc(p.id)}'; event.dataTransfer.setData('text/plain', '${esc(p.id)}');"
+                 onclick="openSidePeek('${esc(p.id)}')"
+                 title="${esc((p.scheduled_time || '09:00') + ' · ' + chName + ' · ' + cleanTitle)}"
+                 style="background:#151823;border:1px solid var(--border);border-left:3px solid ${bd};border-radius:8px;padding:7px 8px;cursor:pointer;display:flex;flex-direction:column;gap:5px;transition:border-color .15s;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
+                <span style="font-size:11px;font-weight:700;color:var(--text);">${esc(p.scheduled_time || '09:00')}</span>
+                <span class="pill ${esc(p.platform)}" style="padding:1px 5px;font-size:9px;">${esc((p.platform || '').toUpperCase())}</span>
+              </div>
+              <div style="font-size:10.5px;color:#93c5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(_compactChannelName(chName, 22))}</div>
+              ${thumb ? `<img src="${thumb}" alt="" style="width:100%;height:68px;object-fit:cover;border-radius:5px;border:1px solid rgba(255,255,255,0.06);">` : ''}
+              <div style="font-size:11.5px;color:var(--text);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${esc(cleanTitle)}</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--text-dim);">
+                <span>${esc(statusLabel(p.status))}</span>
+                ${p.ref_code ? `<span style="font-family:ui-monospace,monospace;color:#93c5fd;">#${esc(p.ref_code)}</span>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div style="display:flex;flex-direction:column;min-height:460px;background:${d.isToday ? 'rgba(59,130,246,0.05)' : '#10121b'};border-right:1px solid var(--border);"
+               ondragover="event.preventDefault(); event.currentTarget.classList.add('drag-over');"
+               ondragleave="event.currentTarget.classList.remove('drag-over');"
+               ondrop="onCalCellDrop(event, '${d.ds}')">
+            <div style="padding:9px 8px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;background:${d.isToday ? 'rgba(59,130,246,0.12)' : 'rgba(255,255,255,0.02)'};">
+              <div>
+                <div style="font-size:10.5px;font-weight:600;color:${d.isToday ? '#93c5fd' : 'var(--text-dim)'};text-transform:uppercase;">${d.dayName}</div>
+                <div style="font-size:15px;font-weight:800;color:${d.isToday ? '#60a5fa' : 'var(--text)'};">${d.dayNum}<span style="font-size:11px;font-weight:500;color:var(--text-dim);">/${d.monthNum}</span></div>
+              </div>
+              <div style="display:flex;align-items:center;gap:4px;">
+                ${dayPosts.length ? `<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,0.07);color:var(--text-muted);">${dayPosts.length}</span>` : ''}
+                <button type="button" class="cal-add-btn" style="opacity:1;" title="Tạo bài cho ngày ${d.ds}" onclick="createNewPostForDate('${d.ds}')"><i data-lucide="plus" style="width:12px;height:12px;"></i></button>
+              </div>
+            </div>
+            <div style="padding:7px 6px;display:flex;flex-direction:column;gap:7px;flex:1;">
+              ${cardsHtml || `<div style="margin:auto;font-size:11px;color:var(--text-dim);opacity:0.45;text-align:center;padding:20px 6px;">Chưa có lịch</div>`}
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="notion-cal-wrap" style="overflow:hidden;">
+          <div class="cal-top">
+            <div style="display:flex;align-items:center;gap:6px;">
+              <button type="button" class="btn-notion" onclick="shiftShopPlanWeek(-1)"><i data-lucide="chevron-left"></i></button>
+              <strong style="font-size:14px;min-width:155px;text-align:center;">Tuần ${rangeLabel}</strong>
+              <button type="button" class="btn-notion" onclick="shiftShopPlanWeek(1)"><i data-lucide="chevron-right"></i></button>
+              <button type="button" class="btn-notion" onclick="shiftShopPlanWeek(0)" style="margin-left:4px;">Tuần này</button>
+            </div>
+            <span style="font-size:11.5px;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
+              <i data-lucide="move" style="width:13px;height:13px;"></i> Kéo thả thẻ bài sang cột ngày khác để đổi lịch
+            </span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(7, minmax(150px, 1fr));overflow-x:auto;">
+            ${colsHtml}
+          </div>
+        </div>
+      `;
+    }
 
     function renderShopPlanMatrixView(shop, shopPosts) {
       const mount = $('dbViewMount');
@@ -1243,8 +1339,83 @@ const $ = id => document.getElementById(id);
       const activeChs = (shop.channels || []).filter(c => c.active !== false);
       const plat = ACTIVE_PLATFORM_GROUP || '';
       const chs = activeChs.filter(c => !plat || c.platform === plat);
-      const platPosts = shopPosts.filter(p => !plat || p.platform === plat);
+      let platPosts = shopPosts.filter(p => !plat || p.platform === plat);
+      if (ACTIVE_CHANNEL_ID) {
+        const selCh = activeChs.find(c => c.id === ACTIVE_CHANNEL_ID);
+        if (selCh) {
+          const samePlatCnt = activeChs.filter(c => c.platform === selCh.platform).length;
+          platPosts = platPosts.filter(p => samePlatCnt <= 1
+            ? (p.channel_id === selCh.id || (!p.channel_id && p.platform === selCh.platform))
+            : (p.channel_id === selCh.id));
+        }
+      }
+      const chNameMap = Object.fromEntries(activeChs.map(c => [c.id, c.name]));
 
+      const platPills = [
+        { id: '', label: 'Tất cả' },
+        { id: 'fb', label: '📘 Facebook' },
+        { id: 'threads', label: '🧵 Threads' },
+        { id: 'tiktok', label: '🎬 TikTok' },
+      ].filter(x => !x.id || activeChs.some(c => c.platform === x.id)).map(x => `
+        <button type="button" class="btn-notion ${plat === x.id ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setShopPlanPlat('${x.id}')">${x.label}</button>
+      `).join('');
+
+      const chSelectHtml = chs.length > 1 ? `
+        <select class="filter-select" style="padding:4px 8px;font-size:11.5px;max-width:210px;" onchange="setShopPlanChannel(this.value)">
+          <option value="">Tất cả kênh (${chs.length})</option>
+          ${chs.map(c => `<option value="${esc(c.id)}" ${ACTIVE_CHANNEL_ID === c.id ? 'selected' : ''}>${esc(_compactChannelName(c.name, 28))}</option>`).join('')}
+        </select>
+      ` : '';
+
+      const viewToggleHtml = `
+        <div class="db-tabs-capsule" style="padding:2px;">
+          <div class="db-tab ${SHOP_PLAN_VIEW === 'month' ? 'active' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setShopPlanView('month')">
+            <i data-lucide="calendar-days" style="width:13px;height:13px;"></i> Lịch Tháng
+          </div>
+          <div class="db-tab ${SHOP_PLAN_VIEW === 'week' ? 'active' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setShopPlanView('week')">
+            <i data-lucide="columns-3" style="width:13px;height:13px;"></i> Lịch Tuần (Meta)
+          </div>
+          <div class="db-tab ${SHOP_PLAN_VIEW === 'matrix' ? 'active' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setShopPlanView('matrix')">
+            <i data-lucide="table-2" style="width:13px;height:13px;"></i> Ma trận Page
+          </div>
+        </div>
+      `;
+
+      const topBarHtml = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            ${platPills}
+            ${chSelectHtml}
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            ${viewToggleHtml}
+            <button type="button" class="btn-notion primary" style="padding:5px 11px;font-size:11.5px;" onclick="createNewPostForDate(getLocalDateStr())">
+              <i data-lucide="plus" style="width:13px;height:13px;"></i> Lên lịch bài mới
+            </button>
+          </div>
+        </div>
+      `;
+
+      // MODE 1: MONTH CALENDAR (GOOGLE CALENDAR / META BUSINESS SUITE STYLE)
+      if (SHOP_PLAN_VIEW === 'month') {
+        mount.innerHTML = `<div style="display:flex;flex-direction:column;gap:12px;">${topBarHtml}<div id="shopPlanCalMount"></div></div>`;
+        renderCalendarView($('shopPlanCalMount'), platPosts, { [shop.id]: shop });
+        return;
+      }
+
+      // MODE 2: WEEK PLANNER (META BUSINESS SUITE 7-COLUMN WEEK VIEW)
+      if (SHOP_PLAN_VIEW === 'week') {
+        mount.innerHTML = `
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            ${topBarHtml}
+            ${_renderMetaWeekCalendarHtml(platPosts, chNameMap, { [shop.id]: shop }, SHOP_PLAN_WEEK_OFFSET)}
+          </div>
+        `;
+        refreshIcons();
+        return;
+      }
+
+      // MODE 3: PAGE x 7-DAY MATRIX VIEW
       const todayStr = getLocalDateStr();
       const base = new Date();
       const dow = (base.getDay() + 6) % 7;
@@ -1256,15 +1427,6 @@ const $ = id => document.getElementById(id);
         const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
         days.push({ ds, label: `${dayNames[i]} ${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`, isToday: ds === todayStr });
       }
-
-      const platPills = [
-        { id: '', label: 'Tất cả' },
-        { id: 'fb', label: '📘 Facebook' },
-        { id: 'threads', label: '🧵 Threads' },
-        { id: 'tiktok', label: '🎬 TikTok' },
-      ].filter(x => !x.id || activeChs.some(c => c.platform === x.id)).map(x => `
-        <button type="button" class="btn-notion ${plat === x.id ? 'primary' : ''}" style="padding:3px 9px;font-size:11.5px;" onclick="setShopPlanPlat('${x.id}')">${x.label}</button>
-      `).join('');
 
       const statusBadge = st => {
         if (st === 'posted') return { bg: 'rgba(16,185,129,0.16)', fg: '#6ee7b7', bd: 'rgba(16,185,129,0.35)', icon: '🚀' };
@@ -1290,20 +1452,16 @@ const $ = id => document.getElementById(id);
 
       const listPosts = (SHOP_PLAN_SELECTED_DATE ? platPosts.filter(p => p.scheduled_date === SHOP_PLAN_SELECTED_DATE) : platPosts)
         .slice().sort((a, b) => `${a.scheduled_date || ''} ${a.scheduled_time || ''}`.localeCompare(`${b.scheduled_date || ''} ${b.scheduled_time || ''}`));
-      const chNameMap = Object.fromEntries(activeChs.map(c => [c.id, c.name]));
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:12px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">${platPills}</div>
-            <div style="display:flex;gap:5px;align-items:center;">
-              ${SHOP_PLAN_SELECTED_DATE ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#93c5fd;" onclick="selectShopPlanDay('')">Ngày ${esc(SHOP_PLAN_SELECTED_DATE)} ✕</button>` : ''}
-              <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(-1)">‹ Tuần trước</button>
-              <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(0)">Tuần này</button>
-              <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(1)">Tuần sau ›</button>
-            </div>
+          ${topBarHtml}
+          <div style="display:flex;justify-content:flex-end;gap:5px;align-items:center;">
+            ${SHOP_PLAN_SELECTED_DATE ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#93c5fd;" onclick="selectShopPlanDay('')">Ngày ${esc(SHOP_PLAN_SELECTED_DATE)} ✕</button>` : ''}
+            <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(-1)">‹ Tuần trước</button>
+            <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(0)">Tuần này</button>
+            <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(1)">Tuần sau ›</button>
           </div>
-
           <div class="notion-table-wrap" style="overflow-x:auto;">
             <table class="notion-table ov-compact-table" style="width:100%;">
               <thead>
@@ -1315,7 +1473,6 @@ const $ = id => document.getElementById(id);
               <tbody>${rowsHtml}</tbody>
             </table>
           </div>
-
           <div class="notion-table-wrap">
             <table class="notion-table">
               <thead>
@@ -6044,24 +6201,36 @@ const $ = id => document.getElementById(id);
       });
       CAL_LAST_BY_DATE = byDate;
 
+      const statusBarColor = st => st === 'posted' ? '#10b981' : (st === 'approved' ? '#3b82f6' : (st === 'review' ? '#f59e0b' : '#64748b'));
+      const chMap = {};
+      Object.values(pMap || {}).forEach(pr => {
+        (pr.channels || []).forEach(c => { chMap[c.id] = c.name; });
+      });
+
       const todayStr = getLocalDateStr();
       let cells = '';
       for (let i = 0; i < startOffset; i++) cells += `<div class="cal-cell other-month"></div>`;
       for (let d = 1; d <= daysInMonth; d++) {
         const dStr = `${CAL_YEAR}-${String(CAL_MONTH + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-        const dayPosts = byDate[dStr] || [];
+        const dayPosts = (byDate[dStr] || []).slice().sort((a, b) => (a.scheduled_time || '09:00').localeCompare(b.scheduled_time || '09:00'));
         const isToday = dStr === todayStr;
 
-        const itemsHtml = dayPosts.slice(0, 3).map(p => `
+        const itemsHtml = dayPosts.slice(0, 4).map(p => {
+          const chLbl = chMap[p.channel_id] || (pMap[p.profile_id] || {}).name || '';
+          const cleanTitle = (p.title || p.caption || chLbl || 'Bài viết').replace(/^\[[^\]]+\]\s*/, '');
+          const bd = statusBarColor(p.status);
+          return `
           <div class="cal-item" draggable="true"
+               style="border-left:3px solid ${bd};padding-left:6px;"
                ondragstart="DRAGGED_POST_ID='${p.id}'; event.dataTransfer.setData('text/plain', '${p.id}');"
                onclick="openSidePeek('${p.id}')"
-               title="${esc(p.title || (pMap[p.profile_id]||{}).name || 'Bài viết')} (Kéo thả sang ngày khác để đổi lịch)">
-            <span class="pill ${p.platform}" style="padding:1px 4px;font-size:9px;flex-shrink:0;">${p.platform.toUpperCase()}</span>
-            ${p.ref_code ? `<span style="font-family:ui-monospace,monospace;font-size:10px;color:#93c5fd;font-weight:700;flex-shrink:0;">#${esc(p.ref_code)}</span>` : ''}
-            <span class="cal-item-text">${esc(p.title || (pMap[p.profile_id]||{}).name || 'Bài viết')}</span>
+               title="${esc((p.scheduled_time || '09:00') + ' · ' + chLbl + ' · ' + cleanTitle)} (Kéo thả sang ngày khác để đổi lịch)">
+            <span style="font-size:10px;font-weight:700;color:#93c5fd;flex-shrink:0;">${esc((p.scheduled_time || '09:00').slice(0, 5))}</span>
+            <span class="pill ${p.platform}" style="padding:1px 4px;font-size:8.5px;flex-shrink:0;">${p.platform.toUpperCase()}</span>
+            <span class="cal-item-text">${esc(cleanTitle)}</span>
           </div>
-        `).join('') + (dayPosts.length > 3 ? `<div class="cal-more" title="Xem toàn bộ bài viết ngày ${dStr}" onclick="openDayPostsModal('${dStr}')">+${dayPosts.length - 3} bài nữa</div>` : '');
+        `;
+        }).join('') + (dayPosts.length > 4 ? `<div class="cal-more" title="Xem toàn bộ bài viết ngày ${dStr}" onclick="openDayPostsModal('${dStr}')">+${dayPosts.length - 4} bài nữa</div>` : '');
 
         cells += `
           <div class="cal-cell ${isToday ? 'today' : ''}"
@@ -6069,7 +6238,7 @@ const $ = id => document.getElementById(id);
                ondragleave="event.currentTarget.classList.remove('drag-over');"
                ondrop="onCalCellDrop(event, '${dStr}')">
             <div class="cal-num">
-              <span>${d}</span>
+              <span style="${isToday ? 'display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:999px;background:#3b82f6;color:#fff;font-weight:700;' : ''}">${d}</span>
               <button class="cal-add-btn" title="Tạo bài viết mới cho ngày này" onclick="createNewPostForDate('${dStr}')">
                 <i data-lucide="plus" style="width:12px;height:12px;"></i>
               </button>
