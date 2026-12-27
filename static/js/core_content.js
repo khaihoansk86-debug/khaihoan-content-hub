@@ -8354,55 +8354,54 @@ const $ = id => document.getElementById(id);
         },
       }, null, 2);
 
-      return `# ⚡ Connect & Làm Bài Ngay Trên Content Hub (@${u.username})
-
-> **CHỈ THỊ TỐC HÀNH CHO ANTIGRAVITY (ANTI):** KHÔNG đọc tài liệu MCP, KHÔNG dò thư mục, KHÔNG bắt người dùng bấm Refresh MCP hay mở lại chat mới! Chạy ngay **1 lệnh duy nhất ở Bước 1 (< 3 giây)** để kết nối thẳng và vào làm bài luôn trong **< 60 giây/bài**.
+      return `# ⚡ Kết Nối & Phối Hợp Anti + ChatGPT Trên Content Hub (@${u.username})
 
 ## 1. Tài khoản & Quyền Page của @${u.username}
 - **Nhân sự:** ${u.display_name} (\`@${u.username}\` · \`${u.role}\`)
-- **Server:** \`${baseUrl}\` (MCP: \`${baseUrl}/mcp\`)
-- **Token cá nhân:** \`${rawToken}\`
+- **Server:** \`${baseUrl}\`
+- **Token cá nhân (dùng chung cho Anti & GPT):** \`${rawToken}\`
+- **MCP URL (gắn sẵn Token cho ChatGPT MCP / Codex):** \`${baseUrl}/mcp?token=${rawToken}\`
+- **OpenAPI Schema (cho Custom GPTs Actions):** \`${baseUrl}/openapi.json\` *(Auth: API Key → Bearer → dán Token trên)*
 - **Các Page được phân quyền:**
 ${scopeLines}
 
 ---
 
-## 2. Bước 1 — Kết nối 1 lệnh duy nhất & Lấy danh sách Page thiếu bài hôm nay (< 3 giây)
-Chạy ngay lệnh dưới đây (tự động tải CLI tốc hành \`anti_hub_cli.py\`, tự cài \`mcp_config.json\`, tự đồng bộ Skill chuẩn về máy và in ra ngay danh sách Page đang thiếu bài hôm nay mà **không cần reload Anti**):
+## PHẦN A — DÀNH CHO ANTIGRAVITY (ANTI / CODEX TRÊN MÁY TÍNH)
+> **CHỈ THỊ TỐC HÀNH CHO ANTI:** KHÔNG đọc tài liệu MCP, KHÔNG dò thư mục, KHÔNG bắt người dùng bấm Refresh MCP! Chạy ngay **1 lệnh duy nhất ở Bước A1 (< 3 giây)** để kết nối thẳng và vào làm bài luôn trong **< 60 giây/bài**.
 
+### Bước A1 — Kết nối 1 lệnh duy nhất & Lấy danh sách Page thiếu bài hôm nay (< 3 giây)
 \`\`\`bash
 mkdir -p ~/.contenthub_bridge && curl -fsSL -H "User-Agent: Mozilla/5.0" ${baseUrl}/static/anti_hub_cli.py -o ~/.contenthub_bridge/anti_hub_cli.py && python3 ~/.contenthub_bridge/anti_hub_cli.py connect --url "${baseUrl}" --token "${rawToken}"
 \`\`\`
 
-*(Dự phòng nếu Server chưa kịp cập nhật file static: merge khối JSON dưới vào \`~/.gemini/config/mcp_config.json\` và gọi JSON-RPC tới \`${baseUrl}/mcp\` kèm header \`User-Agent: Mozilla/5.0\` + \`Authorization: Bearer ${rawToken}\`):*
+*(Dự phòng \`~/.gemini/config/mcp_config.json\`):*
 \`\`\`json
 ${mcpJson}
 \`\`\`
 
+### Bước A2 — Quy trình tốc hành 4 bước lên bài & đóng ảnh Eagle (< 60s/bài)
+- Nếu người dùng gửi file này KÈM yêu cầu làm bài: **LÀM LUÔN NGAY TRONG LƯỢT NÀY**. Nếu chỉ thả file này: báo gọn 4 dòng các Page thiếu bài hôm nay và hỏi làm Page nào trước.
+1. **Lấy lịch sử chống trùng + Bốc 6 ảnh thật Eagle:** \`python3 ~/.contenthub_bridge/anti_hub_cli.py brief-and-pick --channel <channel_id> --pool <clinic|sanpham|dathat|tuvan|infographic|khonggian> --keyword "<từ khóa>" --same-session --limit 6\`
+2. **Gate #0 — Soi ảnh bằng \`read_file\` TRƯỚC khi viết:** Đọc đúng chữ trên vỏ hộp / thiết bị, chọn Preset Mobile (\`1V\` · \`1S\` · \`2A\` · \`3B\` · \`4A\` · \`4C\`), cấm độn ảnh lạc đề.
+3. **Viết & Tự Phản Biện 50 Điểm (\`>= 46/50\`):** Hook 2 dòng đầu \`< 125\` ký tự, câu ngắn \`12–18\` chữ, \`0\` từ cấm y khoa (*trị dứt điểm, cam kết 100%, vĩnh viễn...*), \`0\` link ngoài trong Caption, First Comment tự nhiên.
+4. **Đẩy bài + Tẩy 100% nhãn AI/EXIF:** \`python3 ~/.contenthub_bridge/anti_hub_cli.py publish-review --post-json /tmp/post_payload.json --eagle-ids "<EID1,EID2>"\` (hoặc \`prepare-pack --days 7\` + \`publish-batch\` / \`push-plan\` khi lên lịch cả tuần).
+
 ---
 
-## 3. Bước 2 — Vào Việc Luôn (Quy Trình Tốc Hành 4 Bước < 60 Giây / Bài)
-- **Nếu người dùng gửi file này KÈM yêu cầu làm bài** (vd: *"làm bài cho page derma hôm nay"*): **LÀM LUÔN NGAY TRONG LƯỢT NÀY**, không dừng lại hỏi!
-- **Nếu người dùng CHỈ thả mỗi file này:** Báo gọn đúng **4 dòng**: đã kết nối xong cho \`@${u.username}\`, liệt kê các Page đang thiếu bài hôm nay từ kết quả Bước 1, và hỏi *"Bạn muốn lên bài cho Page nào trước (hoặc gõ 'làm hết')?"*.
+## PHẦN B — DÀNH CHO CHATGPT (SOI BÀI, DUYỆT KẾ HOẠCH & CHỈNH HÌNH ẢNH TỪ BÀI ANTI ĐÃ TẠO)
+> **CHỈ THỊ CHO CHATGPT (GPT):** Khi đọc file này, bạn là **Chuyên gia Thẩm định Visual & Biên tập viên Y khoa** phối hợp trực tiếp với kế hoạch/bài viết mà Anti đã tạo trên \`${baseUrl}\` theo đúng quyền Page ở Mục 1.
 
-### Khi lên bài cho bất kỳ Fanpage nào — Chạy đúng 4 thao tác (< 60s, KHÔNG mở Chrome):
-1. **Lấy lịch sử chống trùng + Bốc 6 ảnh thật Eagle (\`~1.5s\`):**
-   \`\`\`bash
-   python3 ~/.contenthub_bridge/anti_hub_cli.py brief-and-pick --channel <channel_id> --pool <clinic|sanpham|dathat|tuvan|infographic|khonggian> --keyword "<từ khóa>" --same-session --limit 6
-   \`\`\`
-   *(Trên Mac Mini chủ sẽ bốc trực tiếp từ 20.918 ảnh local; trên máy nhân sự khác sẽ tự gọi \`MacInverter\` tải 6 thumbnail thật về \`/tmp/ch_eagle_candidates/\`).*
-2. **Gate #0 — Soi ảnh bằng \`read_file\` TRƯỚC khi viết (\`~2s\`):** Mở xem các ảnh ứng viên, đọc đúng từng chữ trên vỏ hộp / thiết bị y khoa, chọn Preset Mobile khớp đúng số ảnh thật đẹp (\`1V\` 1 dọc 4:5 · \`1S\` 1 vuông · \`2A\` 2 vuông Trái|Phải · \`3B\` 1 dọc trái + 2 vuông phải · \`4A\` 2×2 · \`4C\` 1 dọc trái + 3 vuông phải). **Cấm độn ảnh lạc đề!** *(Chỉ bắn ảnh qua \`image-generator\` Nano Banana chỉnh hậu kỳ nền/ánh sáng khi thật sự cần).*
-3. **Viết & Tự Phản Biện 50 Điểm Ngay Tại Chỗ (\`0\` lệnh phụ, không rề rà):** Viết Nháp 1 đúng giọng Page, rồi **tự đóng vai Tổng Biên Tập Y Khoa gọt ngay thành Bản FINAL (\`>= 46/50\`)**: Hook 2 dòng đầu \`< 125\` ký tự, câu ngắn \`12–18\` chữ dễ đọc trên ĐT, \`0\` từ cấm y khoa (*trị dứt điểm, cam kết 100%, vĩnh viễn, thần tốc...*), \`0\` link ngoài trong Caption, \`3–4\` hashtag không dấu, không lộ mã \`SLOT_\`, First Comment tự nhiên chứa địa chỉ/Zalo.
-4. **Đẩy bài + Tẩy 100% nhãn AI/EXIF + Kiểm lưới Mobile trong 1 lệnh (\`~2.5s\`):**
-   Ghi JSON bài viết ra \`/tmp/post_payload.json\` (\`channel_id, scheduled_date, scheduled_time, layout_preset, format_style, quality_score, title, caption, first_comment\`) rồi chạy:
-   \`\`\`bash
-   python3 ~/.contenthub_bridge/anti_hub_cli.py publish-review --post-json /tmp/post_payload.json --eagle-ids "<EID1,EID2>"
-   \`\`\`
-   *(Trên máy từ xa dùng ảnh từ MacInverter thì truyền \`--post-id <draft_post_id> --remote-candidate c1\`).* Mở \`read_file\` kiểm nhanh ảnh \`mobile_grid_preview\` (nếu có) rồi trả mã bài \`#KH-...\` cho người dùng duyệt ngay trên ${baseUrl}/!
-
-### Khi làm Cả Tuần 1 Page hoặc Lập Kế Hoạch 10+ Page (Động Cơ Cấp Số 2 & 3):
-- **"Làm bài của page X tuần này / 7 ngày tới" (~2.5 phút/7 bài):** Chạy \`python3 ~/.contenthub_bridge/anti_hub_cli.py prepare-pack --channels <channel_id> --days 7\` (tự xoay 7 Format × 7 Preset + khóa ảnh riêng từng ngày + gom câu hỏi thật khách hàng từ \`hot_threads\` + xuất 1 tờ \`pack_visual_sheet.jpg\` để soi mắt 1 lần) ➔ chia 2–3 Subagent viết song song (2–3 bài/nhánh để không loãng văn) ➔ đẩy cả tuần bằng \`python3 ~/.contenthub_bridge/anti_hub_cli.py publish-batch --batch-json /tmp/week_batch.json\`.
-- **"Làm kế hoạch 10 page của dự án Y":** Chạy \`prepare-pack --profile-id <pid> --channels all --days 7\` (tự rải giờ vàng lệch nhau chống spam Meta & chống đụng chủ đề cùng ngày) ➔ điền \`title, angle_note, photo_brief\` riêng theo Persona từng Page ➔ đẩy toàn bộ slot \`draft\` lên Ma trận Hub trong 2 giây bằng \`python3 ~/.contenthub_bridge/anti_hub_cli.py push-plan --profile-id <pid> --plan-json /tmp/plan.json\`.
+### 1. Nếu phiên ChatGPT này đã gắn MCP Connector hoặc Custom GPT Action:
+1. **Soi kế hoạch & danh sách bài Anti đã tạo:**
+   - Gọi \`hub_list_posts\` (qua MCP) hoặc \`getPlanAndPosts\` (qua GPT Action \`GET /api/gpt/plan-and-posts\`) để xem toàn bộ bài nháp (\`draft\`), chờ duyệt (\`review\`), góc bài (\`angle_note\`), yêu cầu ảnh (\`photo_brief\`) và danh sách \`media_urls\` hiện tại.
+2. **Soi chi tiết 1 bài & nhìn ảnh thật hiện tại theo mã \`#KH-xxx\`:**
+   - Gọi \`hub_get_post_context(post_id="KH-xxx")\` (MCP trả kèm ảnh trực tiếp vào mắt bạn) hoặc \`getPostDetail(ref_or_id="KH-xxx")\` (trả link HTTPS \`${baseUrl}/api/media/...\` để xem trực tiếp).
+   - Đánh giá độ khớp giữa **Ảnh hiện tại × Hook 125 ký tự × Nội dung y khoa × Bố cục Mobile (\`layout_preset\`)**.
+3. **Chỉnh hình ảnh & cập nhật ngược lên bài \`#KH-xxx\`:**
+   - **Khi bạn trực tiếp chỉnh sửa / thiết kế ảnh mới** (chỉnh bố cục, tạo infographic, làm rõ sản phẩm, hậu kỳ ảnh từ bài gốc): gọi \`hub_attach_media_to_post\` (MCP) hoặc \`attachPostMedia\` (\`POST /api/gpt/posts/KH-xxx/media\` — truyền file ảnh qua \`openaiFileIdRefs\` hoặc \`image_url\`). Server Xeon **tự động tẩy sạch 100% metadata C2PA/AI/EXIF** và gắn thẳng lên bài \`#KH-xxx\` (dùng \`replace_index=0\` nếu chỉ muốn thay ảnh số 1 trong bài nhiều ảnh).
+   - **Khi cần đổi sang ảnh chụp thật khác từ kho 20.918 ảnh Eagle trên máy Mac:** gọi \`hub_request_media_change\` + \`hub_commit_media\`, hoặc cập nhật \`photo_brief\` + \`handoff_note\` kèm \`next_actor="anti"\` qua \`hub_handoff_work\` / \`updatePostAndPlan\` để Anti bốc ảnh gốc trên máy đóng vào.
+   - **Khi sửa Hook / Caption / First Comment:** giữ chuẩn \`< 125\` ký tự 2 dòng đầu, \`0\` từ cấm quảng cáo y khoa, bỏ link vào \`first_comment\`.
 `;
     };
 
@@ -8426,25 +8425,42 @@ ${mcpJson}
         const u = res.user || CURRENT_USER;
         const rawToken = res.token || '';
         const mdText = window.buildAntiOnboardingMd(u, rawToken);
-        const fileName = `anti-connect-${u.username}.md`;
+        const fileName = `hub-connect-${u.username}.md`;
         const mcpEndpoint = `${window.location.origin}/mcp`;
-        window.__LAST_ANTI_MD = { fileName, mdText, rawToken, mcpEndpoint };
+        const mcpWithToken = `${window.location.origin}/mcp?token=${encodeURIComponent(rawToken)}`;
+        const openApiUrl = `${window.location.origin}/openapi.json`;
+        window.__LAST_ANTI_MD = { fileName, mdText, rawToken, mcpEndpoint, mcpWithToken, openApiUrl };
         openQuickModal(
-          `🔌 Kết nối Anti & Extension — @${esc(u.username)}`,
+          `🔌 Kết nối Anti · ChatGPT & Extension — @${esc(u.username)}`,
           `
             <div style="display:flex;flex-direction:column;gap:12px;">
               <div style="font-size:12.5px;color:#cbd5e1;line-height:1.55;">
-                <b>1. Dùng hằng ngày với Anti:</b> Tải hoặc copy file <code>${esc(fileName)}</code> (đã gắn sẵn Token MCP đúng quyền Dự án của <b>@${esc(u.username)}</b>) thả vào phiên chat mới trên <b>Anti</b> là tự kết nối ngay.
+                <b>1. File <code>${esc(fileName)}</code> dùng chung cho cả Anti &amp; ChatGPT:</b> Đã gắn sẵn Token cá nhân đúng quyền Dự án của <b>@${esc(u.username)}</b>. Thả vào <b>Anti</b> để tự chạy làm bài, hoặc thả vào <b>ChatGPT</b> (sau khi nối MCP/Action bên dưới) để GPT soi kế hoạch, xem ảnh bài <code>#KH-xxx</code> và chỉnh/thay ảnh trực tiếp.
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
                 <button type="button" class="btn-notion primary" onclick="downloadAntiMdFile(window.__LAST_ANTI_MD.fileName, window.__LAST_ANTI_MD.mdText)">📥 Tải file ${esc(fileName)}</button>
                 <button type="button" class="btn-notion" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mdText).then(()=>toast('📋 Đã copy toàn bộ nội dung .md!'))">📋 Copy nội dung .md</button>
-                <button type="button" class="btn-notion" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.rawToken).then(()=>toast('🔑 Đã copy riêng Token!'))">🔑 Copy Token</button>
+                <button type="button" class="btn-notion" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.rawToken).then(()=>toast('🔑 Đã copy Bearer Token!'))">🔑 Copy Token</button>
               </div>
-              <textarea readonly style="width:100%;height:210px;background:#0b0e17;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-family:ui-monospace,monospace;font-size:11.5px;line-height:1.5;">${esc(mdText)}</textarea>
+              <textarea readonly style="width:100%;height:190px;background:#0b0e17;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-family:ui-monospace,monospace;font-size:11.5px;line-height:1.5;">${esc(mdText)}</textarea>
+
+              <div style="background:#131826;border:1px solid rgba(59,130,246,0.32);border-radius:9px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:#cbd5e1;">
+                <div style="font-weight:700;color:#93c5fd;">🤖 Nối ChatGPT vào soi bài &amp; chỉnh ảnh (chọn 1 trong 2 cách, cài 1 lần):</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span><b>Cách A — ChatGPT Custom MCP Connector:</b> Dán URL MCP đã gắn sẵn Token</span>
+                  <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#93c5fd;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mcpWithToken).then(()=>toast('🔗 Đã copy URL MCP gắn sẵn Token cho ChatGPT!'))">🔗 Copy URL MCP (có Token)</button>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span><b>Cách B — Tạo Custom GPT (Actions):</b> Import URL <code>/openapi.json</code> + Auth Bearer Token</span>
+                  <div style="display:flex;gap:6px;">
+                    <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#6ee7b7;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.openApiUrl).then(()=>toast('📋 Đã copy URL OpenAPI Schema!'))">📋 Copy URL OpenAPI</button>
+                    <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.rawToken).then(()=>toast('🔑 Đã copy Bearer Token cho GPT Action!'))">🔑 Copy Bearer</button>
+                  </div>
+                </div>
+              </div>
 
               <details style="background:#131622;border:1px solid var(--border);border-radius:9px;padding:10px 12px;">
-                <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:#93c5fd;">📦 Cài đặt lần đầu cho máy mới (Chrome Extension &amp; Gemini Web Custom MCP) ▾</summary>
+                <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:#94a3b8;">📦 Cài đặt lần đầu cho máy mới (Chrome Extension &amp; Gemini Web Custom MCP) ▾</summary>
                 <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:10px;font-size:12px;color:#cbd5e1;">
                   <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                     <span><b>Chrome Extension:</b> Giải nén → <code>chrome://extensions</code> → Load unpacked</span>

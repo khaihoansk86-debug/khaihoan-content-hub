@@ -1127,6 +1127,36 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_attach_media_to_post",
+        description=(
+            "Dành cho ChatGPT / Gemini / Anti: Gắn hoặc thay thế hình ảnh đã chỉnh sửa / thiết kế mới vào bài viết hoặc slot kế hoạch Anti đã tạo "
+            "(nhận mã bài như 'KH-028', '#KH-028' hoặc 'post_...'). Hỗ trợ truyền `image_url`, mảng `image_urls`, hoặc `image_base64`. "
+            "Server Xeon tự động tẩy sạch 100% nhãn AI/C2PA/EXIF/XMP trước khi gắn vào bài và đồng bộ tức thì lên giao diện Hub."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "Số hiệu bài viết hoặc ID (vd: 'KH-028', '#KH-028', 'post_...')"},
+                "image_url": {"type": "string", "description": "URL ảnh HTTPS công khai cần nạp vào bài"},
+                "image_urls": {"type": "array", "items": {"type": "string"}, "description": "Danh sách nhiều URL ảnh (nếu lên bài carousel nhiều ảnh)"},
+                "image_base64": {"type": "string", "description": "Dữ liệu ảnh mã hóa base64 (có hoặc không có tiền tố data:image/...;base64,)"},
+                "filename": {"type": "string", "description": "Tên file gợi ý (vd: 'edited_kh028.jpg')"},
+                "mode": {"type": "string", "enum": ["replace", "append"], "description": "replace (mặc định: thay bộ ảnh hiện tại) hoặc append (thêm ảnh vào cuối)"},
+                "replace_index": {"type": "integer", "description": "Chỉ thay 1 ảnh tại vị trí cụ thể trong bài nhiều ảnh (0 = ảnh đầu tiên, 1 = ảnh thứ hai...)"},
+                "title": {"type": "string", "description": "Cập nhật luôn tiêu đề bài (tùy chọn)"},
+                "caption": {"type": "string", "description": "Cập nhật luôn caption bài (tùy chọn)"},
+                "first_comment": {"type": "string", "description": "Cập nhật luôn First Comment (tùy chọn)"},
+                "photo_brief": {"type": "string", "description": "Ghi chú bố cục / brief hình ảnh (tùy chọn)"},
+                "layout_preset": {"type": "string", "description": "Preset bố cục Mobile (1V, 1S, 2A, 3B, 4A, 4C)"},
+                "handoff_note": {"type": "string", "description": "Ghi chú bàn giao (vd: GPT đã chỉnh xong ảnh bìa)"},
+                "next_actor": {"type": "string", "enum": ["human", "anti", "gpt", "done"], "description": "Chuyền lượt xử lý tiếp theo (tùy chọn)"},
+                "status": {"type": "string", "enum": list(hub.VALID_STATUSES), "description": "Đổi trạng thái bài (vd: 'review')"},
+            },
+            "required": ["post_id"],
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 # Attach standard MCP ToolAnnotations to every tool so Gemini Web / Claude / ChatGPT:
@@ -1395,7 +1425,17 @@ async def _dispatch_async(name: str, args: dict) -> object:
         await broadcast_event("posts_updated", {"batch_count": len(created)})
         return {"created_count": len(created), "posts": created, "platform_warnings": warned}
     if name == "hub_get_post_context":
-        return hub.get_post_context(args["post_id"])
+        mcp_u = _CURRENT_MCP_USER.get()
+        ctx = hub.get_post_context(args["post_id"])
+        p_obj = ctx.get("post") or {}
+        if mcp_u and mcp_u.get("role") not in ("admin", "manager"):
+            if not auth.can_access_channel(mcp_u, p_obj.get("profile_id", ""), p_obj.get("channel_id", ""), require_channel=True):
+                raise PermissionError("Tài khoản không có quyền xem bài viết của Page / Dự án này.")
+        pub_base = os.environ.get("CONTENT_HUB_PUBLIC_URL", "").strip().rstrip("/") or "https://hub.khaihoanderma.com"
+        for m in p_obj.get("media") or []:
+            if isinstance(m, dict) and str(m.get("url") or "").startswith("/"):
+                m["public_url"] = f"{pub_base}{m['url']}"
+        return ctx
     if name == "hub_get_workbench":
         return hub.get_workbench_snapshot(actor=args.get("actor", ""))
     if name == "hub_list_knowledge_categories":
@@ -1429,6 +1469,11 @@ async def _dispatch_async(name: str, args: dict) -> object:
         await broadcast_event("profiles_updated", res)
         return res
     if name == "hub_handoff_work":
+        mcp_u = _CURRENT_MCP_USER.get()
+        existing_p = hub.get_post(args["post_id"])
+        if mcp_u and mcp_u.get("role") not in ("admin", "manager"):
+            if not auth.can_access_channel(mcp_u, existing_p.get("profile_id", ""), existing_p.get("channel_id", ""), require_channel=True):
+                raise PermissionError("Tài khoản không có quyền cập nhật bài viết của Page / Dự án này.")
         res = hub.handoff_work(
             post_id=args["post_id"],
             next_actor=args["next_actor"],
@@ -2078,6 +2123,18 @@ async def _dispatch_async(name: str, args: dict) -> object:
             out_j["post"] = hub.get_post(cur["post_id"])
         return out_j
 
+    if name == "hub_attach_media_to_post":
+        mcp_u = _CURRENT_MCP_USER.get()
+        pub_base = os.environ.get("CONTENT_HUB_PUBLIC_URL", "").strip().rstrip("/") or "https://hub.khaihoanderma.com"
+        actor = (mcp_u.get("display_name") or mcp_u.get("username") if mcp_u else "") or "gpt"
+        return await _ingest_gpt_media_to_post(
+            post_ref_or_id=str(args["post_id"]),
+            payload=args,
+            base_url=pub_base,
+            actor_name=actor,
+            user_obj=mcp_u,
+        )
+
     if name == "hub_chrome_command":
         cmd = hub.enqueue_ext_command(
             action=args["action"],
@@ -2096,11 +2153,54 @@ async def list_tools(context, params):
     return types.ListToolsResult(tools=TOOLS)
 
 
+def _build_mcp_post_image_contents(post_obj: dict[str, Any], max_images: int = 4) -> list[types.ImageContent]:
+    """Encode attached local post images into compact 768px JPEG ImageContent blocks so GPT/Gemini/Anti sees them directly."""
+    out: list[types.ImageContent] = []
+    media_items = post_obj.get("media") if isinstance(post_obj, dict) else None
+    if not isinstance(media_items, list):
+        return out
+    for m in media_items:
+        if len(out) >= max_images or not isinstance(m, dict):
+            break
+        if m.get("type") == "video":
+            continue
+        rel = media._extract_rel_path_from_media(m)
+        fpath = media.resolve_uploaded_file(rel) if rel else None
+        if not fpath or not fpath.is_file():
+            continue
+        try:
+            raw = fpath.read_bytes()
+            try:
+                from PIL import Image, ImageOps  # type: ignore
+
+                with Image.open(io.BytesIO(raw)) as im:
+                    im = ImageOps.exif_transpose(im).convert("RGB")
+                    im.thumbnail((768, 768))
+                    buf = io.BytesIO()
+                    im.save(buf, format="JPEG", quality=80, optimize=True)
+                    jpg_bytes = buf.getvalue()
+            except Exception:
+                jpg_bytes = raw
+            out.append(
+                types.ImageContent(
+                    type="image",
+                    data=base64.b64encode(jpg_bytes).decode("ascii"),
+                    mimeType="image/jpeg",
+                )
+            )
+        except Exception:
+            continue
+    return out
+
+
 async def call_tool(context, params):
     try:
         result = await _dispatch_async(params.name, params.arguments or {})
+        contents: list[Any] = [types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))]
+        if params.name == "hub_get_post_context" and isinstance(result, dict):
+            contents.extend(_build_mcp_post_image_contents(result.get("post") or {}))
         return types.CallToolResult(
-            content=[types.TextContent(type="text", text=json.dumps(result, ensure_ascii=False, indent=2))],
+            content=contents,
             is_error=False,
         )
     except Exception as exc:
@@ -6981,8 +7081,501 @@ async def api_proxy_ads_tool(request):
     return Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
 
 
+# ---------------------------------------------------------------------------
+# GPT Collaboration & OpenAPI 3.1.0 Gateway (Inspect Plan/Posts & Edit Images)
+# ---------------------------------------------------------------------------
+
+def _sniff_media_ext(filename: str, content: bytes, content_type: str = "") -> str:
+    ext = Path(filename or "").suffix.lower()
+    if ext in media.ALLOWED_EXTS:
+        return filename
+    stem = Path(filename or "gpt_image").stem or "gpt_image"
+    ct = (content_type or "").lower()
+    if content.startswith(b"\x89PNG\r\n\x1a\n") or "image/png" in ct:
+        return f"{stem}.png"
+    if content.startswith(b"\xff\xd8") or "image/jpeg" in ct or "image/jpg" in ct:
+        return f"{stem}.jpg"
+    if (len(content) > 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP") or "image/webp" in ct:
+        return f"{stem}.webp"
+    if content.startswith(b"GIF8") or "image/gif" in ct:
+        return f"{stem}.gif"
+    if (len(content) > 12 and content[4:8] == b"ftyp") or "video/mp4" in ct:
+        return f"{stem}.mp4"
+    return f"{stem}.jpg"
+
+
+def _download_external_media_safe(url: str, self_base_url: str = "") -> tuple[str, bytes]:
+    import ipaddress
+    import socket
+    import urllib.request
+
+    clean_url = (url or "").strip()
+    if not clean_url:
+        raise ValueError("URL ảnh trống.")
+
+    # Fast-path if referencing an image already hosted on this Hub (/api/media/...)
+    if "/api/media/" in clean_url:
+        rel = clean_url.split("/api/media/", 1)[1].split("?", 1)[0].lstrip("/")
+        local_fp = media.resolve_uploaded_file(rel)
+        if local_fp and local_fp.is_file():
+            return local_fp.name, local_fp.read_bytes()
+
+    parsed = urllib.parse.urlparse(clean_url)
+    if parsed.scheme not in ("https", "http"):
+        raise ValueError("Chỉ hỗ trợ tải ảnh qua giao thức HTTP/HTTPS.")
+    host = (parsed.hostname or "").strip()
+    if not host:
+        raise ValueError("URL ảnh không hợp lệ.")
+
+    # Block private/loopback/link-local SSRF targets
+    for info in socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80)):
+        ip_obj = ipaddress.ip_address(info[4][0])
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+            raise ValueError("Từ chối tải URL nội bộ (chỉ nhận URL công khai hoặc /api/media/ của Hub).")
+
+    req_obj = urllib.request.Request(
+        clean_url,
+        headers={"User-Agent": "KhaiHoanContentHub-MediaFetcher/1.0", "Accept": "image/*,video/*,*/*"},
+    )
+    with urllib.request.urlopen(req_obj, timeout=35) as resp:
+        data = resp.read(media.MAX_UPLOAD_BYTES + 1)
+        if len(data) > media.MAX_UPLOAD_BYTES:
+            raise ValueError("File tải về vượt quá giới hạn 250MB.")
+        ct = resp.headers.get("Content-Type", "")
+    raw_name = Path(urllib.parse.unquote(parsed.path)).name or "gpt_image"
+    return _sniff_media_ext(raw_name, data, ct), data
+
+
+def _format_gpt_post_payload(post: dict[str, Any], base_url: str, full: bool = False) -> dict[str, Any]:
+    pm = post.get("platform_meta") if isinstance(post.get("platform_meta"), dict) else {}
+    media_out = []
+    for idx, m in enumerate(post.get("media") or []):
+        if not isinstance(m, dict):
+            continue
+        raw_u = str(m.get("url") or "")
+        pub_u = f"{base_url}{raw_u}" if raw_u.startswith("/") else raw_u
+        media_out.append({
+            "index": idx,
+            "type": m.get("type", "image"),
+            "filename": m.get("filename", ""),
+            "eagle_id": m.get("eagle_id", ""),
+            "public_url": pub_u,
+        })
+    ref = post.get("ref_code") or ""
+    item: dict[str, Any] = {
+        "id": post["id"],
+        "ref_code": f"#{ref}" if ref and not str(ref).startswith("#") else (ref or post["id"]),
+        "profile_id": post.get("profile_id", ""),
+        "channel_id": post.get("channel_id", ""),
+        "platform": post.get("platform", ""),
+        "status": post.get("status", ""),
+        "scheduled_date": post.get("scheduled_date", ""),
+        "scheduled_time": post.get("scheduled_time", ""),
+        "pillar": post.get("pillar", ""),
+        "post_format": post.get("post_format", ""),
+        "layout_preset": pm.get("layout_preset", ""),
+        "title": post.get("title", ""),
+        "angle_note": post.get("angle_note", ""),
+        "photo_brief": pm.get("photo_brief", ""),
+        "handoff_note": post.get("handoff_note", ""),
+        "next_actor": post.get("next_actor", ""),
+        "owner_agent": post.get("owner_agent", ""),
+        "media_count": len(media_out),
+        "media_urls": [m["public_url"] for m in media_out if m.get("public_url")],
+    }
+    if full:
+        item["caption"] = post.get("caption", "")
+        item["first_comment"] = pm.get("first_comment", "")
+        item["thread_parts"] = pm.get("thread_parts", [])
+        item["video_script"] = pm.get("video_script", "")
+        item["notes"] = post.get("notes", "")
+        item["media"] = media_out
+        item["audit"] = hub.audit_post_content(post.get("caption", ""), post.get("platform", "fb"))
+    else:
+        cap = str(post.get("caption") or "").strip()
+        item["caption_preview"] = cap[:240] + ("..." if len(cap) > 240 else "")
+    return item
+
+
+async def _ingest_gpt_media_to_post(
+    post_ref_or_id: str,
+    payload: dict[str, Any],
+    base_url: str,
+    actor_name: str = "gpt",
+    user_obj: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    existing = hub.get_post(post_ref_or_id)
+    if user_obj and user_obj.get("role") not in ("admin", "manager"):
+        if not auth.can_access_channel(user_obj, existing["profile_id"], existing.get("channel_id", ""), require_channel=True):
+            raise PermissionError("Tài khoản không có quyền chỉnh sửa hình ảnh của Page / Dự án này.")
+
+    saved_items: list[dict[str, Any]] = []
+    hint_name = str(payload.get("filename") or "gpt_edited.jpg").strip() or "gpt_edited.jpg"
+
+    # 1. OpenAI Custom GPT Actions file uploads (`openaiFileIdRefs`)
+    file_refs = payload.get("openaiFileIdRefs")
+    if isinstance(file_refs, list):
+        for ref in file_refs:
+            if isinstance(ref, dict) and ref.get("download_link"):
+                dl_url = str(ref["download_link"]).strip()
+                fname, raw = await asyncio.to_thread(_download_external_media_safe, dl_url, base_url)
+                eff_name = _sniff_media_ext(str(ref.get("name") or fname), raw, str(ref.get("mime_type") or ""))
+                saved_items.append(media.save_uploaded_bytes(eff_name, raw))
+
+    # 2. Explicit image_url / image_urls
+    urls: list[str] = []
+    if payload.get("image_url"):
+        urls.append(str(payload["image_url"]).strip())
+    if isinstance(payload.get("image_urls"), list):
+        urls.extend(str(u).strip() for u in payload["image_urls"] if str(u).strip())
+    for idx_u, u_str in enumerate(urls):
+        fname, raw = await asyncio.to_thread(_download_external_media_safe, u_str, base_url)
+        use_name = _sniff_media_ext(hint_name if (len(urls) == 1 and payload.get("filename")) else fname, raw)
+        saved_items.append(media.save_uploaded_bytes(use_name, raw))
+
+    # 3. Base64 image bytes (`image_base64`)
+    b64_raw = str(payload.get("image_base64") or "").strip()
+    if b64_raw:
+        ct_hint = ""
+        if b64_raw.startswith("data:") and "," in b64_raw:
+            header_part, b64_raw = b64_raw.split(",", 1)
+            ct_hint = header_part
+        decoded = base64.b64decode(b64_raw)
+        use_name = _sniff_media_ext(hint_name, decoded, ct_hint)
+        saved_items.append(media.save_uploaded_bytes(use_name, decoded))
+
+    if not saved_items:
+        raise ValueError("Chưa truyền ảnh đầu vào (cần truyền `openaiFileIdRefs`, `image_url`, `image_urls`, hoặc `image_base64`).")
+
+    cur_media = [dict(m) for m in (existing.get("media") or []) if isinstance(m, dict)]
+    mode = str(payload.get("mode") or "replace").strip().lower()
+    rep_idx = payload.get("replace_index")
+
+    if rep_idx is not None and str(rep_idx).strip() != "":
+        idx_int = int(rep_idx)
+        if 0 <= idx_int < len(cur_media):
+            cur_media[idx_int:idx_int + 1] = saved_items
+            new_media = cur_media
+        else:
+            new_media = cur_media + saved_items
+    elif mode == "append":
+        new_media = cur_media + saved_items
+    else:
+        new_media = saved_items
+
+    has_vid = any(m.get("type") == "video" for m in new_media)
+    auto_fmt = "video_reels" if has_vid else ("carousel" if len(new_media) > 1 else "single_image")
+
+    updates: dict[str, Any] = {
+        "media": new_media,
+        "image_path": new_media[0].get("path", "") if new_media else "",
+        "post_format": auto_fmt,
+    }
+    for str_k in ("title", "caption", "angle_note", "handoff_note", "next_actor", "notes"):
+        if str_k in payload and payload[str_k] is not None and str(payload[str_k]).strip() != "":
+            updates[str_k] = str(payload[str_k])
+
+    if "status" in payload and str(payload.get("status") or "").strip():
+        req_st = str(payload["status"]).strip()
+        if not user_obj or auth.can_edit_post_status(user_obj, req_st):
+            updates["status"] = req_st
+
+    cur_pm = dict(existing.get("platform_meta") or {})
+    pm_changed = False
+    for pm_k in ("first_comment", "photo_brief", "layout_preset"):
+        if pm_k in payload and payload[pm_k] is not None and str(payload[pm_k]).strip() != "":
+            cur_pm[pm_k] = str(payload[pm_k]).strip()
+            pm_changed = True
+    if pm_changed:
+        updates["platform_meta"] = cur_pm
+
+    updated = hub.update_post(existing["id"], updates)
+    hub.log_activity(
+        actor_name,
+        "gpt_attach_media",
+        "post",
+        updated["id"],
+        f"Cập nhật {len(saved_items)} media đã tẩy C2PA/EXIF cho #{updated.get('ref_code') or updated['id']}",
+        user_id=(user_obj or {}).get("id", ""),
+    )
+    await broadcast_event("posts_updated", updated)
+    return {
+        "ok": True,
+        "uploaded_count": len(saved_items),
+        "c2pa_exif_stripped": True,
+        "post": _format_gpt_post_payload(updated, base_url, full=True),
+    }
+
+
+async def api_gpt_plan_and_posts(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "content"):
+        return JSONResponse({"error": "Tài khoản không có quyền truy cập Content."}, status_code=403)
+    base_url = _resolve_public_base_url(request)
+    qp = request.query_params
+    pid = str(qp.get("profile_id") or "").strip()
+    cid = str(qp.get("channel_id") or "").strip()
+    plat = str(qp.get("platform") or "").strip().lower()
+    st = str(qp.get("status") or "").strip().lower()
+    date_str = str(qp.get("date") or "").strip()
+    next_actor = str(qp.get("next_actor") or "").strip().lower()
+    limit = min(max(int(qp.get("limit") or 30), 1), 100)
+
+    posts = hub.list_posts(date_str=date_str, profile_id=pid, status=st)
+    if user.get("role") not in ("admin", "manager"):
+        posts = [p for p in posts if auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)]
+    if cid:
+        posts = [p for p in posts if p.get("channel_id") == cid]
+    if plat:
+        posts = [p for p in posts if p.get("platform") == plat]
+    if next_actor:
+        posts = [p for p in posts if str(p.get("next_actor") or "").lower() == next_actor]
+
+    profs = [
+        {
+            "id": pr["id"],
+            "name": pr["name"],
+            "code_prefix": pr.get("code_prefix", ""),
+            "channels": [
+                {"id": c["id"], "platform": c["platform"], "name": c["name"], "persona": c.get("persona", "")}
+                for c in (pr.get("channels") or [])
+                if c.get("active", True) and auth.can_access_channel(user, pr["id"], c["id"], require_channel=True)
+            ],
+        }
+        for pr in hub.list_profiles()
+        if auth.can_access_profile(user, pr["id"]) and (not pid or pr["id"] == pid)
+    ]
+    return JSONResponse({
+        "ok": True,
+        "total_matched": len(posts),
+        "profiles": profs,
+        "posts": [_format_gpt_post_payload(p, base_url, full=False) for p in posts[:limit]],
+    })
+
+
+async def api_gpt_post_detail(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    base_url = _resolve_public_base_url(request)
+    ref_or_id = request.path_params["ref_or_id"]
+    try:
+        ctx = hub.get_post_context(ref_or_id)
+        p_obj = ctx["post"]
+        if user.get("role") not in ("admin", "manager"):
+            if not auth.can_access_channel(user, p_obj["profile_id"], p_obj.get("channel_id", ""), require_channel=True):
+                return JSONResponse({"error": "Bạn không được phân quyền xem bài viết của Page này."}, status_code=403)
+        return JSONResponse({
+            "ok": True,
+            "post": _format_gpt_post_payload(p_obj, base_url, full=True),
+            "profile": ctx.get("profile"),
+            "cluster_siblings": ctx.get("cluster_siblings") or [],
+            "comments_history": ctx.get("comments_history") or [],
+        })
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_gpt_post_patch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    base_url = _resolve_public_base_url(request)
+    ref_or_id = request.path_params["ref_or_id"]
+    try:
+        existing = hub.get_post(ref_or_id)
+        if user.get("role") not in ("admin", "manager"):
+            if not auth.can_access_channel(user, existing["profile_id"], existing.get("channel_id", ""), require_channel=True):
+                return JSONResponse({"error": "Bạn không được phân quyền sửa bài viết của Page này."}, status_code=403)
+        body = await request.json()
+        updates: dict[str, Any] = {}
+        for k in ("title", "caption", "pillar", "scheduled_date", "scheduled_time", "notes", "angle_note", "handoff_note", "next_actor"):
+            if k in body and body[k] is not None:
+                updates[k] = body[k]
+        if "status" in body and body["status"]:
+            if not auth.can_edit_post_status(user, str(body["status"])):
+                return JSONResponse({"error": f"Vai trò '{user['role']}' không được đặt trạng thái '{body['status']}'."}, status_code=403)
+            updates["status"] = str(body["status"])
+        cur_pm = dict(existing.get("platform_meta") or {})
+        pm_dirty = False
+        if isinstance(body.get("platform_meta"), dict):
+            cur_pm.update(body["platform_meta"])
+            pm_dirty = True
+        for pmk in ("first_comment", "photo_brief", "layout_preset", "video_script", "thread_parts"):
+            if pmk in body and body[pmk] is not None:
+                cur_pm[pmk] = body[pmk]
+                pm_dirty = True
+        if pm_dirty:
+            updates["platform_meta"] = cur_pm
+
+        updated = hub.update_post(existing["id"], updates)
+        hub.log_activity(user["display_name"], "gpt_update_post", "post", updated["id"], f"GPT cập nhật bài #{updated.get('ref_code') or updated['id']}", user_id=user["id"])
+        await broadcast_event("posts_updated", updated)
+        return JSONResponse({"ok": True, "post": _format_gpt_post_payload(updated, base_url, full=True)})
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_gpt_post_media(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    base_url = _resolve_public_base_url(request)
+    ref_or_id = request.path_params["ref_or_id"]
+    try:
+        body = await request.json()
+        res = await _ingest_gpt_media_to_post(
+            post_ref_or_id=ref_or_id,
+            payload=body,
+            base_url=base_url,
+            actor_name=user.get("display_name") or user.get("username") or "gpt",
+            user_obj=user,
+        )
+        return JSONResponse(res)
+    except PermissionError as pe:
+        return JSONResponse({"error": str(pe)}, status_code=403)
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_openapi_schema(request):
+    """OpenAPI 3.1.0 Schema for ChatGPT Custom GPTs (Import from URL: https://hub.khaihoanderma.com/openapi.json)."""
+    base_url = _resolve_public_base_url(request)
+    schema = {
+        "openapi": "3.1.0",
+        "info": {
+            "title": "Khai Hoan Content Hub — GPT Visual Editor & Plan Reviewer",
+            "version": "1.0.0",
+            "description": "API dành cho ChatGPT vào soi kế hoạch/bài viết Anti đã tạo, xem ảnh thật hiện tại, chỉnh sửa nội dung và đẩy hình ảnh đã xử lý (tự động tẩy C2PA/AI/EXIF) ngược lên bài viết.",
+        },
+        "servers": [{"url": base_url}],
+        "components": {
+            "securitySchemes": {
+                "BearerAuth": {
+                    "type": "http",
+                    "scheme": "bearer",
+                    "description": "Dán Token cá nhân ch_pat_... lấy từ nút 'Kết nối Anti · GPT & Ext' trên Content Hub.",
+                }
+            }
+        },
+        "security": [{"BearerAuth": []}],
+        "paths": {
+            "/api/gpt/plan-and-posts": {
+                "get": {
+                    "operationId": "getPlanAndPosts",
+                    "summary": "Lấy danh sách kế hoạch & bài viết Anti đã tạo (kèm mã #KH-xxx, photo_brief và link ảnh hiện tại)",
+                    "x-openai-isConsequential": False,
+                    "parameters": [
+                        {"name": "profile_id", "in": "query", "schema": {"type": "string"}, "description": "Mã dự án (vd: khai_hoan)"},
+                        {"name": "channel_id", "in": "query", "schema": {"type": "string"}, "description": "Mã Page/Kênh cụ thể (tùy chọn)"},
+                        {"name": "platform", "in": "query", "schema": {"type": "string", "enum": ["fb", "threads", "tiktok", "ig", "web"]}},
+                        {"name": "status", "in": "query", "schema": {"type": "string", "enum": ["idea", "draft", "review", "approved", "filled", "posted"]}},
+                        {"name": "date", "in": "query", "schema": {"type": "string"}, "description": "Ngày lên lịch YYYY-MM-DD (tùy chọn)"},
+                        {"name": "next_actor", "in": "query", "schema": {"type": "string", "enum": ["anti", "gpt", "human", "done"]}},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 30}},
+                    ],
+                    "responses": {"200": {"description": "Danh sách dự án, kênh và bài viết"}},
+                }
+            },
+            "/api/gpt/posts/{ref_or_id}": {
+                "get": {
+                    "operationId": "getPostDetail",
+                    "summary": "Soi chi tiết 1 bài viết theo số hiệu (#KH-028 hoặc KH-028): caption, angle_note, photo_brief, link ảnh HTTPS và cảnh báo duyệt",
+                    "x-openai-isConsequential": False,
+                    "parameters": [
+                        {"name": "ref_or_id", "in": "path", "required": True, "schema": {"type": "string"}, "description": "Số hiệu bài viết (vd: KH-028) hoặc post_id"}
+                    ],
+                    "responses": {"200": {"description": "Chi tiết bài viết & hình ảnh hiện tại"}},
+                },
+                "patch": {
+                    "operationId": "updatePostAndPlan",
+                    "summary": "Chỉnh sửa nội dung bài viết, góc bài, photo_brief hoặc chuyền lượt cho Anti (next_actor='anti')",
+                    "x-openai-isConsequential": False,
+                    "parameters": [
+                        {"name": "ref_or_id", "in": "path", "required": True, "schema": {"type": "string"}}
+                    ],
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "title": {"type": "string"},
+                                        "caption": {"type": "string"},
+                                        "first_comment": {"type": "string"},
+                                        "thread_parts": {"type": "array", "items": {"type": "string"}},
+                                        "angle_note": {"type": "string"},
+                                        "photo_brief": {"type": "string"},
+                                        "layout_preset": {"type": "string"},
+                                        "handoff_note": {"type": "string"},
+                                        "next_actor": {"type": "string", "enum": ["anti", "gpt", "human", "done"]},
+                                        "scheduled_date": {"type": "string"},
+                                        "scheduled_time": {"type": "string"},
+                                        "status": {"type": "string", "enum": ["idea", "draft", "review", "approved"]},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Bài viết sau khi cập nhật"}},
+                },
+            },
+            "/api/gpt/posts/{ref_or_id}/media": {
+                "post": {
+                    "operationId": "attachPostMedia",
+                    "summary": "Gắn hoặc thay thế ảnh GPT vừa chỉnh sửa / thiết kế vào bài viết #KH-xxx (tự động tẩy C2PA/EXIF)",
+                    "x-openai-isConsequential": False,
+                    "parameters": [
+                        {"name": "ref_or_id", "in": "path", "required": True, "schema": {"type": "string"}, "description": "Số hiệu bài viết (vd: KH-028)"}
+                    ],
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "openaiFileIdRefs": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                            "description": "File ảnh GPT vừa tạo/chỉnh sửa trong hội thoại để đẩy thẳng lên bài viết",
+                                        },
+                                        "image_url": {"type": "string", "description": "Hoặc URL ảnh HTTPS cần gắn vào bài"},
+                                        "image_urls": {"type": "array", "items": {"type": "string"}},
+                                        "mode": {"type": "string", "enum": ["replace", "append"], "default": "replace"},
+                                        "replace_index": {"type": "integer", "description": "Chỉ thay 1 ảnh ở vị trí 0, 1, 2... trong bài nhiều ảnh"},
+                                        "photo_brief": {"type": "string"},
+                                        "handoff_note": {"type": "string"},
+                                        "status": {"type": "string", "enum": ["draft", "review"]},
+                                    },
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Đã gắn ảnh mới (đã tẩy C2PA/EXIF) vào bài viết"}},
+                }
+            },
+        },
+    }
+    return JSONResponse(schema)
+
+
 routes = [
     Route("/", ui_index, methods=["GET"]),
+    Route("/openapi.json", api_openapi_schema, methods=["GET"]),
+    Route("/api/gpt/plan-and-posts", api_gpt_plan_and_posts, methods=["GET"]),
+    Route("/api/gpt/posts/{ref_or_id}", api_gpt_post_detail, methods=["GET"]),
+    Route("/api/gpt/posts/{ref_or_id}", api_gpt_post_patch, methods=["PATCH"]),
+    Route("/api/gpt/posts/{ref_or_id}/media", api_gpt_post_media, methods=["POST"]),
     Route("/ext-tool/keyword", api_proxy_keyword_tool, methods=["GET", "POST", "PUT", "DELETE"]),
     Route("/ext-tool/keyword/{subpath:path}", api_proxy_keyword_tool, methods=["GET", "POST", "PUT", "DELETE"]),
     Route("/ext-tool/ads", api_proxy_ads_tool, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
