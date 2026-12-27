@@ -2257,8 +2257,8 @@ async def api_auth_my_anti_kit(request):
     if not uid or user.get("is_api_token"):
         return JSONResponse({"error": "Vui lòng đăng nhập bằng tài khoản nhân sự để lấy Kit Anti."}, status_code=400)
     role = user.get("role", "content")
-    scopes = ["admin", "content:read", "content:write", "dev:read", "dev:write"] if role == "admin" else (
-        ["dev:read", "dev:write", "content:read"] if role == "dev" else ["content:read", "content:write"]
+    scopes = ["admin", "content:read", "content:write", "ops:read", "ops:write", "shopee:read", "shopee:write", "dev:read", "dev:write"] if role == "admin" else (
+        ["dev:read", "dev:write", "ops:read", "ops:write", "shopee:read", "shopee:write", "content:read"] if role == "dev" else ["content:read", "content:write", "ops:read", "ops:write", "shopee:read", "shopee:write"]
     )
     with hub.get_db() as db:
         res = auth.create_api_token(

@@ -201,7 +201,7 @@ const $ = id => document.getElementById(id);
 
     function hasTab(tab) {
       if (!CURRENT_USER) return false;
-      if (CURRENT_USER.role === 'admin') return true;
+      if (CURRENT_USER.role === 'admin' || tab === 'operation') return true;
       return (CURRENT_USER.allowed_tabs || []).includes(tab);
     }
 
@@ -8805,7 +8805,7 @@ ${mcpJson}
       const items = [];
       const tabs = CURRENT_USER?.allowed_tabs || [];
       const isAdmin = CURRENT_USER?.role === 'admin';
-      const canTab = t => isAdmin || tabs.includes(t);
+      const canTab = t => isAdmin || t === 'operation' || tabs.includes(t);
 
       // 1. Navigation & Tabs
       const navList = [

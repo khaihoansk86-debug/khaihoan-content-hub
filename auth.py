@@ -229,6 +229,8 @@ def _row_to_user(row: sqlite3.Row | None) -> dict[str, Any] | None:
             tabs = list(DEFAULT_TABS_BY_ROLE.get(role, ["content", "private_notes"]))
     else:
         tabs = list(DEFAULT_TABS_BY_ROLE.get(role, ["content", "private_notes"]))
+    if "operation" not in tabs:
+        tabs.append("operation")
     if role == "admin" and "admin" not in tabs:
         tabs.append("admin")
     d["allowed_tabs"] = tabs
@@ -308,7 +310,9 @@ def create_user(
     if existing:
         raise ValueError(f"Tài khoản '{uname}' đã tồn tại.")
 
-    tabs = [t for t in (allowed_tabs if allowed_tabs is not None else DEFAULT_TABS_BY_ROLE.get(role, ["content", "private_notes"])) if t in VALID_TABS]
+    tabs = [t for t in (allowed_tabs if allowed_tabs is not None else DEFAULT_TABS_BY_ROLE.get(role, ["content", "operation", "private_notes"])) if t in VALID_TABS]
+    if "operation" not in tabs:
+        tabs.append("operation")
     if role == "admin" and "admin" not in tabs:
         tabs.append("admin")
 
@@ -358,6 +362,8 @@ def update_user(
         updates["allowed_channels_json"] = json.dumps(fields["allowed_channels"] or [], ensure_ascii=False)
     if "allowed_tabs" in fields and isinstance(fields["allowed_tabs"], list):
         tabs = [t for t in fields["allowed_tabs"] if t in VALID_TABS]
+        if "operation" not in tabs:
+            tabs.append("operation")
         eff_role = updates.get("role", row["role"])
         if eff_role == "admin" and "admin" not in tabs:
             tabs.append("admin")
@@ -421,6 +427,8 @@ def can_access_tab(user: dict[str, Any], tab: str) -> bool:
     if not user:
         return False
     if user.get("role") == "admin":
+        return True
+    if tab == "operation" and (not user.get("is_api_token") or user.get("api_token_id")):
         return True
     tabs = user.get("allowed_tabs") or []
     return tab in tabs

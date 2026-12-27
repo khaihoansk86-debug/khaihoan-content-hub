@@ -4,7 +4,7 @@
     const TAB_META = {
       content: { label: '📝 Content Hub', cls: 'fb' },
       dev: { label: '🛠️ IT & Kỹ thuật', cls: 'pillar-knowledge' },
-      operation: { label: '⚡ Phối hợp & Lên sàn', cls: 'pillar-trend' },
+      operation: { label: '⚡ Operation (Chung toàn đội)', cls: 'pillar-trend' },
       admin: { label: '👥 Nhân sự & Quản trị', cls: 'pillar-promo' },
       private_notes: { label: '🔒 Sổ tay cá nhân', cls: 'pillar-lifestyle' },
     };
@@ -80,8 +80,8 @@
                 <div style="font-size:11.5px;font-weight:600;color:var(--text-muted);">1. Chọn các Tab nhân viên này được phép vào:</div>
                 <div id="admNewTabsRow" style="display:flex;gap:8px;flex-wrap:wrap;">
                   ${Object.entries(TAB_META).map(([k, m]) => `
-                    <label class="perm-chip">
-                      <input type="checkbox" class="adm-new-tab-cb" value="${k}" ${['content', 'private_notes'].includes(k) ? 'checked' : ''}>
+                    <label class="perm-chip" ${k === 'operation' ? 'title="Operation là nơi làm việc chung — luôn mở mặc định cho toàn bộ thành viên"' : ''}>
+                      <input type="checkbox" class="adm-new-tab-cb" value="${k}" ${['content', 'operation', 'private_notes'].includes(k) ? 'checked' : ''} ${k === 'operation' ? 'disabled' : ''}>
                       <span>${m.label}</span>
                     </label>
                   `).join('')}
@@ -158,9 +158,9 @@
     }
 
     window.onAdmNewRoleChange = role => {
-      const defaults = (STATE.default_tabs || {})[role] || ['content', 'private_notes'];
+      const defaults = (STATE.default_tabs || {})[role] || ['content', 'operation', 'private_notes'];
       document.querySelectorAll('.adm-new-tab-cb').forEach(cb => {
-        cb.checked = defaults.includes(cb.value);
+        cb.checked = cb.value === 'operation' || defaults.includes(cb.value);
       });
     };
 
@@ -169,7 +169,7 @@
       const display_name = ($('admNewDisplay').value || '').trim();
       const password = $('admNewPass').value || '';
       const role = $('admNewRole').value;
-      const allowed_tabs = [...document.querySelectorAll('.adm-new-tab-cb:checked')].map(el => el.value);
+      const allowed_tabs = Array.from(new Set(['operation', ...[...document.querySelectorAll('.adm-new-tab-cb:checked')].map(el => el.value)]));
       const allowed_profiles = [...document.querySelectorAll('.adm-new-shop-cb:checked')].map(el => el.value);
       const allowed_channels = [...document.querySelectorAll('.adm-new-ch-cb:checked')].map(el => el.value);
       try {
@@ -192,8 +192,8 @@
       $('editPermRole').value = u.role;
       if ($('editPermZaloPhone')) $('editPermZaloPhone').value = u.zalo_phone || '';
       $('editPermTabsBox').innerHTML = Object.entries(TAB_META).map(([k, m]) => `
-        <label class="perm-chip">
-          <input type="checkbox" class="edit-perm-tab-cb" value="${k}" ${(u.allowed_tabs || []).includes(k) ? 'checked' : ''}>
+        <label class="perm-chip" ${k === 'operation' ? 'title="Operation là nơi làm việc chung — luôn mở mặc định cho toàn bộ thành viên"' : ''}>
+          <input type="checkbox" class="edit-perm-tab-cb" value="${k}" ${(k === 'operation' || (u.allowed_tabs || []).includes(k)) ? 'checked' : ''} ${k === 'operation' ? 'disabled' : ''}>
           <span>${m.label}</span>
         </label>
       `).join('');
@@ -357,7 +357,7 @@ Sau khi reconnect/reload MCP, xác nhận đã thấy đầy đủ bộ tool Con
           method: 'POST',
           body: JSON.stringify({
             name: `MCP @${username}`,
-            scopes: ['content:read', 'content:write'],
+            scopes: ['content:read', 'content:write', 'ops:read', 'ops:write', 'shopee:read', 'shopee:write'],
             allowed_profiles: u.allowed_profiles || [],
             allowed_channels: u.allowed_channels || [],
             user_id: uid,
@@ -398,7 +398,7 @@ Sau khi reconnect/reload MCP, xác nhận đã thấy đầy đủ bộ tool Con
       const uid = $('editPermUserId').value;
       const role = $('editPermRole').value;
       const zalo_phone = ($('editPermZaloPhone')?.value || '').trim();
-      const allowed_tabs = [...document.querySelectorAll('.edit-perm-tab-cb:checked')].map(el => el.value);
+      const allowed_tabs = Array.from(new Set(['operation', ...[...document.querySelectorAll('.edit-perm-tab-cb:checked')].map(el => el.value)]));
       const allowed_profiles = [...document.querySelectorAll('.edit-perm-shop-cb:checked')].map(el => el.value);
       const allowed_channels = [...document.querySelectorAll('.edit-perm-ch-cb:checked')].map(el => el.value);
       try {
