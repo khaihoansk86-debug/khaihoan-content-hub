@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '15.7';
+    const HUB_CLIENT_UI_BUILD = '15.8';
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -8617,11 +8617,16 @@ const $ = id => document.getElementById(id);
       if (rerender && m === 'phone') updateStudioMobileSimulator();
     };
 
+    function _isMobilePreviewModalOpen() {
+      const bd = $('mobileSimModalBackdrop');
+      return Boolean(bd && (bd.classList.contains('open') || bd.style.display === 'flex'));
+    }
+
     window.setMobileSimTheme = (theme) => {
       MOB_SIM_STATE.theme = theme === 'dark' ? 'dark' : 'light';
       try { localStorage.setItem('ch_msim_theme', MOB_SIM_STATE.theme); } catch (_) {}
       updateStudioMobileSimulator();
-      if (MOB_SIM_STATE.modalPostId && $('mobileSimModalBackdrop')?.classList.contains('open')) {
+      if (MOB_SIM_STATE.modalPostId && _isMobilePreviewModalOpen()) {
         _renderMobileModalContent(MOB_SIM_STATE.modalPostId);
       }
     };
@@ -8629,7 +8634,7 @@ const $ = id => document.getElementById(id);
     window.toggleMobileSimSafeScript = () => {
       MOB_SIM_STATE.showSafeScript = !MOB_SIM_STATE.showSafeScript;
       updateStudioMobileSimulator();
-      if (MOB_SIM_STATE.modalPostId && $('mobileSimModalBackdrop')?.classList.contains('open')) {
+      if (MOB_SIM_STATE.modalPostId && _isMobilePreviewModalOpen()) {
         _renderMobileModalContent(MOB_SIM_STATE.modalPostId);
       }
     };
@@ -8741,12 +8746,16 @@ const $ = id => document.getElementById(id);
       const bd = $('mobileSimModalBackdrop');
       if (!bd) return;
       _renderMobileModalContent(p.id);
+      bd.style.display = 'flex';
       bd.classList.add('open');
     };
 
     window.closeMobilePreviewModal = () => {
       const bd = $('mobileSimModalBackdrop');
-      if (bd) bd.classList.remove('open');
+      if (bd) {
+        bd.classList.remove('open');
+        bd.style.display = 'none';
+      }
       MOB_SIM_STATE.modalPostId = '';
     };
 

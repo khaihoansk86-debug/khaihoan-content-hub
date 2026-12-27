@@ -2194,7 +2194,7 @@
       box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08);
     }
     .msim-viewport {
-      max-height: 590px;
+      max-height: 690px;
       overflow-y: auto;
       overflow-x: hidden;
       scrollbar-width: thin;
@@ -2294,9 +2294,15 @@
         position: static;
       }
     }
+    #mobileSimModalBackdrop {
+      z-index: 2600;
+    }
+    #mobileSimModalBackdrop.open {
+      display: flex !important;
+    }
   </style>
 
-  <script src="/static/js/core_content.js?v=15.7"></script>
+  <script src="/static/js/core_content.js?v=15.8"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=11.5"></script>
   <script src="/static/js/operation.js?v=13.0"></script>
