@@ -9035,32 +9035,65 @@ def get_daily_performance_summary(
         or len(p["audit_warnings"]) > 0
     ][:5]
 
-    # Cluster customer comment topics / frequent questions
+    # Cluster customer comment topics / frequent questions (excluding self/brand replies & cleaning scrape artifacts)
+    own_handles: set[str] = set()
+    for c_meta in (metrics_dash.get("channels") or []):
+        cn_clean = str(c_meta.get("channel_name") or c_meta.get("name") or "").strip().lower().lstrip("@")
+        if cn_clean:
+            own_handles.add(cn_clean)
+
+    def _clean_scraped_comment_text(raw: str) -> str:
+        t = re.sub(r"\s+", " ", str(raw or "")).strip()
+        # Strip leading Threads/FB date/author scrape prefixes like "10/27/26 · Author " or "Threads 12/05/26 "
+        t = re.sub(r"^(?:Threads\s+)?\d{1,2}/\d{1,2}/\d{2,4}(?:\s*·\s*Author)?\s*", "", t, flags=re.IGNORECASE)
+        t = re.sub(r"^(?:Follow[A-Za-z0-9._]+\d+[hdw]\s*More\s*)", "", t, flags=re.IGNORECASE)
+        # Strip trailing UI button words like "Translate 1 1" or "TranslateLike174Reply20..."
+        t = re.sub(r"\s*Translate(?:\s*\d+)*\s*$", "", t, flags=re.IGNORECASE)
+        t = re.sub(r"\s*TranslateLike\d+.*$", "", t, flags=re.IGNORECASE)
+        return t.strip()
+
     topic_buckets = {
         "gia_chi_phi": {"label": "Hỏi giá / chi phí liệu trình", "keywords": ("giá", "bao nhiêu", "chi phí", "bn tiền"), "count": 0},
-        "kich_ung_phuc_hoi": {"label": "Da kích ứng / đỏ rát / phục hồi sau peel", "keywords": ("kích ứng", "đỏ", "rát", "bong", "peel", "phục hồi", "b5"), "count": 0},
-        "mun_tham": {"label": "Mụn ẩn / mụn viêm / thâm sạm", "keywords": ("mụn", "thâm", "sạm", "nám", "lỗ chân lông", "dầu"), "count": 0},
+        "kich_ung_phuc_hoi": {"label": "Da kích ứng / đỏ rát / phục hồi sau peel", "keywords": ("kích ứng", "đỏ", "rát", "bong", "peel", "phục hồi", "b5", "treatment"), "count": 0},
+        "mun_tham": {"label": "Mụn ẩn / mụn viêm / thâm sạm", "keywords": ("mụn", "thâm", "sạm", "nám", "lỗ chân lông", "dầu", "bã nhờn"), "count": 0},
         "dat_lich_dia_chi": {"label": "Đặt lịch soi da / hỏi địa chỉ", "keywords": ("đặt lịch", "địa chỉ", "ở đâu", "soi da", "cuối tuần", "giờ mở"), "count": 0},
-        "san_pham_hoat_chat": {"label": "Tư vấn hoạt chất / sản phẩm đang dùng", "keywords": ("kem", "serum", "sữa rửa mặt", "chống nắng", "retinol", "aha", "bha"), "count": 0},
+        "san_pham_hoat_chat": {"label": "Tư vấn hoạt chất / sản phẩm đang dùng", "keywords": ("kem", "serum", "sữa rửa mặt", "chống nắng", "retinol", "aha", "bha", "dưỡng ẩm", "skincare"), "count": 0},
     }
     sample_questions: list[dict[str, Any]] = []
+    seen_q_texts: set[str] = set()
     medical_cnt = 0
+    customer_cmt_cnt = 0
     for cr in cmt_rows:
-        txt = (cr["comment_text"] or "").strip()
+        auth_h = str(cr["author_handle"] or "").strip()
+        auth_norm = auth_h.lower().lstrip("@")
+        ch_norm = str(cr["channel_name"] or "").strip().lower().lstrip("@")
+        if auth_norm and (auth_norm == ch_norm or auth_norm in own_handles):
+            continue
+        txt = _clean_scraped_comment_text(cr["comment_text"] or "")
+        if len(txt) < 8:
+            continue
+        customer_cmt_cnt += 1
         low = txt.lower()
         if cr["risk_level"] == "medical_sales":
             medical_cnt += 1
         for bucket in topic_buckets.values():
             if any(k in low for k in bucket["keywords"]):
                 bucket["count"] += 1
-        if "?" in txt or cr["risk_level"] == "medical_sales" or len(sample_questions) < 10:
+        dedupe_sig = low[:60]
+        if dedupe_sig in seen_q_texts:
+            continue
+        if "?" in txt or any(w in low for w in ("tư vấn", "giúp", "không ạ", "ko ạ", "hong", "sao", "nên dùng", "loại nào")) or cr["risk_level"] == "medical_sales" or len(sample_questions) < 8:
             if len(sample_questions) < 15:
+                seen_q_texts.add(dedupe_sig)
                 sample_questions.append({
                     "comment_id": cr["id"],
                     "profile_id": cr["profile_id"],
+                    "channel_id": cr["channel_id"],
                     "platform": cr["platform"],
                     "channel_name": cr["channel_name"],
-                    "author_handle": cr["author_handle"],
+                    "author": auth_h or "Khách hàng",
+                    "author_handle": auth_h,
+                    "text": txt,
                     "comment_text": txt,
                     "risk_level": cr["risk_level"],
                     "status": cr["status"],
@@ -9072,16 +9105,43 @@ def get_daily_performance_summary(
         reverse=True,
     )
 
+    skills_raw = list_platform_skills(db_path=db_path)
     skills_summary = [
         {
             "skill_id": s["id"],
             "platform": s["platform"],
             "name": s["name"],
+            "description": s.get("description", ""),
+            "prompt_guide": s.get("prompt_guide", ""),
+            "daily_learnings": s.get("daily_learnings", ""),
             "has_daily_learnings": bool(s.get("daily_learnings")),
             "latest_version_id": s.get("latest_version_id", ""),
             "versions_count": s.get("versions_count", 0),
         }
-        for s in list_platform_skills(db_path=db_path)
+        for s in skills_raw
+    ]
+
+    # Build Project / Brand Voice metadata for selected project or all projects
+    all_profs = list_profiles(db_path=db_path)
+    scoped_profs = [p for p in all_profs if not resolved_pid or p["id"] == resolved_pid]
+    projects_voice = [
+        {
+            "profile_id": p["id"],
+            "name": p["name"],
+            "brand_voice": p.get("brand_voice", ""),
+            "routing_keywords": p.get("routing_keywords", ""),
+            "channels": [
+                {
+                    "id": c.get("id", ""),
+                    "name": c.get("name", ""),
+                    "platform": c.get("platform", ""),
+                    "persona": c.get("persona", ""),
+                }
+                for c in (p.get("channels") or [])
+                if c.get("active", True)
+            ],
+        }
+        for p in scoped_profs
     ]
 
     return {
@@ -9089,10 +9149,13 @@ def get_daily_performance_summary(
         "profile_id": resolved_pid or "all",
         "window_days": window_days,
         "cutoff_iso": cutoff_iso,
+        "projects_voice": projects_voice,
         "top_posts": top_posts,
         "flop_posts": flop_candidates,
+        "top_customer_questions": sample_questions,
+        "top_question_topics": ranked_topics,
         "customer_comments_summary": {
-            "total_comments_analyzed": len(cmt_rows),
+            "total_comments_analyzed": customer_cmt_cnt,
             "medical_or_sales_inquiries": medical_cnt,
             "top_question_topics": ranked_topics,
             "sample_questions": sample_questions,

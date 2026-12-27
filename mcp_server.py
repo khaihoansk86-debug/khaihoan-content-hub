@@ -5945,6 +5945,16 @@ async def api_performance_summary(request):
                 return True
             summary["top_posts"] = [p for p in (summary.get("top_posts") or []) if _match_post(p)]
             summary["flop_posts"] = [p for p in (summary.get("flop_posts") or []) if _match_post(p)]
+            def _match_q(q: dict[str, Any]) -> bool:
+                if platform and str(q.get("platform") or "").lower() != platform:
+                    return False
+                if channel_id and q.get("channel_id") and str(q.get("channel_id") or "") != channel_id:
+                    return False
+                return True
+            filtered_qs = [q for q in (summary.get("top_customer_questions") or []) if _match_q(q)]
+            summary["top_customer_questions"] = filtered_qs
+            if isinstance(summary.get("customer_comments_summary"), dict):
+                summary["customer_comments_summary"]["sample_questions"] = filtered_qs
         skills_list = [
             s for s in hub.list_platform_skills()
             if not platform or str(s.get("platform") or "").lower() == platform
