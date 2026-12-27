@@ -44,20 +44,37 @@
 
   function scrapeMetrics() {
     const authState = C.detectAuthState();
-    const body = (document.body?.innerText || "").replace(/\s+/g, " ");
-    const followersM = body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:Follower|Followers)/i);
-    const likesM = body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:Lượt thích|Likes)/i);
-    const viewsM = body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:Lượt xem|Views)/i);
     const acc = detectAccountName(authState);
+    const path = (window.location.pathname || "").replace(/\/+$/, "");
+    // ONLY scrape follower/like numbers when standing on an actual /@handle profile page, NEVER from TikTok FYP!
+    const isProfilePage = /^\/@[A-Za-z0-9._]+$/i.test(path);
+    if (!isProfilePage) {
+      return {
+        platform: "tiktok",
+        auth_state: authState,
+        account_name: acc,
+        url: window.location.href,
+        followers: 0,
+        views: 0,
+        likes: 0,
+        pages_count: acc ? 1 : 0,
+      };
+    }
+    const urlHandle = path.slice(1); // @handle
+    const followersEl = document.querySelector('[data-e2e="followers-count"]');
+    const likesEl = document.querySelector('[data-e2e="likes-count"]');
+    const body = (document.body?.innerText || "").replace(/\s+/g, " ");
+    const followersM = followersEl ? [null, followersEl.innerText] : body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:Follower|Followers)/i);
+    const likesM = likesEl ? [null, likesEl.innerText] : body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:Lượt thích|Likes)/i);
     return {
       platform: "tiktok",
       auth_state: authState,
-      account_name: acc,
+      account_name: urlHandle || acc,
       url: window.location.href,
       followers: followersM ? C.parseHumanCount(followersM[1]) : 0,
-      views: viewsM ? C.parseHumanCount(viewsM[1]) : 0,
+      views: 0,
       likes: likesM ? C.parseHumanCount(likesM[1]) : 0,
-      pages_count: acc ? 1 : 0,
+      pages_count: 1,
     };
   }
 

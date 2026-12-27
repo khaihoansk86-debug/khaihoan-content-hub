@@ -478,19 +478,35 @@
 
   function scrapeMetrics() {
     const authState = C.detectAuthState();
+    const acc = detectAccountName(authState);
+    const path = (window.location.pathname || "").replace(/\/+$/, "");
+    // ONLY scrape follower/view numbers when standing on an actual /@handle profile page, NEVER from the Home Feed or Activity tab!
+    const isProfilePage = /^\/@[A-Za-z0-9._]+$/i.test(path);
+    if (!isProfilePage) {
+      return {
+        platform: "threads",
+        auth_state: authState,
+        account_name: acc,
+        url: window.location.href,
+        followers: 0,
+        views: 0,
+        likes: 0,
+        pages_count: acc ? 1 : 0,
+      };
+    }
+    const urlHandle = path.slice(1); // @handle
     const body = (document.body?.innerText || "").replace(/\s+/g, " ");
     const followersM = body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:followers|người theo dõi)/i);
     const viewsM = body.match(/([\d.,]+\s*[KMBkmb]?)\s*(?:recent views|views|lượt xem)/i);
-    const acc = detectAccountName(authState);
     return {
       platform: "threads",
       auth_state: authState,
-      account_name: acc,
+      account_name: urlHandle || acc,
       url: window.location.href,
       followers: followersM ? C.parseHumanCount(followersM[1]) : 0,
       views: viewsM ? C.parseHumanCount(viewsM[1]) : 0,
       likes: 0,
-      pages_count: acc ? 1 : 0,
+      pages_count: 1,
     };
   }
 
