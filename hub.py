@@ -5931,6 +5931,7 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                         ("page_post_engagements", "engagements"),
                         ("page_daily_follows_unique", "follows"),
                         ("page_daily_unfollows_unique", "unfollows"),
+                        ("page_messages_new_conversations_unique", "new_conversations"),
                     ):
                         try:
                             ins = _graph_api_request(
@@ -5953,20 +5954,42 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                         except Exception:
                             pass
 
-                    # Inbox conversations active by day (best effort if page token has pages_messaging / read_page_mailboxes)
+                    # Inbox conversations active by day — paginate up to 25 pages (2,500 threads) until older than since_str
                     try:
-                        convs = _graph_api_request(
-                            f"https://graph.facebook.com/v25.0/{page_id}/conversations",
-                            method="GET",
-                            form_fields={"fields": "id,updated_time", "limit": "50", "access_token": tok},
-                        )
-                        for cv in (convs.get("data") or []):
-                            cd = str(cv.get("updated_time") or "")[:10]
-                            if len(cd) == 10 and cd >= since_str:
-                                b = daily_map.setdefault(cd, {})
-                                b["inbox_threads"] = b.get("inbox_threads", 0) + 1
+                        conv_url = f"https://graph.facebook.com/v25.0/{page_id}/conversations"
+                        conv_params: dict[str, Any] | None = {
+                            "fields": "id,updated_time",
+                            "limit": "100",
+                            "access_token": tok,
+                        }
+                        for _pg in range(25):
+                            convs = _graph_api_request(conv_url, method="GET", form_fields=conv_params)
+                            conv_params = None  # paging.next already contains query params & access_token
+                            rows_c = convs.get("data") or []
+                            if not rows_c:
+                                break
+                            reached_older = False
+                            for cv in rows_c:
+                                cd = str(cv.get("updated_time") or "")[:10]
+                                if len(cd) == 10:
+                                    if cd >= since_str:
+                                        b = daily_map.setdefault(cd, {})
+                                        b["inbox_threads"] = b.get("inbox_threads", 0) + 1
+                                    else:
+                                        reached_older = True
+                            if reached_older:
+                                break
+                            next_url = str((convs.get("paging") or {}).get("next") or "").strip()
+                            if not next_url:
+                                break
+                            conv_url = next_url
                     except Exception:
                         pass
+                    # Ensure days with Meta-reported new_conversations aren't undercounted when thread was later updated
+                    for _dk, _b in daily_map.items():
+                        nc = int(_b.get("new_conversations") or 0)
+                        if nc > int(_b.get("inbox_threads") or 0):
+                            _b["inbox_threads"] = nc
 
                     # Sync per-post views + clicks + engagement AND collect top live posts/reels directly from Fanpage
                     posts_updated = 0
@@ -6114,6 +6137,7 @@ def sync_facebook_insights_via_graph_api(profile_id: str = "", db_path: Path = D
                                     "engagements": vals.get("engagements", 0),
                                     "post_clicks": vals.get("post_clicks", 0),
                                     "inbox_threads": vals.get("inbox_threads", 0),
+                                    "new_conversations": vals.get("new_conversations", 0),
                                     "follows": vals.get("follows", 0),
                                     "unfollows": vals.get("unfollows", 0),
                                     **({"posts_updated": posts_updated, "live_posts": live_posts_clean} if d_key == today_str else {}),
