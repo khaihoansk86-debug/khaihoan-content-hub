@@ -10598,7 +10598,7 @@ def call_hub_llm(
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=38) as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:
                 out = json.loads(resp.read().decode("utf-8", errors="replace"))
                 txt = str(((out.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
                 if txt:
@@ -11185,7 +11185,7 @@ def generate_ai_platform_strategy(
         '    {"hook": "Câu Hook mở đầu viết sẵn đúng giọng văn & đúng chuẩn nền tảng này", "format": "Định dạng (VD: Reels 25s / Chuỗi Thread 3 tầng / Đa ảnh 4 tấm / Clip TikTok POV)", "rationale": "Lý do đề xuất (bắt từ câu hỏi khách nào hoặc nhân bản từ bài thắng nào)"}\n'
         "  ]\n"
         "}\n"
-        "(Yêu cầu `next_post_ideas` có đúng 3 ý tưởng bài viết thực chiến).\n\n"
+        "(Yêu cầu `next_post_ideas` có đúng 3 ý tưởng bài viết thực chiến; mỗi trường viết cực kỳ cô đọng, súc tích 1-2 câu dưới 280 ký tự, dùng dấu nháy đơn '...' thay vì ngoặc kép khi trích dẫn tên bài viết để JSON luôn sạch 100%).\n\n"
         f"DỮ LIỆU THẬT TỪ SERVER ({plat_label}):\n"
         f"{json.dumps(evidence, ensure_ascii=False)}"
     )
@@ -11193,8 +11193,8 @@ def generate_ai_platform_strategy(
     raw_txt, model_tag = call_hub_llm(
         system_prompt=sys_prompt,
         user_prompt=user_prompt,
-        temperature=0.32,
-        max_tokens=1700,
+        temperature=0.3,
+        max_tokens=4096,
         json_mode=True,
         db_path=db_path,
     )
