@@ -1504,6 +1504,12 @@ def _normalize_platform_meta(raw: dict[str, Any] | None, caption: str = "") -> d
         out["fb_graph_post_id"] = str(raw.get("fb_graph_post_id") or "").strip()
     if "first_comment_posted" in raw:
         out["first_comment_posted"] = bool(raw.get("first_comment_posted"))
+    if "layout_preset" in raw:
+        out["layout_preset"] = str(raw.get("layout_preset") or "").strip().upper()
+    if "format_style" in raw:
+        out["format_style"] = str(raw.get("format_style") or "").strip()
+    if "quality_score" in raw:
+        out["quality_score"] = str(raw.get("quality_score") or "").strip()
     return out
 
 
@@ -9082,7 +9088,12 @@ def get_daily_performance_summary(
         dedupe_sig = low[:60]
         if dedupe_sig in seen_q_texts:
             continue
-        if "?" in txt or any(w in low for w in ("tư vấn", "giúp", "không ạ", "ko ạ", "hong", "sao", "nên dùng", "loại nào")) or cr["risk_level"] == "medical_sales" or len(sample_questions) < 8:
+        is_real_inquiry = (
+            "?" in txt
+            or any(w in low for w in ("tư vấn", "giúp", "không ạ", "ko ạ", "hong", "sao", "nên dùng", "loại nào", "bao nhiêu", "giá", "ở đâu", "bị mụn", "kích ứng", "bong tróc"))
+            or cr["risk_level"] == "medical_sales"
+        )
+        if is_real_inquiry and len(txt) >= 18:
             if len(sample_questions) < 15:
                 seen_q_texts.add(dedupe_sig)
                 sample_questions.append({
