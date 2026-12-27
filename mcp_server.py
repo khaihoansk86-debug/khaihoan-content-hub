@@ -1193,6 +1193,87 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_sync_web_derma_catalog",
+        description=(
+            "Đồng bộ trực tiếp toàn bộ sản phẩm dược mỹ phẩm & bài viết mới nhất từ website https://khaihoanderma.com "
+            "vào khu vực chung `Operation -> Sản phẩm lên Web -> Web KhaiHoanDerma` (cập nhật giá bán, tồn kho thật, 10 danh mục, bộ ảnh HD và bảng thành phần)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "base_url": {"type": "string", "description": "Mặc định https://khaihoanderma.com"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_search_web_products",
+        description=(
+            "READ-ONLY: Đọc & lọc kho sản phẩm Web Khải Hoàn Derma nằm bên khu vực `Operation -> Sản phẩm lên Web -> Web KhaiHoanDerma` "
+            "(225+ sản phẩm đồng bộ từ khaihoanderma.com) để lên kế hoạch hoặc viết bài Social (Facebook, Threads, TikTok, IG). "
+            "Hỗ trợ tìm theo tên/hoạt chất/vấn đề da (`query`), lọc theo danh mục (`category`: 'Trị Mụn', 'Chống Nắng', 'Chăm Sóc Da', 'Thuốc', 'Làm Sạch Da'...), "
+            "chỉ lấy hàng còn tồn (`in_stock_only=true`), và ưu tiên sản phẩm chưa từng lên bài Social (`unposted_only=true`)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Từ khóa tên SP, hoạt chất, thương hiệu hoặc tình trạng da (vd: 'tretinoin', 'mụn ẩn', 'micellar', 'kem chống nắng')"},
+                "category": {"type": "string", "description": "Danh mục trên web (vd: 'Trị Mụn', 'Chống Nắng', 'Chăm Sóc Da', 'Thuốc', 'Làm Sạch Da', 'Phục hồi da')"},
+                "channel": {"type": "string", "description": "Mặc định 'web_derma' (hoặc 'web_pharma')"},
+                "in_stock_only": {"type": "boolean", "description": "Mặc định true (chỉ lấy sản phẩm còn hàng trên web)"},
+                "unposted_only": {"type": "boolean", "description": "Đặt true để lọc các sản phẩm chưa có bài đăng Social nào"},
+                "limit": {"type": "integer", "description": "Số sản phẩm trả về (mặc định 25, tối đa 100)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_get_web_product_detail",
+        description=(
+            "READ-ONLY: Xem hồ sơ chi tiết 1 sản phẩm trong `Operation -> Web KhaiHoanDerma` (nhận `product_id` như 'wc_derma_3537', mã `wc_id` như '3537', tên SP hoặc link web): "
+            "trả về đầy đủ Thành phần chính, Công dụng, Cách dùng chuẩn y khoa, Giá niêm yết, Tồn kho, bộ 6–11 link ảnh gốc HD và các bài Social đã lên."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "product_ref": {"type": "string", "description": "ID sản phẩm ('wc_derma_3537' hoặc '3537'), tên sản phẩm hoặc link https://khaihoanderma.com/product/..."},
+            },
+            "required": ["product_ref"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_spawn_social_post_from_product",
+        description=(
+            "Từ 1 sản phẩm trong `Operation -> Web KhaiHoanDerma`, tạo ngay bài viết Social (`fb`, `threads`, `tiktok`, `ig`) trong Content Hub: "
+            "tự tải bộ ảnh HD của sản phẩm từ khaihoanderma.com về Xeon (tự chuyển WebP->JPEG & tẩy sạch 100% metadata C2PA/EXIF), "
+            "tự chọn Fanpage `Dược mỹ phẩm-Khải Hoàn Derma` (nếu `platform='fb'` và bỏ trống `channel_id`), "
+            "và tự đặt link sản phẩm vào `first_comment` (giữ thân bài sạch link để ăn đề xuất)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "product_ref": {"type": "string", "description": "ID sản phẩm ('wc_derma_3537' hoặc '3537'), tên SP hoặc link khaihoanderma.com"},
+                "profile_id": {"type": "string", "description": "Mã dự án (mặc định 'khai_hoan')"},
+                "platform": {"type": "string", "enum": ["fb", "threads", "tiktok", "ig"], "description": "Nền tảng đăng (mặc định 'fb')"},
+                "channel_id": {"type": "string", "description": "Mã Page/Kênh đích (để trống = tự chọn Page Dược mỹ phẩm-Khải Hoàn Derma)"},
+                "title": {"type": "string", "description": "Tiêu đề quản lý trên Hub (tùy chọn)"},
+                "caption": {"type": "string", "description": "Nội dung bài viết đã soạn theo giọng văn Page (không chèn link vào thân bài FB)"},
+                "first_comment": {"type": "string", "description": "Nội dung First Comment chứa link SP (để trống = tự điền chuẩn link + giá niêm yết)"},
+                "thread_parts": {"type": "array", "items": {"type": "string"}, "description": "Các tầng nối tiếp Tầng 2, Tầng 3 nếu đăng Threads"},
+                "topic_tag": {"type": "string", "description": "Topic Tag cho Threads (không dấu #)"},
+                "scheduled_date": {"type": "string", "description": "Ngày đăng YYYY-MM-DD"},
+                "scheduled_time": {"type": "string", "description": "Giờ đăng HH:MM (mặc định '09:30')"},
+                "max_images": {"type": "integer", "description": "Số ảnh SP tải từ web gắn vào bài (1–6, mặc định 3 cho bố cục 3B)"},
+                "image_indices": {"type": "array", "items": {"type": "integer"}, "description": "Chọn chỉ số ảnh cụ thể trong gallery SP (0, 1, 2...)"},
+                "layout_preset": {"type": "string", "description": "Preset bố cục Mobile (1V, 1S, 2A, 3B, 4A, 4C)"},
+                "status": {"type": "string", "enum": ["idea", "draft", "review", "approved"], "description": "Trạng thái bài tạo ra (mặc định 'review')"},
+            },
+            "required": ["product_ref"],
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 # Attach standard MCP ToolAnnotations to every tool so Gemini Web / Claude / ChatGPT:
@@ -1220,6 +1301,8 @@ _READ_ONLY_MCP_TOOLS = {
     "hub_list_hot_threads",
     "hub_get_fb_production_queue",
     "hub_check_anti_task",
+    "hub_search_web_products",
+    "hub_get_web_product_detail",
 }
 _DESTRUCTIVE_MCP_TOOLS = {"hub_rollback_skill"}
 
@@ -2206,6 +2289,56 @@ async def _dispatch_async(name: str, args: dict) -> object:
             user_obj=mcp_u,
         )
 
+    if name == "hub_sync_web_derma_catalog":
+        res = await asyncio.to_thread(
+            hub.sync_khaihoanderma_catalog,
+            str(args.get("base_url") or "https://khaihoanderma.com"),
+        )
+        await broadcast_event("operation_updated", {"web_derma_synced": res.get("total_products", 0)})
+        return res
+
+    if name == "hub_search_web_products":
+        return await asyncio.to_thread(
+            hub.search_ops_web_products,
+            str(args.get("query") or ""),
+            str(args.get("category") or ""),
+            str(args.get("channel") or "web_derma"),
+            bool(args.get("in_stock_only", True)),
+            bool(args.get("unposted_only", False)),
+            int(args.get("limit") or 25),
+            True,
+        )
+
+    if name == "hub_get_web_product_detail":
+        prod = await asyncio.to_thread(hub.get_ops_product_detail, str(args["product_ref"]))
+        return {"ok": True, "product": prod}
+
+    if name == "hub_spawn_social_post_from_product":
+        mcp_u = _CURRENT_MCP_USER.get()
+        actor = (mcp_u.get("username") if mcp_u else "") or "anti"
+        res = await asyncio.to_thread(
+            hub.spawn_social_post_from_ops_product,
+            product_ref=str(args["product_ref"]),
+            profile_id=str(args.get("profile_id") or "khai_hoan"),
+            platform_name=str(args.get("platform") or "fb"),
+            channel_id=str(args.get("channel_id") or ""),
+            title=str(args.get("title") or ""),
+            caption=str(args.get("caption") or ""),
+            first_comment=str(args.get("first_comment") or ""),
+            thread_parts=args.get("thread_parts") if isinstance(args.get("thread_parts"), list) else None,
+            topic_tag=str(args.get("topic_tag") or ""),
+            scheduled_date=str(args.get("scheduled_date") or ""),
+            scheduled_time=str(args.get("scheduled_time") or "09:30"),
+            max_images=int(args.get("max_images") or 3),
+            image_indices=args.get("image_indices") if isinstance(args.get("image_indices"), list) else None,
+            layout_preset=str(args.get("layout_preset") or ""),
+            status=str(args.get("status") or "review"),
+            owner_agent=actor,
+        )
+        await broadcast_event("posts_updated", res.get("post") or {})
+        await broadcast_event("operation_updated", {"spawned_from_product": res.get("product", {}).get("id")})
+        return res
+
     if name == "hub_chrome_command":
         cmd = hub.enqueue_ext_command(
             action=args["action"],
@@ -2292,7 +2425,8 @@ server = Server(
         "TUYỆT ĐỐI KHÔNG BAO GIỜ chia nhỏ thành chuỗi `switch_channel` -> `inspect_dom` -> `click_or_type` để tự gõ từng ô trên trình duyệt! "
         "(3) Khi soạn nhiều câu trả lời Hot Threads, LUÔN dùng `hub_batch_save_hot_thread_replies` để lưu toàn bộ 3–4 câu trong 1 lệnh duy nhất. "
         "(4) Với Facebook quy mô nhiều Fanpage (10–100 Page): gọi `hub_get_fb_production_queue` trước để lấy đúng Fanpage thiếu lịch + Persona + Hook tránh trùng; "
-        "sau đó gọi 1 lần `hub_batch_create_posts` (tối đa ~15 bài/mẻ) kèm `first_comment` chứa Link, `photo_brief` mô tả ảnh thật cần lấy, và `next_actor='anti'` để Anti máy Mac tự soi Eagle gắn ảnh rồi chuyển Content duyệt."
+        "sau đó gọi 1 lần `hub_batch_create_posts` (tối đa ~15 bài/mẻ) kèm `first_comment` chứa Link, `photo_brief` mô tả ảnh thật cần lấy, và `next_actor='anti'` để Anti máy Mac tự soi Eagle gắn ảnh rồi chuyển Content duyệt. "
+        "(5) Khi lên kế hoạch hoặc viết bài dược mỹ phẩm cho Khải Hoàn Derma / Skincare: gọi `hub_search_web_products` và `hub_get_web_product_detail` để đọc kho 225+ sản phẩm thật trong `Operation -> Sản phẩm lên Web -> Web KhaiHoanDerma` (đúng hoạt chất, giá niêm yết, tồn kho thật), rồi dùng `hub_spawn_social_post_from_product` để tự kéo ảnh sản phẩm sạch metadata + gắn link mua hàng xuống First Comment."
     ),
     on_list_tools=list_tools,
     on_call_tool=call_tool,
@@ -2377,7 +2511,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "15.8"
+UI_BUILD_VERSION = "16.1"
 
 
 async def api_auth_login(request):
@@ -3435,8 +3569,16 @@ async def api_operation_overview(request):
     if not auth.can_access_tab(user, "operation"):
         return JSONResponse({"error": "Bạn không có quyền truy cập Khu Vận Hành (Operation)."}, status_code=403)
     handoff_posts = hub.list_ops_handoff_posts()
-    products = hub.list_ops_products()
+    products = hub.list_ops_products(slim=True)
     campaigns = ops_notion_bridge.list_ops_campaigns()
+    last_web_sync = {}
+    try:
+        with hub.get_db() as db:
+            row = db.execute("SELECT value_json FROM remote_kv_config WHERE key='web_derma_last_sync'").fetchone()
+            if row and row["value_json"]:
+                last_web_sync = json.loads(row["value_json"])
+    except Exception:
+        last_web_sync = {}
     # Also return approved/posted posts not yet handed off so team can pick them in 1 click
     pickable = [
         p for p in hub.list_posts()
@@ -3448,6 +3590,7 @@ async def api_operation_overview(request):
         "campaigns": campaigns,
         "pickable_posts": pickable[:50],
         "stats": hub.get_ops_summary_stats(),
+        "web_derma_sync": last_web_sync,
     })
 
 
@@ -3633,6 +3776,127 @@ async def api_operation_products_delete(request):
         hub.log_activity(user["display_name"], "ops_product_delete", "ops_product", pid, f"Xóa sản phẩm bàn giao {pid}", user_id=user["id"])
         await broadcast_event("operation_updated", res)
         return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_operation_product_detail(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "operation"):
+        return JSONResponse({"error": "Bạn không có quyền xem Sản phẩm trong Operation."}, status_code=403)
+    try:
+        pid = request.path_params["pid"]
+        prod = await asyncio.to_thread(hub.get_ops_product_detail, pid)
+        return JSONResponse({"ok": True, "product": prod})
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_operation_sync_web_derma(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "operation"):
+        return JSONResponse({"error": "Bạn không có quyền đồng bộ Operation."}, status_code=403)
+    try:
+        body = {}
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        base_u = str((body or {}).get("base_url") or "https://khaihoanderma.com").strip()
+        res = await asyncio.to_thread(hub.sync_khaihoanderma_catalog, base_u)
+        hub.log_activity(
+            user["display_name"],
+            "ops_sync_web_derma",
+            "ops_product",
+            "web_derma",
+            f"Đồng bộ {res.get('total_products', 0)} SP từ {base_u} ({res.get('in_stock', 0)} còn hàng)",
+            user_id=user["id"],
+        )
+        await broadcast_event("operation_updated", {"web_derma_synced": res.get("total_products", 0)})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_operation_product_spawn_social(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        pid = request.path_params["pid"]
+        body = {}
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        target_prof = str(body.get("profile_id") or "khai_hoan").strip() or "khai_hoan"
+        if not auth.can_access_profile(user, target_prof):
+            allowed = user.get("allowed_profiles") or []
+            if allowed:
+                target_prof = allowed[0]
+            else:
+                return JSONResponse({"error": "Tài khoản chưa được phân quyền vào dự án Content đích."}, status_code=403)
+        res = await asyncio.to_thread(
+            hub.spawn_social_post_from_ops_product,
+            product_ref=pid,
+            profile_id=target_prof,
+            platform_name=str(body.get("platform") or "fb"),
+            channel_id=str(body.get("channel_id") or ""),
+            title=str(body.get("title") or ""),
+            caption=str(body.get("caption") or ""),
+            first_comment=str(body.get("first_comment") or ""),
+            scheduled_date=str(body.get("scheduled_date") or ""),
+            scheduled_time=str(body.get("scheduled_time") or "09:30"),
+            max_images=int(body.get("max_images") or 3),
+            layout_preset=str(body.get("layout_preset") or ""),
+            status=str(body.get("status") or "draft"),
+            owner_agent="human",
+        )
+        post = res["post"]
+        hub.log_activity(
+            user["display_name"],
+            "ops_spawn_social_post",
+            "post",
+            post["id"],
+            f"Tạo bài {post['platform'].upper()} #{post.get('ref_code') or post['id']} từ SP Web Derma '{res['product']['name']}'",
+            user_id=user["id"],
+        )
+        await broadcast_event("posts_updated", post)
+        await broadcast_event("operation_updated", {"spawned_post": post["id"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_gpt_web_products(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    ref = str(qp.get("product_ref") or "").strip()
+    try:
+        if ref:
+            prod = await asyncio.to_thread(hub.get_ops_product_detail, ref)
+            return JSONResponse({"ok": True, "product": prod})
+        res = await asyncio.to_thread(
+            hub.search_ops_web_products,
+            str(qp.get("query") or ""),
+            str(qp.get("category") or ""),
+            str(qp.get("channel") or "web_derma"),
+            str(qp.get("in_stock_only", "true")).lower() not in ("0", "false", "no"),
+            str(qp.get("unposted_only", "false")).lower() in ("1", "true", "yes"),
+            int(qp.get("limit") or 25),
+            True,
+        )
+        return JSONResponse(res)
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -7754,6 +8018,22 @@ async def api_openapi_schema(request):
         },
         "security": [{"BearerAuth": []}],
         "paths": {
+            "/api/gpt/web-products": {
+                "get": {
+                    "operationId": "searchOrGetWebDermaProducts",
+                    "summary": "Đọc kho 225+ sản phẩm dược mỹ phẩm Web Khải Hoàn Derma trong khu Operation (lọc theo từ khóa, danh mục, tồn kho, chưa lên bài Social, hoặc truyền product_ref để lấy toàn bộ thành phần & ảnh HD)",
+                    "x-openai-isConsequential": False,
+                    "parameters": [
+                        {"name": "query", "in": "query", "schema": {"type": "string"}, "description": "Từ khóa tên SP / hoạt chất / tình trạng da"},
+                        {"name": "category", "in": "query", "schema": {"type": "string"}, "description": "Danh mục (Trị Mụn, Chống Nắng, Chăm Sóc Da, Thuốc, Làm Sạch Da...)"},
+                        {"name": "in_stock_only", "in": "query", "schema": {"type": "boolean", "default": True}},
+                        {"name": "unposted_only", "in": "query", "schema": {"type": "boolean", "default": False}},
+                        {"name": "product_ref", "in": "query", "schema": {"type": "string"}, "description": "Truyền ID (wc_derma_3537) hoặc tên SP để lấy chi tiết đầy đủ 1 sản phẩm"},
+                        {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 25}},
+                    ],
+                    "responses": {"200": {"description": "Danh sách hoặc chi tiết sản phẩm Web Derma"}},
+                }
+            },
             "/api/gpt/plan-and-posts": {
                 "get": {
                     "operationId": "getPlanAndPosts",
@@ -7858,6 +8138,7 @@ async def api_openapi_schema(request):
 routes = [
     Route("/", ui_index, methods=["GET"]),
     Route("/openapi.json", api_openapi_schema, methods=["GET"]),
+    Route("/api/gpt/web-products", api_gpt_web_products, methods=["GET"]),
     Route("/api/gpt/plan-and-posts", api_gpt_plan_and_posts, methods=["GET"]),
     Route("/api/gpt/posts/{ref_or_id}", api_gpt_post_detail, methods=["GET"]),
     Route("/api/gpt/posts/{ref_or_id}", api_gpt_post_patch, methods=["PATCH"]),
@@ -7998,8 +8279,11 @@ routes = [
     Route("/api/operation/ads-board", api_operation_ads_board_get, methods=["GET"]),
     Route("/api/operation/ads-board", api_operation_ads_board_save, methods=["POST"]),
     Route("/api/operation/products", api_operation_products_upsert, methods=["POST"]),
+    Route("/api/operation/products/{pid}", api_operation_product_detail, methods=["GET"]),
     Route("/api/operation/products/{pid}", api_operation_products_upsert, methods=["PATCH"]),
     Route("/api/operation/products/{pid}", api_operation_products_delete, methods=["DELETE"]),
+    Route("/api/operation/products/{pid}/spawn-social", api_operation_product_spawn_social, methods=["POST"]),
+    Route("/api/operation/sync-web-derma", api_operation_sync_web_derma, methods=["POST"]),
     Route("/api/operation/campaigns", api_operation_campaigns_upsert, methods=["POST"]),
     Route("/api/operation/campaigns/{cid}", api_operation_campaigns_upsert, methods=["PATCH"]),
     Route("/api/operation/campaigns/{cid}", api_operation_campaigns_delete, methods=["DELETE"]),

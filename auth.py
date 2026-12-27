@@ -721,7 +721,7 @@ def check_api_token_request(user: dict[str, Any], method: str, path: str) -> tup
 
     if path.startswith("/api/operation"):
         needed = "ops:write" if is_write else "ops:read"
-        if needed in scopes or (not is_write and "ops:write" in scopes):
+        if needed in scopes or (not is_write and ("ops:write" in scopes or "content:read" in scopes or "content:write" in scopes)):
             return True, ""
         return False, f"Access Token thiếu quyền '{needed}' cho Operation Hub."
 

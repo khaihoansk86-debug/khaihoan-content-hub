@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '15.8';
+    const HUB_CLIENT_UI_BUILD = '16.1';
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -853,10 +853,14 @@ const $ = id => document.getElementById(id);
         const webChannels = Object.entries(OPS_CHANNEL_META).filter(([k]) => k.startsWith('web_'));
         $('sidebarOpsChannelsList').innerHTML = webChannels.map(([chKey, meta]) => {
           const act = CURRENT_PAGE === 'operation' && curSub === 'products' && curCh === chKey;
+          const cntBadge = (chKey === 'web_derma' && STATE.ops_stats && STATE.ops_stats.web_derma_total != null)
+            ? `<span class="count" id="countOpsWebDermaSide" style="color:#6ee7b7;">${STATE.ops_stats.web_derma_total}</span>`
+            : (chKey === 'web_derma' ? `<span class="count" id="countOpsWebDermaSide" style="color:#6ee7b7;"></span>` : '');
           return `
             <div class="nav-item ${act ? 'active' : ''}" style="padding:5px 8px;font-size:12px;" onclick="selectOpsNav('products', '', '${esc(chKey)}')">
               <i data-lucide="globe" style="width:13px;height:13px;"></i>
               <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(meta.label)}</span>
+              ${cntBadge}
             </div>
           `;
         }).join('');
