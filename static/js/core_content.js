@@ -1223,8 +1223,12 @@ const $ = id => document.getElementById(id);
     let SHOP_PLAN_VIEW = 'month'; // 'month' | 'week' | 'matrix'
     let SHOP_PLAN_WEEK_OFFSET = 0;
     let SHOP_PLAN_SELECTED_DATE = '';
+    let SHOP_PLAN_PICKER_OPEN = false;
+    let SHOP_PLAN_PICKER_Q = '';
+
     window.setShopPlanView = v => {
       SHOP_PLAN_VIEW = v || 'month';
+      SHOP_PLAN_PICKER_OPEN = false;
       renderCurrentPage();
     };
     window.shiftShopPlanWeek = delta => {
@@ -1235,16 +1239,132 @@ const $ = id => document.getElementById(id);
       ACTIVE_PLATFORM_GROUP = plat || '';
       ACTIVE_CHANNEL_ID = '';
       SHOP_PLAN_SELECTED_DATE = '';
+      SHOP_PLAN_PICKER_OPEN = false;
       renderCurrentPage();
     };
     window.setShopPlanChannel = cid => {
       ACTIVE_CHANNEL_ID = cid || '';
+      SHOP_PLAN_PICKER_OPEN = false;
+      SHOP_PLAN_PICKER_Q = '';
       renderCurrentPage();
+    };
+    window.toggleShopPlanPicker = ev => {
+      if (ev) ev.stopPropagation();
+      SHOP_PLAN_PICKER_OPEN = !SHOP_PLAN_PICKER_OPEN;
+      SHOP_PLAN_PICKER_Q = '';
+      renderCurrentPage();
+      if (SHOP_PLAN_PICKER_OPEN) {
+        setTimeout(() => { const inp = $('mpPickerSearchInp'); if (inp) inp.focus(); }, 20);
+      }
+    };
+    window.filterShopPlanPicker = val => {
+      SHOP_PLAN_PICKER_Q = String(val || '').trim().toLowerCase();
+      document.querySelectorAll('#mpPickerList .mp-picker-opt').forEach(el => {
+        const hay = (el.dataset.search || '').toLowerCase();
+        el.style.display = (!SHOP_PLAN_PICKER_Q || hay.includes(SHOP_PLAN_PICKER_Q)) ? 'flex' : 'none';
+      });
     };
     window.selectShopPlanDay = ds => {
       SHOP_PLAN_SELECTED_DATE = (SHOP_PLAN_SELECTED_DATE === ds) ? '' : ds;
       renderCurrentPage();
     };
+    document.addEventListener('click', ev => {
+      if (SHOP_PLAN_PICKER_OPEN && !ev.target.closest('.mp-picker-wrap')) {
+        SHOP_PLAN_PICKER_OPEN = false;
+        const menu = $('mpPickerMenu');
+        if (menu) menu.style.display = 'none';
+      }
+    });
+
+    function _mpPlatBadgeHtml(plat) {
+      const p = String(plat || 'fb').toLowerCase();
+      const map = { fb: 'f', threads: '@', tiktok: '♪', ig: 'IG', web: 'W' };
+      return `<span class="mp-plat-badge ${esc(p)}">${map[p] || p.slice(0, 2).toUpperCase()}</span>`;
+    }
+
+    function _mpStatusColor(st) {
+      if (st === 'posted') return '#10b981';
+      if (st === 'approved' || st === 'filled') return '#3b82f6';
+      if (st === 'review') return '#f59e0b';
+      return '#64748b';
+    }
+
+    function _renderMetaMonthGridHtml(posts, chNameMap, pMap) {
+      const firstDay = new Date(CAL_YEAR, CAL_MONTH, 1).getDay();
+      const daysInMonth = new Date(CAL_YEAR, CAL_MONTH + 1, 0).getDate();
+      const startOffset = (firstDay + 6) % 7;
+      const byDate = {};
+      posts.forEach(p => {
+        if (!p.scheduled_date) return;
+        (byDate[p.scheduled_date] = byDate[p.scheduled_date] || []).push(p);
+      });
+      CAL_LAST_BY_DATE = byDate;
+
+      const todayStr = getLocalDateStr();
+      let cells = '';
+      for (let i = 0; i < startOffset; i++) cells += `<div class="mp-day-cell other"></div>`;
+      for (let d = 1; d <= daysInMonth; d++) {
+        const dStr = `${CAL_YEAR}-${String(CAL_MONTH + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const dayPosts = (byDate[dStr] || []).slice().sort((a, b) => (a.scheduled_time || '09:00').localeCompare(b.scheduled_time || '09:00'));
+        const isToday = dStr === todayStr;
+
+        const cardsHtml = dayPosts.slice(0, 4).map(p => {
+          const chName = chNameMap[p.channel_id] || (pMap[p.profile_id] || {}).name || p.platform.toUpperCase();
+          const stLbl = (STATUS_MAP[p.status] || {}).label || p.status;
+          const cleanTitle = (p.title || p.caption || chName || 'Bài viết').replace(/^\[[^\]]+\]\s*/, '');
+          const bd = _mpStatusColor(p.status);
+          const thumb = p.image_path ? resolveMediaUrl(p.image_path) : '';
+          const tip = `${p.scheduled_time || '09:00'} · ${stLbl}\nKênh: ${chName}\n${cleanTitle}\n(Kéo thả sang ô ngày khác để đổi lịch)`;
+          return `
+            <div class="mp-card" draggable="true"
+                 style="border-left:3px solid ${bd};"
+                 ondragstart="DRAGGED_POST_ID='${esc(p.id)}'; event.dataTransfer.setData('text/plain', '${esc(p.id)}');"
+                 onclick="openSidePeek('${esc(p.id)}')"
+                 data-tip="${esc(tip)}">
+              <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;">
+                <div style="display:flex;align-items:center;gap:5px;">
+                  ${_mpPlatBadgeHtml(p.platform)}
+                  <span style="font-size:10.5px;font-weight:700;color:#e2e8f0;">${esc((p.scheduled_time || '09:00').slice(0, 5))}</span>
+                  <span style="font-size:10px;color:#93c5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(chName)}</span>
+                </div>
+                <div style="font-size:11px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(cleanTitle)}</div>
+              </div>
+              ${thumb ? `<img src="${thumb}" class="mp-card-thumb" alt="">` : ''}
+            </div>
+          `;
+        }).join('') + (dayPosts.length > 4
+          ? `<div class="cal-more" style="margin-top:2px;font-size:11px;font-weight:600;color:#60a5fa;padding:2px 6px;border-radius:6px;background:rgba(59,130,246,0.1);text-align:center;" onclick="openDayPostsModal('${dStr}')">+${dayPosts.length - 4} bài nữa</div>`
+          : '');
+
+        cells += `
+          <div class="mp-day-cell ${isToday ? 'today' : ''}"
+               ondragover="event.preventDefault(); event.currentTarget.classList.add('drag-over');"
+               ondragleave="event.currentTarget.classList.remove('drag-over');"
+               ondrop="onCalCellDrop(event, '${dStr}')">
+            <div class="mp-day-top">
+              <span class="mp-day-num">${d}</span>
+              <div style="display:flex;align-items:center;gap:4px;">
+                ${dayPosts.length ? `<span style="font-size:10px;color:#64748b;font-weight:600;">${dayPosts.length}</span>` : ''}
+                <button type="button" class="mp-day-add" data-tip="Lên lịch bài mới ngày ${dStr}" onclick="createNewPostForDate('${dStr}')">
+                  <i data-lucide="plus" style="width:12px;height:12px;"></i>
+                </button>
+              </div>
+            </div>
+            ${cardsHtml}
+          </div>
+        `;
+      }
+      const totalCells = startOffset + daysInMonth;
+      const tailPad = (7 - (totalCells % 7)) % 7;
+      for (let i = 0; i < tailPad; i++) cells += `<div class="mp-day-cell other"></div>`;
+
+      return `
+        <div class="mp-month-head">
+          <div>Thứ 2</div><div>Thứ 3</div><div>Thứ 4</div><div>Thứ 5</div><div>Thứ 6</div><div>Thứ 7</div><div>Chủ Nhật</div>
+        </div>
+        <div class="mp-month-grid">${cells}</div>
+      `;
+    }
 
     function _renderMetaWeekCalendarHtml(posts, chNameMap, pMap, weekOffset) {
       const todayStr = getLocalDateStr();
@@ -1258,9 +1378,7 @@ const $ = id => document.getElementById(id);
         const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
         days.push({ ds, dayName: dayNames[i], dayNum: d.getDate(), monthNum: d.getMonth() + 1, isToday: ds === todayStr });
       }
-      const statusBorder = st => st === 'posted' ? '#10b981' : (st === 'approved' ? '#3b82f6' : (st === 'review' ? '#f59e0b' : '#64748b'));
       const statusLabel = st => (STATUS_MAP[st] || {}).label || st;
-      const rangeLabel = `${String(days[0].dayNum).padStart(2, '0')}/${String(days[0].monthNum).padStart(2, '0')} – ${String(days[6].dayNum).padStart(2, '0')}/${String(days[6].monthNum).padStart(2, '0')}/${monday.getFullYear()}`;
 
       const colsHtml = days.map(d => {
         const dayPosts = posts.filter(p => p.scheduled_date === d.ds)
@@ -1268,69 +1386,57 @@ const $ = id => document.getElementById(id);
         const cardsHtml = dayPosts.map(p => {
           const chName = chNameMap[p.channel_id] || (pMap[p.profile_id] || {}).name || p.platform.toUpperCase();
           const thumb = p.image_path ? resolveMediaUrl(p.image_path) : '';
-          const bd = statusBorder(p.status);
+          const bd = _mpStatusColor(p.status);
           const cleanTitle = (p.title || p.caption || 'Chưa có tiêu đề').replace(/^\[[^\]]+\]\s*/, '');
+          const tip = `${p.scheduled_time || '09:00'} · ${statusLabel(p.status)}\nKênh: ${chName}\n${cleanTitle}`;
           return `
-            <div draggable="true"
+            <div class="mp-week-card" draggable="true"
+                 style="border-left:3px solid ${bd};"
                  ondragstart="DRAGGED_POST_ID='${esc(p.id)}'; event.dataTransfer.setData('text/plain', '${esc(p.id)}');"
                  onclick="openSidePeek('${esc(p.id)}')"
-                 title="${esc((p.scheduled_time || '09:00') + ' · ' + chName + ' · ' + cleanTitle)}"
-                 style="background:#151823;border:1px solid var(--border);border-left:3px solid ${bd};border-radius:8px;padding:7px 8px;cursor:pointer;display:flex;flex-direction:column;gap:5px;transition:border-color .15s;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;">
-                <span style="font-size:11px;font-weight:700;color:var(--text);">${esc(p.scheduled_time || '09:00')}</span>
-                <span class="pill ${esc(p.platform)}" style="padding:1px 5px;font-size:9px;">${esc((p.platform || '').toUpperCase())}</span>
+                 data-tip="${esc(tip)}">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:5px;">
+                <div style="display:flex;align-items:center;gap:5px;">
+                  ${_mpPlatBadgeHtml(p.platform)}
+                  <span style="font-size:11.5px;font-weight:700;color:#f8fafc;">${esc((p.scheduled_time || '09:00').slice(0, 5))}</span>
+                </div>
+                <span style="font-size:10px;color:${bd};font-weight:600;">● ${esc(statusLabel(p.status))}</span>
               </div>
-              <div style="font-size:10.5px;color:#93c5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(_compactChannelName(chName, 22))}</div>
-              ${thumb ? `<img src="${thumb}" alt="" style="width:100%;height:68px;object-fit:cover;border-radius:5px;border:1px solid rgba(255,255,255,0.06);">` : ''}
-              <div style="font-size:11.5px;color:var(--text);line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${esc(cleanTitle)}</div>
-              <div style="display:flex;align-items:center;justify-content:space-between;font-size:10px;color:var(--text-dim);">
-                <span>${esc(statusLabel(p.status))}</span>
-                ${p.ref_code ? `<span style="font-family:ui-monospace,monospace;color:#93c5fd;">#${esc(p.ref_code)}</span>` : ''}
-              </div>
+              <div style="font-size:11px;color:#93c5fd;font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${esc(chName)}</div>
+              ${thumb ? `<img src="${thumb}" alt="" style="width:100%;height:78px;object-fit:cover;border-radius:6px;border:1px solid rgba(255,255,255,0.06);">` : ''}
+              <div style="font-size:11.5px;color:#e2e8f0;line-height:1.38;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${esc(cleanTitle)}</div>
             </div>
           `;
         }).join('');
 
         return `
-          <div style="display:flex;flex-direction:column;min-height:460px;background:${d.isToday ? 'rgba(59,130,246,0.05)' : '#10121b'};border-right:1px solid var(--border);"
+          <div class="mp-week-col ${d.isToday ? 'today' : ''}"
                ondragover="event.preventDefault(); event.currentTarget.classList.add('drag-over');"
                ondragleave="event.currentTarget.classList.remove('drag-over');"
                ondrop="onCalCellDrop(event, '${d.ds}')">
-            <div style="padding:9px 8px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;background:${d.isToday ? 'rgba(59,130,246,0.12)' : 'rgba(255,255,255,0.02)'};">
+            <div class="mp-week-head">
               <div>
-                <div style="font-size:10.5px;font-weight:600;color:${d.isToday ? '#93c5fd' : 'var(--text-dim)'};text-transform:uppercase;">${d.dayName}</div>
-                <div style="font-size:15px;font-weight:800;color:${d.isToday ? '#60a5fa' : 'var(--text)'};">${d.dayNum}<span style="font-size:11px;font-weight:500;color:var(--text-dim);">/${d.monthNum}</span></div>
+                <div style="font-size:10.5px;font-weight:700;color:${d.isToday ? '#93c5fd' : '#64748b'};text-transform:uppercase;">${d.dayName}</div>
+                <div style="display:flex;align-items:baseline;gap:3px;margin-top:2px;">
+                  <span style="font-size:16px;font-weight:800;color:${d.isToday ? '#60a5fa' : '#f8fafc'};">${d.dayNum}</span>
+                  <span style="font-size:11px;color:#64748b;">Thg ${d.monthNum}</span>
+                </div>
               </div>
               <div style="display:flex;align-items:center;gap:4px;">
-                ${dayPosts.length ? `<span style="font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,0.07);color:var(--text-muted);">${dayPosts.length}</span>` : ''}
-                <button type="button" class="cal-add-btn" style="opacity:1;" title="Tạo bài cho ngày ${d.ds}" onclick="createNewPostForDate('${d.ds}')"><i data-lucide="plus" style="width:12px;height:12px;"></i></button>
+                ${dayPosts.length ? `<span style="font-size:10.5px;padding:1px 7px;border-radius:999px;background:rgba(255,255,255,0.08);color:#cbd5e1;font-weight:600;">${dayPosts.length}</span>` : ''}
+                <button type="button" class="mp-day-add" style="opacity:1;" data-tip="Lên lịch bài mới ngày ${d.ds}" onclick="createNewPostForDate('${d.ds}')">
+                  <i data-lucide="plus" style="width:12px;height:12px;"></i>
+                </button>
               </div>
             </div>
-            <div style="padding:7px 6px;display:flex;flex-direction:column;gap:7px;flex:1;">
-              ${cardsHtml || `<div style="margin:auto;font-size:11px;color:var(--text-dim);opacity:0.45;text-align:center;padding:20px 6px;">Chưa có lịch</div>`}
+            <div style="padding:8px 7px;display:flex;flex-direction:column;gap:8px;flex:1;">
+              ${cardsHtml || `<div style="margin:auto;font-size:11px;color:#475569;text-align:center;padding:24px 6px;">Trống lịch</div>`}
             </div>
           </div>
         `;
       }).join('');
 
-      return `
-        <div class="notion-cal-wrap" style="overflow:hidden;">
-          <div class="cal-top">
-            <div style="display:flex;align-items:center;gap:6px;">
-              <button type="button" class="btn-notion" onclick="shiftShopPlanWeek(-1)"><i data-lucide="chevron-left"></i></button>
-              <strong style="font-size:14px;min-width:155px;text-align:center;">Tuần ${rangeLabel}</strong>
-              <button type="button" class="btn-notion" onclick="shiftShopPlanWeek(1)"><i data-lucide="chevron-right"></i></button>
-              <button type="button" class="btn-notion" onclick="shiftShopPlanWeek(0)" style="margin-left:4px;">Tuần này</button>
-            </div>
-            <span style="font-size:11.5px;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
-              <i data-lucide="move" style="width:13px;height:13px;"></i> Kéo thả thẻ bài sang cột ngày khác để đổi lịch
-            </span>
-          </div>
-          <div style="display:grid;grid-template-columns:repeat(7, minmax(150px, 1fr));overflow-x:auto;">
-            ${colsHtml}
-          </div>
-        </div>
-      `;
+      return `<div class="mp-week-grid">${colsHtml}</div>`;
     }
 
     function renderShopPlanMatrixView(shop, shopPosts) {
@@ -1340,77 +1446,125 @@ const $ = id => document.getElementById(id);
       const plat = ACTIVE_PLATFORM_GROUP || '';
       const chs = activeChs.filter(c => !plat || c.platform === plat);
       let platPosts = shopPosts.filter(p => !plat || p.platform === plat);
-      if (ACTIVE_CHANNEL_ID) {
-        const selCh = activeChs.find(c => c.id === ACTIVE_CHANNEL_ID);
-        if (selCh) {
-          const samePlatCnt = activeChs.filter(c => c.platform === selCh.platform).length;
-          platPosts = platPosts.filter(p => samePlatCnt <= 1
-            ? (p.channel_id === selCh.id || (!p.channel_id && p.platform === selCh.platform))
-            : (p.channel_id === selCh.id));
-        }
+      const selChObj = ACTIVE_CHANNEL_ID ? activeChs.find(c => c.id === ACTIVE_CHANNEL_ID) : null;
+      if (selChObj) {
+        const samePlatCnt = activeChs.filter(c => c.platform === selChObj.platform).length;
+        platPosts = platPosts.filter(p => samePlatCnt <= 1
+          ? (p.channel_id === selChObj.id || (!p.channel_id && p.platform === selChObj.platform))
+          : (p.channel_id === selChObj.id));
       }
       const chNameMap = Object.fromEntries(activeChs.map(c => [c.id, c.name]));
 
+      // Date header label depending on Month vs Week/Matrix
+      const monthNames = ['Tháng 1','Tháng 2','Tháng 3','Tháng 4','Tháng 5','Tháng 6','Tháng 7','Tháng 8','Tháng 9','Tháng 10','Tháng 11','Tháng 12'];
+      let dateNavHtml = '';
+      if (SHOP_PLAN_VIEW === 'month') {
+        dateNavHtml = `
+          <div class="mp-nav-group">
+            <button type="button" class="mp-nav-btn" onclick="calPrev()" data-tip="Tháng trước"><i data-lucide="chevron-left" style="width:15px;height:15px;"></i></button>
+            <button type="button" class="mp-nav-btn" onclick="calToday()">Hôm nay</button>
+            <button type="button" class="mp-nav-btn" onclick="calNext()" data-tip="Tháng sau"><i data-lucide="chevron-right" style="width:15px;height:15px;"></i></button>
+          </div>
+          <span class="mp-title-date">${monthNames[CAL_MONTH]}, ${CAL_YEAR}</span>
+        `;
+      } else {
+        const base = new Date();
+        const dow = (base.getDay() + 6) % 7;
+        const mon = new Date(base.getFullYear(), base.getMonth(), base.getDate() - dow + (SHOP_PLAN_WEEK_OFFSET * 7));
+        const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+        const wLbl = `${String(mon.getDate()).padStart(2,'0')}/${String(mon.getMonth()+1).padStart(2,'0')} – ${String(sun.getDate()).padStart(2,'0')}/${String(sun.getMonth()+1).padStart(2,'0')}/${sun.getFullYear()}`;
+        dateNavHtml = `
+          <div class="mp-nav-group">
+            <button type="button" class="mp-nav-btn" onclick="shiftShopPlanWeek(-1)" data-tip="Tuần trước"><i data-lucide="chevron-left" style="width:15px;height:15px;"></i></button>
+            <button type="button" class="mp-nav-btn" onclick="shiftShopPlanWeek(0)">Tuần này</button>
+            <button type="button" class="mp-nav-btn" onclick="shiftShopPlanWeek(1)" data-tip="Tuần sau"><i data-lucide="chevron-right" style="width:15px;height:15px;"></i></button>
+          </div>
+          <span class="mp-title-date">${wLbl}</span>
+        `;
+      }
+
       const platPills = [
-        { id: '', label: 'Tất cả' },
-        { id: 'fb', label: '📘 Facebook' },
-        { id: 'threads', label: '🧵 Threads' },
-        { id: 'tiktok', label: '🎬 TikTok' },
+        { id: '', label: 'Tất cả', badge: '' },
+        { id: 'fb', label: 'Facebook', badge: _mpPlatBadgeHtml('fb') },
+        { id: 'threads', label: 'Threads', badge: _mpPlatBadgeHtml('threads') },
+        { id: 'tiktok', label: 'TikTok', badge: _mpPlatBadgeHtml('tiktok') },
       ].filter(x => !x.id || activeChs.some(c => c.platform === x.id)).map(x => `
-        <button type="button" class="btn-notion ${plat === x.id ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setShopPlanPlat('${x.id}')">${x.label}</button>
+        <button type="button" class="mp-plat-chip ${plat === x.id ? 'active' : ''}" onclick="setShopPlanPlat('${x.id}')">${x.badge}<span>${x.label}</span></button>
       `).join('');
 
-      const chSelectHtml = chs.length > 1 ? `
-        <select class="filter-select" style="padding:4px 8px;font-size:11.5px;max-width:210px;" onchange="setShopPlanChannel(this.value)">
-          <option value="">Tất cả kênh (${chs.length})</option>
-          ${chs.map(c => `<option value="${esc(c.id)}" ${ACTIVE_CHANNEL_ID === c.id ? 'selected' : ''}>${esc(_compactChannelName(c.name, 28))}</option>`).join('')}
-        </select>
+      // Custom Meta Business Suite full-name Page Picker (NO truncated ugly native <select>)
+      const pickerLabel = selChObj ? selChObj.name : `Tất cả kênh (${chs.length})`;
+      const chPostCounts = {};
+      shopPosts.forEach(p => { if (p.channel_id) chPostCounts[p.channel_id] = (chPostCounts[p.channel_id] || 0) + 1; });
+      const pickerHtml = chs.length > 0 ? `
+        <div class="mp-picker-wrap">
+          <button type="button" class="mp-picker-btn" onclick="toggleShopPlanPicker(event)" data-tip="${esc(pickerLabel)}">
+            ${selChObj ? _mpPlatBadgeHtml(selChObj.platform) : '<i data-lucide="layers" style="width:14px;height:14px;color:#94a3b8;flex-shrink:0;"></i>'}
+            <span class="mp-picker-btn-text">${esc(pickerLabel)}</span>
+            <i data-lucide="chevron-down" style="width:14px;height:14px;color:#94a3b8;flex-shrink:0;"></i>
+          </button>
+          ${SHOP_PLAN_PICKER_OPEN ? `
+            <div id="mpPickerMenu" class="mp-picker-menu" onclick="event.stopPropagation()">
+              <input id="mpPickerSearchInp" class="mp-picker-search" placeholder="🔍 Tìm tên đầy đủ Page / Kênh..." value="${esc(SHOP_PLAN_PICKER_Q)}" oninput="filterShopPlanPicker(this.value)">
+              <div id="mpPickerList" class="mp-picker-list">
+                <div class="mp-picker-opt ${!ACTIVE_CHANNEL_ID ? 'active' : ''}" data-search="tat ca kenh all" onclick="setShopPlanChannel('')">
+                  <i data-lucide="layers" style="width:15px;height:15px;margin-top:2px;color:#60a5fa;flex-shrink:0;"></i>
+                  <div style="flex:1;">Tất cả kênh (${chs.length})</div>
+                </div>
+                ${chs.map(c => `
+                  <div class="mp-picker-opt ${ACTIVE_CHANNEL_ID === c.id ? 'active' : ''}" data-search="${esc(c.name + ' ' + c.platform)}" onclick="setShopPlanChannel('${esc(c.id)}')">
+                    <div style="margin-top:2px;">${_mpPlatBadgeHtml(c.platform)}</div>
+                    <div style="flex:1;word-break:break-word;">${esc(c.name)}</div>
+                    <span style="font-size:10.5px;color:#64748b;flex-shrink:0;margin-top:2px;">${chPostCounts[c.id] || 0}</span>
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
       ` : '';
 
-      const viewToggleHtml = `
-        <div class="db-tabs-capsule" style="padding:2px;">
-          <div class="db-tab ${SHOP_PLAN_VIEW === 'month' ? 'active' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setShopPlanView('month')">
-            <i data-lucide="calendar-days" style="width:13px;height:13px;"></i> Lịch Tháng
+      const shellHeaderHtml = `
+        <div class="mp-toolbar">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="mp-seg">
+              <button type="button" class="mp-seg-btn ${SHOP_PLAN_VIEW === 'week' ? 'active' : ''}" onclick="setShopPlanView('week')"><i data-lucide="columns-3" style="width:13px;height:13px;"></i> Tuần</button>
+              <button type="button" class="mp-seg-btn ${SHOP_PLAN_VIEW === 'month' ? 'active' : ''}" onclick="setShopPlanView('month')"><i data-lucide="calendar-days" style="width:13px;height:13px;"></i> Tháng</button>
+              <button type="button" class="mp-seg-btn ${SHOP_PLAN_VIEW === 'matrix' ? 'active' : ''}" onclick="setShopPlanView('matrix')"><i data-lucide="table-2" style="width:13px;height:13px;"></i> Ma trận</button>
+            </div>
+            ${dateNavHtml}
           </div>
-          <div class="db-tab ${SHOP_PLAN_VIEW === 'week' ? 'active' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setShopPlanView('week')">
-            <i data-lucide="columns-3" style="width:13px;height:13px;"></i> Lịch Tuần (Meta)
-          </div>
-          <div class="db-tab ${SHOP_PLAN_VIEW === 'matrix' ? 'active' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setShopPlanView('matrix')">
-            <i data-lucide="table-2" style="width:13px;height:13px;"></i> Ma trận Page
-          </div>
-        </div>
-      `;
-
-      const topBarHtml = `
-        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
             ${platPills}
-            ${chSelectHtml}
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-            ${viewToggleHtml}
-            <button type="button" class="btn-notion primary" style="padding:5px 11px;font-size:11.5px;" onclick="createNewPostForDate(getLocalDateStr())">
-              <i data-lucide="plus" style="width:13px;height:13px;"></i> Lên lịch bài mới
+            ${pickerHtml}
+            <button type="button" class="mp-cta-btn" onclick="createNewPostForDate(getLocalDateStr())">
+              <i data-lucide="plus" style="width:14px;height:14px;"></i> Tạo bài viết
             </button>
           </div>
         </div>
+        <div class="mp-subbar">
+          <div class="mp-legend">
+            <span><span class="mp-dot" style="background:#10b981;"></span>Đã đăng</span>
+            <span><span class="mp-dot" style="background:#3b82f6;"></span>Đã duyệt</span>
+            <span><span class="mp-dot" style="background:#f59e0b;"></span>Chờ duyệt</span>
+            <span><span class="mp-dot" style="background:#64748b;"></span>Nháp</span>
+          </div>
+          <span style="display:inline-flex;align-items:center;gap:5px;">
+            <i data-lucide="move" style="width:12px;height:12px;"></i> Kéo thả thẻ bài sang ngày khác để đổi lịch · Rê chuột xem đủ tên Page
+          </span>
+        </div>
       `;
 
-      // MODE 1: MONTH CALENDAR (GOOGLE CALENDAR / META BUSINESS SUITE STYLE)
+      // MODE 1: META MONTH CALENDAR
       if (SHOP_PLAN_VIEW === 'month') {
-        mount.innerHTML = `<div style="display:flex;flex-direction:column;gap:12px;">${topBarHtml}<div id="shopPlanCalMount"></div></div>`;
-        renderCalendarView($('shopPlanCalMount'), platPosts, { [shop.id]: shop });
+        mount.innerHTML = `<div class="mp-shell">${shellHeaderHtml}${_renderMetaMonthGridHtml(platPosts, chNameMap, { [shop.id]: shop })}</div>`;
+        refreshIcons();
         return;
       }
 
-      // MODE 2: WEEK PLANNER (META BUSINESS SUITE 7-COLUMN WEEK VIEW)
+      // MODE 2: META WEEK PLANNER
       if (SHOP_PLAN_VIEW === 'week') {
-        mount.innerHTML = `
-          <div style="display:flex;flex-direction:column;gap:12px;">
-            ${topBarHtml}
-            ${_renderMetaWeekCalendarHtml(platPosts, chNameMap, { [shop.id]: shop }, SHOP_PLAN_WEEK_OFFSET)}
-          </div>
-        `;
+        mount.innerHTML = `<div class="mp-shell">${shellHeaderHtml}${_renderMetaWeekCalendarHtml(platPosts, chNameMap, { [shop.id]: shop }, SHOP_PLAN_WEEK_OFFSET)}</div>`;
         refreshIcons();
         return;
       }
@@ -1436,34 +1590,24 @@ const $ = id => document.getElementById(id);
       };
 
       const rowsHtml = chs.map(c => {
-        const icon = c.platform === 'threads' ? '🧵' : (c.platform === 'tiktok' ? '🎬' : '📘');
         const cells = days.map(d => {
           const dayPosts = platPosts.filter(p => (p.channel_id === c.id || (!p.channel_id && p.platform === c.platform && chs.length === 1)) && p.scheduled_date === d.ds)
             .sort((a, b) => (a.scheduled_time || '').localeCompare(b.scheduled_time || ''));
           const pills = dayPosts.map(p => {
             const sc = statusBadge(p.status);
-            return `<div onclick="event.stopPropagation();openSidePeek('${esc(p.id)}')" title="${esc((p.scheduled_time || '') + ' · ' + (p.title || ''))}" style="background:${sc.bg};color:${sc.fg};border:1px solid ${sc.bd};border-radius:5px;padding:2px 5px;font-size:10.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${sc.icon} <b>${esc(p.scheduled_time || '09:00')}</b> ${esc((p.title || '').replace(/^\[[^\]]+\]\s*/, '').slice(0, 18) || p.ref_code || 'Bài')}</div>`;
+            return `<div onclick="event.stopPropagation();openSidePeek('${esc(p.id)}')" data-tip="${esc((p.scheduled_time || '09:00') + ' · ' + c.name + '\n' + (p.title || ''))}" style="background:${sc.bg};color:${sc.fg};border:1px solid ${sc.bd};border-radius:6px;padding:3px 6px;font-size:10.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><b>${esc(p.scheduled_time || '09:00')}</b> ${esc((p.title || '').replace(/^\[[^\]]+\]\s*/, '').slice(0, 18) || p.ref_code || 'Bài')}</div>`;
           }).join('');
           const isSel = SHOP_PLAN_SELECTED_DATE === d.ds;
-          return `<td onclick="selectShopPlanDay('${d.ds}')" style="vertical-align:top;padding:6px;min-width:118px;max-width:155px;cursor:pointer;${d.isToday ? 'background:rgba(59,130,246,0.06);' : ''}${isSel ? 'outline:1px solid #3b82f6;' : ''}">${pills ? `<div style="display:flex;flex-direction:column;gap:4px;">${pills}</div>` : `<div style="font-size:10.5px;color:var(--text-dim);opacity:0.45;text-align:center;padding:5px 0;">— Trống</div>`}</td>`;
+          return `<td onclick="selectShopPlanDay('${d.ds}')" style="vertical-align:top;padding:6px;min-width:118px;max-width:155px;cursor:pointer;${d.isToday ? 'background:rgba(59,130,246,0.06);' : ''}${isSel ? 'outline:1px solid #3b82f6;' : ''}">${pills ? `<div style="display:flex;flex-direction:column;gap:4px;">${pills}</div>` : `<div style="font-size:10.5px;color:var(--text-dim);opacity:0.4;text-align:center;padding:5px 0;">—</div>`}</td>`;
         }).join('');
-        return `<tr><td style="padding:7px 10px;min-width:175px;max-width:220px;" data-tip="${esc(c.name)}"><div style="font-size:12px;font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${icon} ${esc(_compactChannelName(c.name, 26))}</div></td>${cells}</tr>`;
+        return `<tr><td style="padding:8px 10px;min-width:200px;max-width:260px;" data-tip="${esc(c.name)}"><div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--text);">${_mpPlatBadgeHtml(c.platform)}<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.name)}</span></div></td>${cells}</tr>`;
       }).join('') || `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text-dim);">Chưa có kênh nào.</td></tr>`;
 
-      const listPosts = (SHOP_PLAN_SELECTED_DATE ? platPosts.filter(p => p.scheduled_date === SHOP_PLAN_SELECTED_DATE) : platPosts)
-        .slice().sort((a, b) => `${a.scheduled_date || ''} ${a.scheduled_time || ''}`.localeCompare(`${b.scheduled_date || ''} ${b.scheduled_time || ''}`));
-
       mount.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:12px;">
-          ${topBarHtml}
-          <div style="display:flex;justify-content:flex-end;gap:5px;align-items:center;">
-            ${SHOP_PLAN_SELECTED_DATE ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#93c5fd;" onclick="selectShopPlanDay('')">Ngày ${esc(SHOP_PLAN_SELECTED_DATE)} ✕</button>` : ''}
-            <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(-1)">‹ Tuần trước</button>
-            <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(0)">Tuần này</button>
-            <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="shiftShopPlanWeek(1)">Tuần sau ›</button>
-          </div>
-          <div class="notion-table-wrap" style="overflow-x:auto;">
-            <table class="notion-table ov-compact-table" style="width:100%;">
+        <div class="mp-shell">
+          ${shellHeaderHtml}
+          <div style="overflow-x:auto;">
+            <table class="notion-table ov-compact-table" style="width:100%;border:none;border-radius:0;">
               <thead>
                 <tr>
                   <th>Page / Kênh</th>
@@ -1471,33 +1615,6 @@ const $ = id => document.getElementById(id);
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
-            </table>
-          </div>
-          <div class="notion-table-wrap">
-            <table class="notion-table">
-              <thead>
-                <tr>
-                  <th style="width:92px;">Số hiệu</th>
-                  <th>Bài viết &amp; Kênh</th>
-                  <th style="width:130px;">Lịch đăng</th>
-                  <th style="width:115px;">Trạng thái</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${listPosts.map(p => {
-                  const st = STATUS_MAP[p.status] || { label: p.status };
-                  const ref = _formatPostRef(p, shop);
-                  return `<tr style="cursor:pointer;" onclick="openSidePeek('${esc(p.id)}')">
-                    <td><span class="ref-code-pill">${esc(ref)}</span></td>
-                    <td>
-                      <div style="font-weight:600;font-size:13px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</div>
-                      <div style="font-size:11px;color:var(--text-dim);margin-top:2px;" data-tip="${esc(chNameMap[p.channel_id] || p.platform.toUpperCase())}">${esc(_compactChannelName(chNameMap[p.channel_id] || p.platform.toUpperCase(), 36))}</div>
-                    </td>
-                    <td style="font-size:12px;color:var(--text-muted);white-space:nowrap;">${esc(p.scheduled_date || '—')} ${esc(p.scheduled_time || '')}</td>
-                    <td><span class="pill status-${esc(p.status)}"><span class="status-dot"></span> ${esc(st.label)}</span></td>
-                  </tr>`;
-                }).join('') || `<tr><td colspan="4" style="text-align:center;padding:20px;color:var(--text-dim);">Không có bài viết nào.</td></tr>`}
-              </tbody>
             </table>
           </div>
         </div>
