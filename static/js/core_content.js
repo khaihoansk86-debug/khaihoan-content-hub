@@ -3697,6 +3697,7 @@ const $ = id => document.getElementById(id);
             <td><span class="pill status-${esc(p.status)}"><span class="status-dot"></span> ${esc(stMeta.label)}</span></td>
             <td style="text-align:right;white-space:nowrap;">
               <div style="display:inline-flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+                <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#93c5fd;" onclick="openMobilePreviewModal('${esc(p.id)}', event)" data-tip="Giả lập hiển thị trên Điện thoại">📱 ĐT</button>
                 ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt</button>` : ''}
                 ${p.status !== 'posted' ? `
                   <button type="button" class="btn-notion primary" style="padding:3px 9px;font-size:11px;background:#2563eb;" onclick="publishFacebookPostSmart('${esc(p.id)}', false, event)" title="${hasApi ? 'Đăng lên Facebook qua Graph API + First Comment' : 'Đăng lên Facebook qua Chrome Profile'}">
@@ -3912,28 +3913,7 @@ const $ = id => document.getElementById(id);
       } catch (e) { toast(`❌ ${e.message}`); }
     };
 
-    window.openFbFeedPreviewModal = (postId, ev = null) => {
-      if (ev) ev.stopPropagation();
-      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
-      if (!p) return;
-      const prof = (STATE.profiles || []).find(x => x.id === p.profile_id);
-      const ch = (prof?.channels || []).find(c => c.id === p.channel_id);
-      const html = _buildFbFeedPreviewHtml({
-        pageName: ch?.name || prof?.name || 'Fanpage Facebook',
-        caption: p.caption || '',
-        firstComment: (p.platform_meta || {}).first_comment || '',
-        media: Array.isArray(p.media) ? p.media : [],
-      });
-      openQuickModal('👁️ Xem trước hiển thị Facebook Mobile Feed', `
-        <div style="display:flex;flex-direction:column;gap:10px;">
-          ${html}
-          <div style="display:flex;justify-content:flex-end;gap:8px;">
-            <button type="button" class="btn-notion" onclick="closeQuickModal()">Đóng</button>
-            <button type="button" class="btn-notion primary" onclick="closeQuickModal();openSidePeek('${esc(p.id)}')">✏️ Mở sửa bài</button>
-          </div>
-        </div>
-      `);
-    };
+    window.openFbFeedPreviewModal = (postId, ev = null) => window.openMobilePreviewModal(postId, ev);
 
     window.toggleFbModulePageFilter = chId => {
       FB_MOD_CHANNEL_FILTER = (FB_MOD_CHANNEL_FILTER === chId) ? '' : (chId || '');
@@ -4447,6 +4427,7 @@ const $ = id => document.getElementById(id);
             </div>
 
             <div style="display:flex;flex-direction:column;gap:6px;min-width:154px;">
+              <button type="button" class="btn-notion" style="justify-content:center;color:#93c5fd;" onclick="openMobilePreviewModal('${esc(p.id)}', event)">📱 Xem ĐT 9:16</button>
               ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="justify-content:center;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt</button>` : ''}
               ${p.status !== 'posted' ? `<button type="button" class="btn-notion primary" style="justify-content:center;" onclick="pushSinglePostToChromeQuick('${esc(p.id)}', event)">🎬 Đăng TikTok</button>` : ''}
               <button type="button" class="btn-notion" style="justify-content:center;color:#c4b5fd;border-color:rgba(139,92,246,0.4);" onclick="openCrosspostReelsModal('${esc(p.id)}')" title="Tận dụng đúng Video Eagle này bắn chéo sang các Fanpage Facebook thành Reels">♻️ FB Reels</button>
@@ -6836,6 +6817,7 @@ const $ = id => document.getElementById(id);
                 ${topicTag ? `<span class="pill" style="font-size:10px;padding:1px 6px;background:rgba(59,130,246,0.16);color:#93c5fd;">🏷️ ${esc(topicTag)}</span>` : ''}
                 ${thParts.length ? `<span class="pill" style="font-size:10px;padding:1px 6px;">🧵 ${thParts.length + 1} tầng</span>` : ''}
                 ${allMedia.length ? `<span class="pill" style="font-size:10px;padding:1px 6px;color:#93c5fd;">🖼️ ${allMedia.length} media</span>` : ''}
+                <span class="open-row-btn" onclick="event.stopPropagation(); openMobilePreviewModal('${p.id}', event)" data-tip="Giả lập hiển thị trên Điện thoại"><i data-lucide="smartphone" style="width:11px;height:11px;"></i></span>
                 <span class="open-row-btn" onclick="event.stopPropagation(); openDuplicateModal('${p.id}')" title="Nhân bản bài này"><i data-lucide="copy" style="width:11px;height:11px;"></i></span>
               </div>
               ${mediaHtml}
@@ -7519,21 +7501,30 @@ const $ = id => document.getElementById(id);
       CURRENT_DOC_MEDIA = Array.isArray(p.media) ? [...p.media] : [];
       const rawPm = (p.platform_meta && typeof p.platform_meta === 'object') ? p.platform_meta : {};
       CURRENT_DOC_PLATFORM_META = {
+        ...rawPm,
         thread_parts: Array.isArray(rawPm.thread_parts) ? [...rawPm.thread_parts] : [],
         thread_part_media: Array.isArray(rawPm.thread_part_media) ? rawPm.thread_part_media.map(slot => Array.isArray(slot) ? [...slot] : []) : [],
         topic_tag: String(rawPm.topic_tag || ''),
         first_comment: String(rawPm.first_comment || ''),
         video_script: String(rawPm.video_script || ''),
         slide_notes: Array.isArray(rawPm.slide_notes) ? [...rawPm.slide_notes] : [],
+        photo_brief: String(rawPm.photo_brief || ''),
+        layout_preset: String(rawPm.layout_preset || ''),
+        format_style: String(rawPm.format_style || ''),
       };
       ACTIVE_MEDIA_IDX = 0;
+      MOB_SIM_STATE.expanded.studio = false;
+      MOB_SIM_STATE.slideIdx.studio = 0;
+      delete MOB_SIM_STATE.presetOverride.studio;
       if ($('docEagleLinkInput')) $('docEagleLinkInput').value = '';
+      setStudioRightMode(MOB_SIM_STATE.studioRightMode || 'phone', false);
       renderDocMediaGallery();
       renderDocPlatformNativeBlocks();
       populateDocSkillDropdown($('docPlatform').value || 'fb');
       renderDocRevisions(p);
       updateCharCounter();
       updateDocStudioBadges();
+      updateStudioMobileSimulator();
       loadPostComments(p.id);
       requestAnimationFrame(() => autoSizeDocTextareas());
     }
@@ -7650,12 +7641,6 @@ const $ = id => document.getElementById(id);
             <textarea id="fbFirstCommentTa" class="native-block-textarea" rows="2" placeholder="VD: Đặt lịch soi da chuẩn y khoa tại đây nha chị: https://zalo.me/..." oninput="onNativeMetaFieldInput('first_comment', this.value)">${esc(CURRENT_DOC_PLATFORM_META.first_comment || '')}</textarea>
             <div id="fbReachGuardStrip" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;"></div>
           </div>
-          <div class="native-block-card" style="padding:10px 12px;">
-            <div class="native-block-head">
-              <span>📱 XEM TRƯỚC TRÊN FACEBOOK FEED (GIỚI HẠN 125 KÝ TỰ TRƯỚC "XEM THÊM")</span>
-            </div>
-            <div id="fbSidePeekFeedPreview" style="margin-top:6px;"></div>
-          </div>
         `;
         _updateFbSidePeekPreview();
       } else if (plat === 'ig') {
@@ -7692,6 +7677,7 @@ const $ = id => document.getElementById(id);
       CURRENT_DOC_PLATFORM_META.thread_parts.push('');
       CURRENT_DOC_PLATFORM_META.thread_part_media.push([]);
       renderDocPlatformNativeBlocks();
+      updateStudioMobileSimulator();
       _scheduleNativeMetaSave();
     };
 
@@ -7702,6 +7688,7 @@ const $ = id => document.getElementById(id);
         CURRENT_DOC_PLATFORM_META.thread_part_media.splice(idx, 1);
       }
       renderDocPlatformNativeBlocks();
+      updateStudioMobileSimulator();
       _scheduleNativeMetaSave();
     };
 
@@ -7769,6 +7756,7 @@ const $ = id => document.getElementById(id);
         while (CURRENT_DOC_PLATFORM_META.thread_part_media.length <= partIdx) CURRENT_DOC_PLATFORM_META.thread_part_media.push([]);
         CURRENT_DOC_PLATFORM_META.thread_part_media[partIdx].push(...(res.items || []));
         renderDocPlatformNativeBlocks();
+        updateStudioMobileSimulator();
         _scheduleNativeMetaSave();
         toast(`✅ Đã gắn ${(res.items || []).length} media vào Tầng ${partIdx + 2}!`);
       } catch (e) { toast(e.message); }
@@ -7780,6 +7768,7 @@ const $ = id => document.getElementById(id);
       if (!Array.isArray(slot)) return;
       slot.splice(mediaIdx, 1);
       renderDocPlatformNativeBlocks();
+      updateStudioMobileSimulator();
       _scheduleNativeMetaSave();
     };
 
@@ -7792,6 +7781,7 @@ const $ = id => document.getElementById(id);
         cntEl.textContent = `${len}/500 kt`;
         cntEl.style.color = len > 500 ? '#f87171' : 'var(--text-dim)';
       }
+      updateStudioMobileSimulator();
       _scheduleNativeMetaSave();
     };
 
@@ -7800,57 +7790,862 @@ const $ = id => document.getElementById(id);
       if (field === 'first_comment' && typeof _updateFbSidePeekPreview === 'function') {
         _updateFbSidePeekPreview();
       }
+      updateStudioMobileSimulator();
       _scheduleNativeMetaSave();
     };
 
-    function _buildFbFeedPreviewHtml({ pageName, caption, firstComment, media }) {
-      const cap = String(caption || '');
-      const fc = String(firstComment || '').trim();
-      const first125 = cap.slice(0, 125);
-      const rest = cap.slice(125);
-      const mediaList = Array.isArray(media) ? media : [];
-      let mediaHtml = '';
-      if (mediaList.length > 0) {
-        const thumbs = mediaList.slice(0, 4).map((m, i) => {
-          const src = m.url || (m.eagle_id ? `/api/eagle/thumbnail/${encodeURIComponent(m.eagle_id)}` : '');
-          const isVid = /\.(mp4|mov|m4v|webm)$/i.test(m.name || '') || String(m.kind || '') === 'video';
-          if (isVid && src) {
-            return `<div style="position:relative;background:#0a0c14;border-radius:6px;overflow:hidden;min-height:110px;display:flex;align-items:center;justify-content:center;color:#fcd34d;font-size:12px;">🎬 ${esc(m.name || 'Video Reels')}${mediaList.length > 4 && i === 3 ? `<span style="margin-left:6px;">+${mediaList.length - 4}</span>` : ''}</div>`;
-          }
-          if (src) {
-            return `<div style="position:relative;border-radius:6px;overflow:hidden;background:#0a0c14;max-height:165px;"><img src="${esc(src)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;max-height:165px;">${mediaList.length > 4 && i === 3 ? `<div style="position:absolute;inset:0;background:rgba(0,0,0,0.55);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:16px;">+${mediaList.length - 4}</div>` : ''}</div>`;
-          }
-          return `<div style="padding:18px;background:#101422;border-radius:6px;font-size:11.5px;color:var(--text-dim);">📎 ${esc(m.name || m.eagle_id || 'Media đính kèm')}</div>`;
-        }).join('');
-        const cols = mediaList.length === 1 ? '1fr' : '1fr 1fr';
-        mediaHtml = `<div style="display:grid;grid-template-columns:${cols};gap:4px;margin-top:8px;">${thumbs}</div>`;
+    // =========================================================================
+    // AUTHENTIC MULTI-PLATFORM SMARTPHONE SIMULATOR ENGINE
+    // (Facebook Feed Grids 1V/1S/2A/2H/3B/3T/4A/4C + First Comment, Reels/TikTok 9:16,
+    //  Threads Multi-Tier Connected Timeline, Instagram Swipeable Carousel)
+    // =========================================================================
+    const MOB_SIM_STATE = {
+      theme: (typeof localStorage !== 'undefined' && localStorage.getItem('ch_msim_theme')) || 'light',
+      studioRightMode: 'phone',
+      showSafeScript: true,
+      expanded: {},
+      slideIdx: {},
+      presetOverride: {},
+      modalPostId: '',
+      modalListIds: [],
+    };
+
+    const _FB_MOBILE_PRESETS = {
+      '1V': { label: '1V · Dọc 4:5', cells: 1 },
+      '1S': { label: '1S · Vuông 1:1', cells: 1 },
+      '2A': { label: '2A · 2 Cột dọc', cells: 2 },
+      '2H': { label: '2H · 2 Tầng ngang', cells: 2 },
+      '3B': { label: '3B · 1 Dọc + 2 Vuông', cells: 3 },
+      '3T': { label: '3T · 1 Ngang + 2 Dưới', cells: 3 },
+      '4A': { label: '4A · Lưới 2×2', cells: 4 },
+      '4C': { label: '4C · 1 Dọc + 3 Phải', cells: 4 },
+      'REELS': { label: '🎬 Reels 9:16', cells: 1 },
+    };
+
+    function _resolveSimMediaItems(mediaArr, fallbackImagePath = '') {
+      const out = [];
+      const seen = new Set();
+      (Array.isArray(mediaArr) ? mediaArr : []).forEach(m => {
+        if (!m) return;
+        const thumb = _resolveMediaThumbSrc(m);
+        const play = _resolveMediaPlayableSrc(m);
+        const src = play || thumb;
+        if (!src || seen.has(src)) return;
+        seen.add(src);
+        const isVid = m.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(play || m.filename || '');
+        out.push({
+          thumb: thumb || play,
+          play: play || thumb,
+          isVid,
+          filename: String(m.filename || m.name || m.eagle_id || 'Media'),
+          duration: _fmtDuration(m.duration),
+          eagleLink: m.eagle_link || (m.eagle_id ? `eagle://item/${m.eagle_id}` : ''),
+        });
+      });
+      if (!out.length && fallbackImagePath) {
+        const u = _safeRawMediaUrl(fallbackImagePath);
+        if (u) {
+          out.push({
+            thumb: u,
+            play: u,
+            isVid: /\.(mp4|mov|webm|m4v)(\?|$)/i.test(u),
+            filename: 'Media',
+            duration: '',
+            eagleLink: '',
+          });
+        }
       }
+      return out;
+    }
+
+    function _inferMobileLayoutPreset(plat, postFormat, pm, mediaItems, overridePreset = '') {
+      const ov = String(overridePreset || '').trim().toUpperCase();
+      if (ov && _FB_MOBILE_PRESETS[ov]) return ov;
+      if (plat === 'tiktok') return 'REELS';
+      const saved = String((pm && pm.layout_preset) || '').trim().toUpperCase();
+      if (saved && _FB_MOBILE_PRESETS[saved]) return saved;
+      if (postFormat === 'video_reels' || (mediaItems.length === 1 && mediaItems[0].isVid)) {
+        if (plat === 'fb') return 'REELS';
+      }
+      const firstFn = String(mediaItems[0]?.filename || '');
+      const fnMatch = firstFn.match(/^(1V|1S|2A|2H|3B|3T|4A|4C)[_\-\s.]/i);
+      if (fnMatch) return fnMatch[1].toUpperCase();
+      if (mediaItems.length === 1 && /1080x1080|1x1|square/i.test(firstFn)) return '1S';
+      if (!mediaItems.length) return 'NONE';
+      if (mediaItems.length === 1) return '1V';
+      if (mediaItems.length === 2) return '2A';
+      if (mediaItems.length === 3) return '3B';
+      return '4A';
+    }
+
+    function _computeMobileFold(rawText, maxChars = 125, maxLines = 3) {
+      const full = String(rawText || '').replace(/\r\n/g, '\n');
+      const trimmed = full.trimEnd();
+      if (!trimmed) return { folded: false, head: '', full: '' };
+      let cut = trimmed;
+      let folded = false;
+      const lines = trimmed.split('\n');
+      if (lines.length > maxLines) {
+        cut = lines.slice(0, maxLines).join('\n');
+        folded = true;
+      }
+      if (cut.length > maxChars) {
+        let slice = cut.slice(0, maxChars);
+        const lastSpace = Math.max(slice.lastIndexOf(' '), slice.lastIndexOf('\n'));
+        if (lastSpace > Math.floor(maxChars * 0.62)) slice = slice.slice(0, lastSpace);
+        cut = slice;
+        folded = true;
+      }
+      cut = cut.trimEnd();
+      return { folded: folded && cut.length < trimmed.length, head: cut, full: trimmed };
+    }
+
+    function _formatSocialRichHtml(rawText, accentColor = '#2563eb') {
+      const safe = esc(String(rawText || ''));
+      return safe
+        .replace(/(https?:\/\/[^\s<]+)/g, `<span style="color:${accentColor};text-decoration:none;">$1</span>`)
+        .replace(/(^|[\s\n])(#[^\s#.,!?;:()[\]{}"'&<>]+)/g, `$1<span style="color:${accentColor};font-weight:500;">$2</span>`)
+        .replace(/(^|[\s\n])(@[a-zA-Z0-9._]+)/g, `$1<span style="color:${accentColor};font-weight:600;">$2</span>`);
+    }
+
+    function _avatarInitials(nameStr) {
+      const clean = String(nameStr || 'KH').replace(/^@/, '').trim();
+      const parts = clean.split(/[\s._-]+/).filter(Boolean);
+      if (parts.length >= 2) return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+      return clean.slice(0, 2).toUpperCase() || 'KH';
+    }
+
+    function _simStatusBarHtml() {
       return `
-        <div style="background:#0d1018;border:1px solid var(--border);border-radius:10px;padding:11px 13px;display:flex;flex-direction:column;gap:7px;">
-          <div style="display:flex;align-items:center;gap:8px;">
-            <div style="width:30px;height:30px;border-radius:50%;background:linear-gradient(135deg,#2563eb,#6366f1);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;color:#fff;">f</div>
-            <div>
-              <div style="font-size:12.5px;font-weight:700;color:var(--text);">${esc(pageName)}</div>
-              <div style="font-size:10.5px;color:var(--text-dim);">Vừa xong · 🌐 Công khai</div>
-            </div>
-          </div>
-          <div style="font-size:12.5px;line-height:1.5;color:#e2e8f0;white-space:pre-wrap;word-break:break-word;">
-            ${cap ? `<span>${esc(first125)}</span>${rest ? `<span style="color:#fbbf24;font-weight:600;"> … Xem thêm </span><span style="color:var(--text-muted);">${esc(rest.slice(0, 260))}${rest.length > 260 ? '…' : ''}</span>` : ''}` : `<span style="color:var(--text-dim);">(Chưa có nội dung caption)</span>`}
-          </div>
-          ${mediaHtml}
-          ${fc ? `
-            <div style="margin-top:4px;padding:7px 10px;border-radius:8px;background:rgba(37,99,235,0.1);border-left:3px solid #3b82f6;font-size:11.5px;color:#dbeafe;white-space:pre-wrap;">
-              <strong style="color:#93c5fd;">💬 First Comment:</strong> ${esc(fc)}
-            </div>
-          ` : ''}
+        <div class="msim-statusbar">
+          <span style="min-width:44px;">9:41</span>
+          <div class="msim-island"></div>
+          <span style="min-width:44px;display:inline-flex;align-items:center;justify-content:flex-end;gap:4px;">
+            <svg width="13" height="10" viewBox="0 0 16 12" fill="currentColor"><rect x="1" y="8" width="2.4" height="4" rx="0.7"/><rect x="4.8" y="5.6" width="2.4" height="6.4" rx="0.7"/><rect x="8.6" y="3" width="2.4" height="9" rx="0.7"/><rect x="12.4" y="0.5" width="2.4" height="11.5" rx="0.7"/></svg>
+            <svg width="18" height="10" viewBox="0 0 22 11" fill="none"><rect x="0.7" y="1" width="18" height="9" rx="2.4" stroke="currentColor" stroke-width="1.2" opacity="0.7"/><rect x="2.2" y="2.5" width="14" height="6" rx="1.2" fill="currentColor"/><path d="M20 3.8v3.4a1.5 1.5 0 0 0 0-3.4Z" fill="currentColor" opacity="0.6"/></svg>
+          </span>
         </div>
       `;
     }
 
+    function _renderSimMediaCellHtml(item, extraCount = 0, slotIdx = 0, isDark = false) {
+      if (!item) {
+        return `
+          <div class="msim-fb-cell" style="cursor:default;display:flex;flex-direction:column;align-items:center;justify-content:center;background:${isDark ? '#2a2d36' : '#e4e6eb'};color:${isDark ? '#9ca3af' : '#65676b'};font-size:11px;font-weight:600;gap:3px;">
+            <span>🖼️ Ô ảnh #${slotIdx + 1}</span>
+            <span style="font-size:9.5px;opacity:0.75;">Chờ gắn file</span>
+          </div>
+        `;
+      }
+      if (item.isVid) {
+        return `
+          <div class="msim-fb-cell" onclick="event.stopPropagation()">
+            <video src="${esc(item.play)}" ${item.thumb && item.thumb !== item.play ? `poster="${esc(item.thumb)}"` : ''} controls playsinline muted preload="metadata"></video>
+            ${extraCount > 0 ? `<div class="msim-more-overlay">+${extraCount}</div>` : ''}
+          </div>
+        `;
+      }
+      return `
+        <div class="msim-fb-cell" onclick="event.stopPropagation(); openMediaLightbox('${esc(item.play)}', '${esc(item.filename)}')" title="Bấm để phóng to ảnh gốc">
+          <img src="${esc(item.thumb || item.play)}" alt="${esc(item.filename)}" loading="lazy"
+            onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
+          <div style="display:none;width:100%;height:100%;align-items:center;justify-content:center;flex-direction:column;padding:10px;text-align:center;font-size:10.5px;color:#94a3b8;background:#141824;">
+            <span>🦅 ${esc(_compactChannelName(item.filename, 22))}</span>
+          </div>
+          ${extraCount > 0 ? `<div class="msim-more-overlay">+${extraCount}</div>` : ''}
+        </div>
+      `;
+    }
+
+    function _buildMobilePhoneSimulatorHtml(spec) {
+      const ctxKey = String(spec.ctxKey || 'studio');
+      const plat = String(spec.platform || 'fb').toLowerCase();
+      const postFormat = String(spec.postFormat || 'single_image');
+      const pm = (spec.platformMeta && typeof spec.platformMeta === 'object') ? spec.platformMeta : {};
+      const channelName = String(spec.channelName || spec.profileName || 'Nhà Thuốc Khải Hoàn').trim();
+      const handleRaw = String(spec.handle || channelName).trim();
+      const cleanHandle = handleRaw.startsWith('@')
+        ? handleRaw.slice(1)
+        : handleRaw.toLowerCase().replace(/[^a-z0-9._]/g, '').slice(0, 26) || 'khaihoan.skincare';
+      const title = String(spec.title || '').trim();
+      const caption = String(spec.caption || '');
+      const firstComment = String(pm.first_comment || '').trim();
+      const videoScript = String(pm.video_script || '').trim();
+      const topicTag = String(pm.topic_tag || '').trim().replace(/^#/, '');
+      const mediaItems = _resolveSimMediaItems(spec.media || [], spec.imagePath || '');
+      const overridePreset = MOB_SIM_STATE.presetOverride[ctxKey] || '';
+      const preset = _inferMobileLayoutPreset(plat, postFormat, pm, mediaItems, overridePreset);
+      const isImmersive = plat === 'tiktok' || (plat === 'fb' && preset === 'REELS');
+      const isDark = MOB_SIM_STATE.theme === 'dark';
+      const isExpanded = Boolean(MOB_SIM_STATE.expanded[ctxKey]);
+      const initials = _avatarInitials(channelName);
+
+      // Build top Simulator Toolbar (Theme switcher + FB Layout Presets + Reach warnings)
+      let presetPillsHtml = '';
+      if (plat === 'fb') {
+        const cnt = mediaItems.length;
+        let codes = cnt <= 1 ? ['1V', '1S', 'REELS'] : (cnt === 2 ? ['2A', '2H', '1V'] : (cnt === 3 ? ['3B', '3T', '2A'] : ['4A', '4C', '3B']));
+        if (preset !== 'NONE' && !codes.includes(preset)) codes = [preset, ...codes];
+        presetPillsHtml = `
+          <div class="msim-toolbar-row">
+            <span style="font-size:10.8px;color:#94a3b8;font-weight:600;">Bố cục ảnh FB:</span>
+            <div class="msim-preset-rail">
+              ${codes.map(code => {
+                const meta = _FB_MOBILE_PRESETS[code] || { label: code };
+                return `<button type="button" class="msim-pill-btn ${preset === code ? 'active' : ''}" onclick="setMobileSimPreset('${esc(ctxKey)}', '${esc(code)}')">${esc(meta.label)}</button>`;
+              }).join('')}
+            </div>
+          </div>
+        `;
+      }
+
+      const platTitle = isImmersive
+        ? (plat === 'tiktok' ? '🎵 TikTok 9:16' : '🎬 Facebook Reels 9:16')
+        : (plat === 'threads'
+            ? `🧵 Threads Mobile (${1 + (Array.isArray(pm.thread_parts) ? pm.thread_parts.length : 0)} tầng)`
+            : (plat === 'ig'
+                ? `📸 Instagram Mobile (${Math.max(mediaItems.length, 1)} slide)`
+                : `📘 Facebook Mobile${preset !== 'NONE' ? ` · ${(_FB_MOBILE_PRESETS[preset] || {}).label || preset}` : ''}`));
+
+      const rightControlsHtml = isImmersive
+        ? `<button type="button" class="msim-pill-btn ${MOB_SIM_STATE.showSafeScript ? 'active' : ''}" onclick="toggleMobileSimSafeScript()" data-tip="Ẩn/hiện khung chữ Hook 0-3s trên màn hình dọc">📝 Chữ 0-3s</button>`
+        : `
+          <div style="display:inline-flex;gap:3px;">
+            <button type="button" class="msim-pill-btn ${!isDark ? 'active' : ''}" onclick="setMobileSimTheme('light')">☀️ Sáng</button>
+            <button type="button" class="msim-pill-btn ${isDark ? 'active' : ''}" onclick="setMobileSimTheme('dark')">🌙 Tối</button>
+          </div>
+        `;
+
+      const toolbarHtml = `
+        <div class="msim-toolbar">
+          <div class="msim-toolbar-row">
+            <span style="font-size:11.5px;font-weight:700;color:#cbd5e1;">${platTitle}</span>
+            ${rightControlsHtml}
+          </div>
+          ${presetPillsHtml}
+        </div>
+      `;
+
+      // -----------------------------------------------------------------------
+      // MODE 1: TIKTOK & FACEBOOK REELS (IMMERSIVE 9:16 VERTICAL)
+      // -----------------------------------------------------------------------
+      if (isImmersive) {
+        const firstM = mediaItems[0] || null;
+        const fold = _computeMobileFold(caption, 88, 2);
+        const shownCap = (!fold.folded || isExpanded) ? fold.full : fold.head;
+        const hookOverlayText = (videoScript || '').trim().split('\n').slice(0, 3).join('\n').slice(0, 140);
+        let stageMediaHtml = '';
+        if (firstM && firstM.isVid) {
+          stageMediaHtml = `<video src="${esc(firstM.play)}" ${firstM.thumb && firstM.thumb !== firstM.play ? `poster="${esc(firstM.thumb)}"` : ''} controls playsinline loop muted preload="metadata" style="width:100%;height:100%;object-fit:cover;display:block;"></video>`;
+        } else if (firstM) {
+          stageMediaHtml = `<img src="${esc(firstM.thumb || firstM.play)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;" onclick="openMediaLightbox('${esc(firstM.play)}','${esc(firstM.filename)}')">`;
+        } else {
+          stageMediaHtml = `
+            <div style="width:100%;height:100%;background:radial-gradient(circle at 50% 35%, #1e293b 0%, #090b10 75%);display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;color:#94a3b8;gap:8px;">
+              <div style="width:52px;height:52px;border-radius:16px;background:rgba(255,255,255,0.07);display:flex;align-items:center;justify-content:center;font-size:24px;">🎬</div>
+              <div style="font-size:13px;font-weight:700;color:#e2e8f0;">Khung Video Dọc 9:16</div>
+              <div style="font-size:11.2px;color:#94a3b8;line-height:1.45;">Bấm <b>Tải ảnh</b> hoặc <b>Kho Eagle</b> để gắn clip <code>.mp4</code> / ảnh bìa kiểm tra vùng an toàn (Safe Zone).</div>
+            </div>
+          `;
+        }
+
+        return `
+          ${toolbarHtml}
+          <div class="msim-chassis">
+            <div class="msim-screen theme-immersive" style="aspect-ratio:9/16;max-height:605px;">
+              ${_simStatusBarHtml()}
+              <div style="position:absolute;top:36px;left:0;right:0;z-index:3;display:flex;align-items:center;justify-content:center;gap:14px;font-size:12.5px;font-weight:700;text-shadow:0 1px 4px rgba(0,0,0,0.75);pointer-events:none;">
+                ${plat === 'tiktok'
+                  ? `<span style="opacity:0.65;">Đang Follow</span><span style="border-bottom:2px solid #fff;padding-bottom:2px;">Dành cho bạn</span>`
+                  : `<span style="font-size:14px;">Reels</span>`}
+              </div>
+
+              <div style="position:relative;width:100%;height:100%;overflow:hidden;background:#000;">
+                ${stageMediaHtml}
+
+                ${MOB_SIM_STATE.showSafeScript && hookOverlayText ? `
+                  <div style="position:absolute;top:86px;left:18px;right:64px;z-index:3;pointer-events:none;display:flex;flex-direction:column;gap:4px;">
+                    <span style="align-self:flex-start;font-size:9.5px;font-weight:700;letter-spacing:0.04em;text-transform:uppercase;background:rgba(245,158,11,0.92);color:#111827;padding:2px 6px;border-radius:4px;">Kịch bản / Chữ 0-3s</span>
+                    <div style="background:rgba(0,0,0,0.58);backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.18);border-radius:10px;padding:8px 10px;font-size:12.2px;font-weight:700;line-height:1.38;color:#ffffff;white-space:pre-wrap;text-shadow:0 1px 2px rgba(0,0,0,0.8);">${esc(hookOverlayText)}</div>
+                  </div>
+                ` : ''}
+
+                <!-- Right Floating Action Rail -->
+                <div style="position:absolute;right:10px;bottom:76px;z-index:3;display:flex;flex-direction:column;align-items:center;gap:14px;color:#fff;text-shadow:0 1px 3px rgba(0,0,0,0.7);pointer-events:none;">
+                  <div style="position:relative;width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#2563eb,#7c3aed);border:1.5px solid #fff;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;">
+                    ${esc(initials)}
+                    <span style="position:absolute;bottom:-6px;width:16px;height:16px;border-radius:50%;background:#fe2c55;color:#fff;font-size:11px;display:flex;align-items:center;justify-content:center;font-weight:800;">+</span>
+                  </div>
+                  <div style="display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;font-weight:600;">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="rgba(255,255,255,0.95)"><path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+                    <span>1,4K</span>
+                  </div>
+                  <div style="display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;font-weight:600;">
+                    <svg width="23" height="23" viewBox="0 0 24 24" fill="rgba(255,255,255,0.95)"><path d="M20 2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h14l4 4V4c0-1.1-.9-2-2-2z"/></svg>
+                    <span>68</span>
+                  </div>
+                  <div style="display:flex;flex-direction:column;align-items:center;gap:2px;font-size:10.5px;font-weight:600;">
+                    <svg width="23" height="23" viewBox="0 0 24 24" fill="rgba(255,255,255,0.95)"><path d="M18 16.08c-.76 0-1.44.3-1.96.77L8.91 12.7c.05-.23.09-.46.09-.7s-.04-.47-.09-.7l7.05-4.11c.54.5 1.25.81 2.04.81 1.66 0 3-1.34 3-3s-1.34-3-3-3-3 1.34-3 3c0 .24.04.47.09.7L8.04 9.81C7.5 9.31 6.79 9 6 9c-1.66 0-3 1.34-3 3s1.34 3 3 3c.79 0 1.5-.31 2.04-.81l7.12 4.16c-.05.21-.08.43-.08.65 0 1.61 1.31 2.92 2.92 2.92s2.92-1.31 2.92-2.92-1.31-2.92-2.92-2.92z"/></svg>
+                    <span>Chia sẻ</span>
+                  </div>
+                </div>
+
+                <!-- Bottom Safe-Zone Caption & Audio -->
+                <div style="position:absolute;left:0;right:0;bottom:0;z-index:2;padding:38px 56px 20px 13px;background:linear-gradient(180deg,transparent 0%,rgba(0,0,0,0.68) 45%,rgba(0,0,0,0.9) 100%);display:flex;flex-direction:column;gap:5px;">
+                  <div style="display:flex;align-items:center;gap:6px;">
+                    <strong style="font-size:13.2px;color:#fff;">${plat === 'tiktok' ? `@${esc(cleanHandle)}` : esc(channelName)}</strong>
+                    ${plat === 'fb' ? `<span style="font-size:10.5px;border:1px solid rgba(255,255,255,0.55);border-radius:5px;padding:1px 6px;font-weight:600;">Theo dõi</span>` : ''}
+                  </div>
+                  <div style="font-size:12.3px;line-height:1.38;color:rgba(255,255,255,0.93);white-space:pre-wrap;word-break:break-word;max-height:${isExpanded ? '180px' : 'none'};overflow-y:${isExpanded ? 'auto' : 'visible'};">${shownCap ? _formatSocialRichHtml(shownCap, '#93c5fd') : '<span style="opacity:0.6;">(Chưa nhập caption...)</span>'}${fold.folded ? ` <button type="button" onclick="toggleMobileSimExpand('${esc(ctxKey)}')" style="background:none;border:none;color:#ffffff;font-weight:700;font-size:12px;cursor:pointer;padding:0;">${isExpanded ? 'Ẩn bớt' : '… xem thêm'}</button>` : ''}</div>
+                  <div style="font-size:11px;color:rgba(255,255,255,0.8);display:flex;align-items:center;gap:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                    <span>♫</span>
+                    <span>Âm thanh gốc — ${esc(channelName)}</span>
+                  </div>
+                </div>
+              </div>
+              <div class="msim-homebar-wrap"><div class="msim-homebar"></div></div>
+            </div>
+          </div>
+        `;
+      }
+
+      // -----------------------------------------------------------------------
+      // MODE 2: THREADS MOBILE (CONNECTED MULTI-TIER TIMELINE)
+      // -----------------------------------------------------------------------
+      if (plat === 'threads') {
+        const bgApp = isDark ? '#101010' : '#ffffff';
+        const fgMain = isDark ? '#f3f5f7' : '#000000';
+        const fgSub = isDark ? '#777777' : '#999999';
+        const lineCol = isDark ? '#2c2c2e' : '#e5e5ea';
+        const accent = isDark ? '#60a5fa' : '#0095f6';
+        const extraParts = Array.isArray(pm.thread_parts) ? pm.thread_parts : [];
+        const partMedias = Array.isArray(pm.thread_part_media) ? pm.thread_part_media : [];
+        const tiers = [
+          { text: caption, media: mediaItems },
+          ...extraParts.map((txt, idx) => ({
+            text: String(txt || ''),
+            media: _resolveSimMediaItems(Array.isArray(partMedias[idx]) ? partMedias[idx] : []),
+          })),
+        ];
+
+        const tiersHtml = tiers.map((tier, idx) => {
+          const isLast = idx === tiers.length - 1;
+          const charLen = tier.text.length;
+          const isOver = charLen > 500;
+          let tierMediaHtml = '';
+          if (tier.media.length === 1) {
+            const m = tier.media[0];
+            tierMediaHtml = m.isVid
+              ? `<div style="margin-top:8px;border-radius:12px;overflow:hidden;border:1px solid ${lineCol};background:#000;"><video src="${esc(m.play)}" ${m.thumb ? `poster="${esc(m.thumb)}"` : ''} controls playsinline muted preload="metadata" style="width:100%;max-height:280px;object-fit:cover;display:block;"></video></div>`
+              : `<div style="margin-top:8px;border-radius:12px;overflow:hidden;border:1px solid ${lineCol};cursor:zoom-in;" onclick="openMediaLightbox('${esc(m.play)}','${esc(m.filename)}')"><img src="${esc(m.thumb || m.play)}" alt="" style="width:100%;max-height:290px;object-fit:cover;display:block;"></div>`;
+          } else if (tier.media.length > 1) {
+            tierMediaHtml = `
+              <div style="margin-top:8px;display:flex;gap:6px;overflow-x:auto;padding-bottom:3px;">
+                ${tier.media.map(m => m.isVid
+                  ? `<div style="flex:0 0 185px;height:220px;border-radius:11px;overflow:hidden;border:1px solid ${lineCol};background:#000;"><video src="${esc(m.play)}" controls playsinline muted preload="metadata" style="width:100%;height:100%;object-fit:cover;"></video></div>`
+                  : `<div style="flex:0 0 185px;height:220px;border-radius:11px;overflow:hidden;border:1px solid ${lineCol};cursor:zoom-in;" onclick="openMediaLightbox('${esc(m.play)}','${esc(m.filename)}')"><img src="${esc(m.thumb || m.play)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;"></div>`
+                ).join('')}
+              </div>
+            `;
+          }
+
+          return `
+            <div style="display:flex;gap:10px;padding:${idx === 0 ? '12px' : '4px'} 14px ${isLast ? '14px' : '8px'};">
+              <div style="display:flex;flex-direction:column;align-items:center;width:34px;flex-shrink:0;">
+                <div style="width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#111827,#374151);color:#fff;font-size:11.5px;font-weight:700;display:flex;align-items:center;justify-content:center;border:1px solid ${lineCol};">${esc(initials)}</div>
+                ${!isLast ? `<div style="width:2px;flex:1;min-height:22px;background:${lineCol};margin-top:6px;border-radius:2px;"></div>` : ''}
+              </div>
+              <div style="flex:1;min-width:0;padding-bottom:${isLast ? '0' : '6px'};">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                  <div style="display:flex;align-items:center;gap:4px;min-width:0;flex-wrap:wrap;">
+                    <strong style="font-size:13.2px;color:${fgMain};letter-spacing:-0.01em;">${esc(cleanHandle)}</strong>
+                    ${idx === 0 && topicTag ? `<span style="font-size:12.2px;color:${accent};font-weight:600;">› ${esc(topicTag)}</span>` : ''}
+                  </div>
+                  <div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+                    <span style="font-size:10px;font-family:ui-monospace,monospace;padding:1px 5px;border-radius:4px;background:${isOver ? 'rgba(239,68,68,0.16)' : (isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)')};color:${isOver ? '#ef4444' : fgSub};">${charLen}/500</span>
+                    <span style="font-size:11.5px;color:${fgSub};">1m</span>
+                  </div>
+                </div>
+                <div style="margin-top:4px;font-size:13.5px;line-height:1.45;color:${fgMain};white-space:pre-wrap;word-break:break-word;">${tier.text ? _formatSocialRichHtml(tier.text, accent) : `<span style="color:${fgSub};">(Chưa nhập nội dung Tầng ${idx + 1}...)</span>`}</div>
+                ${tierMediaHtml}
+                <div style="display:flex;align-items:center;gap:16px;margin-top:10px;color:${fgMain};opacity:0.82;">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 20.5s-7.5-4.6-9.3-9C1.4 8.3 3.4 4.5 7 4.5c2.1 0 3.7 1.1 5 2.8 1.3-1.7 2.9-2.8 5-2.8 3.6 0 5.6 3.8 4.3 7-1.8 4.4-9.3 9-9.3 9z"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                </div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          ${toolbarHtml}
+          <div class="msim-chassis">
+            <div class="msim-screen ${isDark ? 'theme-dark' : 'theme-light'}" style="background:${bgApp};color:${fgMain};">
+              <div style="background:${bgApp};color:${fgMain};">${_simStatusBarHtml().replace('class="msim-statusbar"', `class="msim-statusbar" style="background:${bgApp};color:${fgMain};"`)}</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:6px 14px 9px;border-bottom:1px solid ${lineCol};background:${bgApp};">
+                <span style="font-size:13px;color:${fgSub};">‹ Quay lại</span>
+                <strong style="font-size:16px;font-weight:800;letter-spacing:-0.03em;">@</strong>
+                <span style="font-size:14px;color:${fgMain};">•••</span>
+              </div>
+              <div class="msim-viewport" style="background:${bgApp};">
+                ${tiersHtml}
+              </div>
+              <div class="msim-homebar-wrap" style="background:${bgApp};"><div class="msim-homebar"></div></div>
+            </div>
+          </div>
+        `;
+      }
+
+      // -----------------------------------------------------------------------
+      // MODE 3: INSTAGRAM MOBILE (INTERACTIVE 1/N CAROUSEL + SLIDE NOTES)
+      // -----------------------------------------------------------------------
+      if (plat === 'ig') {
+        const bgCard = isDark ? '#000000' : '#ffffff';
+        const fgMain = isDark ? '#f5f5f5' : '#111827';
+        const fgSub = isDark ? '#a8a8a8' : '#737373';
+        const borderCol = isDark ? '#262626' : '#efefef';
+        const accent = isDark ? '#60a5fa' : '#00376b';
+        const slideNotes = Array.isArray(pm.slide_notes) ? pm.slide_notes : [];
+        const totalSlides = Math.max(mediaItems.length, slideNotes.filter(Boolean).length, 1);
+        const curIdx = Math.max(0, Math.min(Number(MOB_SIM_STATE.slideIdx[ctxKey] || 0), totalSlides - 1));
+        const curM = mediaItems[curIdx] || null;
+        const curNote = String(slideNotes[curIdx] || '').trim();
+        const fold = _computeMobileFold(caption, 95, 2);
+        const shownCap = (!fold.folded || isExpanded) ? fold.full : fold.head;
+
+        let slideVisualHtml = '';
+        if (curM && curM.isVid) {
+          slideVisualHtml = `<video src="${esc(curM.play)}" ${curM.thumb ? `poster="${esc(curM.thumb)}"` : ''} controls playsinline muted preload="metadata" style="width:100%;height:100%;object-fit:cover;display:block;"></video>`;
+        } else if (curM) {
+          slideVisualHtml = `<img src="${esc(curM.thumb || curM.play)}" alt="" style="width:100%;height:100%;object-fit:cover;display:block;cursor:zoom-in;" onclick="openMediaLightbox('${esc(curM.play)}','${esc(curM.filename)}')">`;
+        } else {
+          slideVisualHtml = `
+            <div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:22px;text-align:center;background:${isDark ? '#121212' : '#fafafa'};color:${fgSub};gap:6px;">
+              <span style="font-size:24px;">📸</span>
+              <strong style="font-size:12.5px;color:${fgMain};">Slide #${curIdx + 1}/${totalSlides}</strong>
+              <span style="font-size:11px;">${curNote ? esc(curNote) : 'Chưa gắn ảnh cho Slide này'}</span>
+            </div>
+          `;
+        }
+
+        return `
+          ${toolbarHtml}
+          <div class="msim-chassis">
+            <div class="msim-screen ${isDark ? 'theme-dark' : 'theme-light'}" style="background:${bgCard};color:${fgMain};">
+              ${_simStatusBarHtml()}
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:7px 14px;border-bottom:1px solid ${borderCol};background:${bgCard};">
+                <strong style="font-size:15px;font-weight:800;letter-spacing:-0.02em;">Instagram</strong>
+                <span style="font-size:11.5px;color:${fgSub};">Bài viết</span>
+              </div>
+              <div class="msim-viewport" style="background:${bgCard};">
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:9px 12px;">
+                  <div style="display:flex;align-items:center;gap:9px;">
+                    <div style="padding:2px;border-radius:50%;background:linear-gradient(45deg,#f09433,#e6683c,#dc2743,#cc2366,#bc1888);">
+                      <div style="width:30px;height:30px;border-radius:50%;background:#18181b;color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid ${bgCard};">${esc(initials)}</div>
+                    </div>
+                    <div>
+                      <div style="font-size:12.8px;font-weight:700;color:${fgMain};line-height:1.2;">${esc(cleanHandle)}</div>
+                      <div style="font-size:10.8px;color:${fgSub};">${esc(channelName)}</div>
+                    </div>
+                  </div>
+                  <span style="font-size:14px;color:${fgMain};">•••</span>
+                </div>
+
+                <div style="position:relative;width:100%;aspect-ratio:4/5;background:#111;overflow:hidden;">
+                  ${slideVisualHtml}
+                  ${totalSlides > 1 ? `
+                    <span style="position:absolute;top:10px;right:10px;background:rgba(0,0,0,0.7);color:#fff;font-size:11px;font-weight:600;padding:3px 8px;border-radius:999px;">${curIdx + 1}/${totalSlides}</span>
+                    ${curIdx > 0 ? `<button type="button" onclick="stepMobileSimSlide('${esc(ctxKey)}', -1, ${totalSlides})" style="position:absolute;left:8px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;border:none;background:rgba(255,255,255,0.85);color:#111;font-weight:800;cursor:pointer;">‹</button>` : ''}
+                    ${curIdx < totalSlides - 1 ? `<button type="button" onclick="stepMobileSimSlide('${esc(ctxKey)}', 1, ${totalSlides})" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);width:26px;height:26px;border-radius:50%;border:none;background:rgba(255,255,255,0.85);color:#111;font-weight:800;cursor:pointer;">›</button>` : ''}
+                  ` : ''}
+                  ${curNote && curM ? `<div style="position:absolute;left:10px;right:10px;bottom:10px;background:rgba(0,0,0,0.68);color:#fff;font-size:11px;padding:6px 9px;border-radius:8px;line-height:1.35;">🗂️ Chữ trên ảnh: ${esc(curNote)}</div>` : ''}
+                </div>
+
+                <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px 6px;">
+                  <div style="display:flex;align-items:center;gap:14px;">
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 20.5s-7.5-4.6-9.3-9C1.4 8.3 3.4 4.5 7 4.5c2.1 0 3.7 1.1 5 2.8 1.3-1.7 2.9-2.8 5-2.8 3.6 0 5.6 3.8 4.3 7-1.8 4.4-9.3 9-9.3 9z"/></svg>
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                    <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                  </div>
+                  ${totalSlides > 1 ? `<div style="display:flex;gap:4px;">${Array.from({ length: Math.min(totalSlides, 8) }, (_, i) => `<span style="width:6px;height:6px;border-radius:50%;background:${i === curIdx ? '#0095f6' : (isDark ? '#444' : '#d4d4d4')};"></span>`).join('')}</div>` : '<span></span>'}
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                </div>
+
+                <div style="padding:2px 12px 14px;font-size:12.8px;line-height:1.44;color:${fgMain};white-space:pre-wrap;word-break:break-word;">
+                  <strong style="margin-right:5px;">${esc(cleanHandle)}</strong>${shownCap ? _formatSocialRichHtml(shownCap, accent) : `<span style="color:${fgSub};">(Chưa nhập caption...)</span>`}${fold.folded ? ` <button type="button" onclick="toggleMobileSimExpand('${esc(ctxKey)}')" style="background:none;border:none;color:${fgSub};font-size:12.2px;cursor:pointer;padding:0;">${isExpanded ? 'thu gọn' : '… xem thêm'}</button>` : ''}
+                </div>
+              </div>
+              <div class="msim-homebar-wrap" style="background:${bgCard};"><div class="msim-homebar"></div></div>
+            </div>
+          </div>
+        `;
+      }
+
+      // -----------------------------------------------------------------------
+      // MODE 4: FACEBOOK MOBILE FEED (TRUE PHOTO GRIDS + 125-CHAR FOLD + FIRST COMMENT)
+      // -----------------------------------------------------------------------
+      const bgFeed = isDark ? '#18191a' : '#f0f2f5';
+      const bgCard = isDark ? '#242526' : '#ffffff';
+      const fgMain = isDark ? '#e4e6eb' : '#050505';
+      const fgSub = isDark ? '#b0b3b8' : '#65676b';
+      const divider = isDark ? '#393a3b' : '#ced0d4';
+      const commentBg = isDark ? '#3a3b3c' : '#f0f2f5';
+      const linkCol = isDark ? '#58a6ff' : '#1877f2';
+
+      const fold = _computeMobileFold(caption, 125, 3);
+      const shownCap = (!fold.folded || isExpanded) ? fold.full : fold.head;
+
+      let fbMediaHtml = '';
+      if (preset !== 'NONE' && (mediaItems.length > 0 || Boolean(overridePreset) || Boolean(pm.layout_preset))) {
+        const targetCells = (_FB_MOBILE_PRESETS[preset] || { cells: 1 }).cells;
+        const cells = [];
+        for (let i = 0; i < targetCells; i += 1) {
+          const item = mediaItems[i] || null;
+          const extra = (i === targetCells - 1 && mediaItems.length > targetCells) ? (mediaItems.length - targetCells) : 0;
+          cells.push(_renderSimMediaCellHtml(item, extra, i, isDark));
+        }
+        fbMediaHtml = `<div class="msim-fb-grid preset-${esc(preset)}">${cells.join('')}</div>`;
+      } else if (!caption.trim()) {
+        fbMediaHtml = `
+          <div style="margin:0 12px 10px;padding:18px 12px;border:1px dashed ${divider};border-radius:10px;text-align:center;font-size:11.5px;color:${fgSub};">
+            Chưa có nội dung hoặc ảnh. Gõ chữ bên trái hoặc tải ảnh để xem bài hiển thị trực tiếp trên màn hình điện thoại.
+          </div>
+        `;
+      }
+
+      const firstCommentHtml = firstComment ? `
+        <div style="padding:8px 12px 12px;border-top:1px solid ${isDark ? 'rgba(255,255,255,0.08)' : '#ebedf0'};display:flex;gap:8px;align-items:flex-start;">
+          <div style="width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,#1877f2,#2563eb);color:#fff;font-size:10.5px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:2px;">${esc(initials)}</div>
+          <div style="flex:1;min-width:0;">
+            <div style="background:${commentBg};border-radius:14px;padding:7px 11px;display:inline-block;max-width:100%;">
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:2px;">
+                <strong style="font-size:12px;color:${fgMain};line-height:1.25;">${esc(channelName)}</strong>
+                <span style="font-size:9.8px;font-weight:700;padding:1px 5px;border-radius:4px;background:${isDark ? 'rgba(88,166,255,0.18)' : '#e7f3ff'};color:${linkCol};">Tác giả</span>
+              </div>
+              <div style="font-size:12.4px;line-height:1.4;color:${fgMain};white-space:pre-wrap;word-break:break-word;">${_formatSocialRichHtml(firstComment, linkCol)}</div>
+            </div>
+            <div style="display:flex;gap:12px;padding:3px 6px 0;font-size:10.8px;font-weight:600;color:${fgSub};">
+              <span>Vừa xong</span>
+              <span>Thích</span>
+              <span>Phản hồi</span>
+            </div>
+          </div>
+        </div>
+      ` : '';
+
+      return `
+        ${toolbarHtml}
+        <div class="msim-chassis">
+          <div class="msim-screen ${isDark ? 'theme-dark' : 'theme-light'}">
+            ${_simStatusBarHtml()}
+            <!-- Facebook iOS App Bar -->
+            <div style="display:flex;align-items:center;justify-content:space-between;padding:5px 14px 8px;background:${bgCard};border-bottom:1px solid ${isDark ? '#303031' : '#e4e6eb'};">
+              <span style="font-size:19px;font-weight:800;letter-spacing:-0.03em;color:${isDark ? '#ffffff' : '#1877f2'};">facebook</span>
+              <div style="display:flex;gap:7px;">
+                <span style="width:27px;height:27px;border-radius:50%;background:${commentBg};display:inline-flex;align-items:center;justify-content:center;color:${fgMain};">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+                </span>
+                <span style="width:27px;height:27px;border-radius:50%;background:${commentBg};display:inline-flex;align-items:center;justify-content:center;color:${fgMain};">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.15 2 11.26c0 2.91 1.45 5.51 3.72 7.21V22l3.4-1.87c.91.25 1.88.39 2.88.39 5.52 0 10-4.15 10-9.26S17.52 2 12 2zm1.06 12.47l-2.55-2.72-4.97 2.72 5.47-5.8 2.61 2.72 4.91-2.72-5.47 5.8z"/></svg>
+                </span>
+              </div>
+            </div>
+
+            <div class="msim-viewport" style="background:${bgFeed};padding:6px 0;">
+              <div style="background:${bgCard};box-shadow:0 1px 2px rgba(0,0,0,0.08);">
+                <!-- Post Author Header -->
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;padding:10px 12px 8px;">
+                  <div style="display:flex;align-items:center;gap:9px;min-width:0;flex:1;">
+                    <div style="width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#1877f2,#2563eb);color:#ffffff;font-weight:800;font-size:13.5px;display:flex;align-items:center;justify-content:center;flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(0,0,0,0.08);">${esc(initials)}</div>
+                    <div style="min-width:0;flex:1;">
+                      <div style="font-size:13.6px;font-weight:700;color:${fgMain};line-height:1.26;word-break:break-word;">${esc(channelName)}</div>
+                      <div style="font-size:11.2px;color:${fgSub};display:flex;align-items:center;gap:4px;margin-top:1px;">
+                        <span>Vừa xong</span>
+                        <span>·</span>
+                        <svg width="11" height="11" viewBox="0 0 16 16" fill="currentColor" style="opacity:0.85;"><path d="M8 1a7 7 0 1 0 0 14A7 7 0 0 0 8 1zm4.8 6h-2.1a11.3 11.3 0 0 0-.8-3.5A5.5 5.5 0 0 1 12.8 7zM8 2.5c.7.9 1.3 2.6 1.5 4.5h-3C6.7 5.1 7.3 3.4 8 2.5zM3.2 7a5.5 5.5 0 0 1 2.9-3.5A11.3 11.3 0 0 0 5.3 7H3.2zm0 2h2.1c.1 1.3.4 2.5.8 3.5A5.5 5.5 0 0 1 3.2 9zm4.8 4.5c-.7-.9-1.3-2.6-1.5-4.5h3c-.2 1.9-.8 3.6-1.5 4.5zm1.9-1a11.3 11.3 0 0 0 .8-3.5h2.1a5.5 5.5 0 0 1-2.9 3.5z"/></svg>
+                      </div>
+                    </div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:10px;color:${fgSub};font-size:14px;padding-top:2px;flex-shrink:0;">
+                    <span>•••</span>
+                    <span>✕</span>
+                  </div>
+                </div>
+
+                <!-- Post Caption with Authentic 125-char / 3-line Fold -->
+                ${caption.trim() ? `
+                  <div style="padding:0 12px 10px;font-size:13.8px;line-height:1.44;color:${fgMain};white-space:pre-wrap;word-break:break-word;">${_formatSocialRichHtml(shownCap, linkCol)}${fold.folded ? `${!isExpanded ? '… ' : '\n'}<button type="button" onclick="toggleMobileSimExpand('${esc(ctxKey)}')" style="background:none;border:none;color:${fgSub};font-weight:600;font-size:13.5px;cursor:pointer;padding:0;">${isExpanded ? 'Thu gọn' : 'Xem thêm'}</button>` : ''}</div>
+                ` : ''}
+
+                <!-- True Multi-Photo Grid -->
+                ${fbMediaHtml}
+
+                <!-- Reactions Summary & Native Action Bar -->
+                <div style="padding:8px 12px 6px;display:flex;align-items:center;justify-content:space-between;font-size:11.8px;color:${fgSub};">
+                  <div style="display:inline-flex;align-items:center;gap:4px;">
+                    <span style="display:inline-flex;align-items:center;">
+                      <span style="width:16px;height:16px;border-radius:50%;background:#1877f2;color:#fff;font-size:9px;display:inline-flex;align-items:center;justify-content:center;">👍</span>
+                      <span style="width:16px;height:16px;border-radius:50%;background:#f02849;color:#fff;font-size:9px;display:inline-flex;align-items:center;justify-content:center;margin-left:-3px;">❤️</span>
+                    </span>
+                    <span>28</span>
+                  </div>
+                  <span>${firstComment ? '1 bình luận · ' : ''}2 lượt chia sẻ</span>
+                </div>
+
+                <div style="margin:0 12px;border-top:1px solid ${isDark ? 'rgba(255,255,255,0.09)' : '#ced0d4'};display:grid;grid-template-columns:1fr 1fr 1fr;padding:4px 0;">
+                  <div style="display:flex;align-items:center;justify-content:center;gap:6px;padding:6px 4px;font-size:12.4px;font-weight:600;color:${fgSub};">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3"/></svg>
+                    <span>Thích</span>
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:center;gap:6px;padding:6px 4px;font-size:12.4px;font-weight:600;color:${fgSub};">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                    <span>Bình luận</span>
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:center;gap:6px;padding:6px 4px;font-size:12.4px;font-weight:600;color:${fgSub};">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
+                    <span>Chia sẻ</span>
+                  </div>
+                </div>
+
+                ${firstCommentHtml}
+              </div>
+            </div>
+            <div class="msim-homebar-wrap"><div class="msim-homebar"></div></div>
+          </div>
+        </div>
+      `;
+    }
+
+    function _collectCurrentStudioSimSpec(ctxKey = 'studio') {
+      const synced = _extractChannelAndPlatformFromSelect();
+      const pid = $('docProfile')?.value || '';
+      const prof = (STATE.profiles || []).find(x => x.id === pid);
+      const plat = synced.platform || $('docPlatform')?.value || 'fb';
+      const ch = (prof?.channels || []).find(c => c.id === synced.channel_id)
+        || (prof?.channels || []).find(c => c.platform === plat && c.active !== false)
+        || null;
+      return {
+        ctxKey,
+        platform: plat,
+        postFormat: $('docFormat')?.value || 'single_image',
+        channelName: ch?.name || prof?.name || 'Nhà Thuốc Khải Hoàn',
+        handle: ch?.handle || ch?.page_url || ch?.name || prof?.name || '',
+        profileName: prof?.name || '',
+        title: $('docTitle')?.value || '',
+        caption: $('docCaption')?.value || '',
+        imagePath: $('docImagePath')?.value || '',
+        media: CURRENT_DOC_MEDIA || [],
+        platformMeta: CURRENT_DOC_PLATFORM_META || {},
+      };
+    }
+
+    function _collectPostSimSpec(p, ctxKey) {
+      if (ACTIVE_DOC_ID && p && p.id === ACTIVE_DOC_ID && $('sidePeekDoc')?.classList.contains('open')) {
+        return _collectCurrentStudioSimSpec(ctxKey);
+      }
+      const prof = (STATE.profiles || []).find(x => x.id === p.profile_id);
+      const plat = String(p.platform || 'fb').toLowerCase();
+      const ch = (prof?.channels || []).find(c => c.id === p.channel_id)
+        || (prof?.channels || []).find(c => c.platform === plat && c.active !== false)
+        || null;
+      return {
+        ctxKey,
+        platform: plat,
+        postFormat: p.post_format || 'single_image',
+        channelName: ch?.name || prof?.name || 'Nhà Thuốc Khải Hoàn',
+        handle: ch?.handle || ch?.page_url || ch?.name || prof?.name || '',
+        profileName: prof?.name || '',
+        title: p.title || '',
+        caption: p.caption || '',
+        imagePath: p.image_path || '',
+        media: Array.isArray(p.media) ? p.media : [],
+        platformMeta: (p.platform_meta && typeof p.platform_meta === 'object') ? p.platform_meta : {},
+      };
+    }
+
+    window.updateStudioMobileSimulator = () => {
+      const mount = $('docMobileSimMount');
+      if (!mount) return;
+      mount.innerHTML = _buildMobilePhoneSimulatorHtml(_collectCurrentStudioSimSpec('studio'));
+    };
+
+    window.setStudioRightMode = (mode, rerender = true) => {
+      const m = mode === 'files' ? 'files' : 'phone';
+      MOB_SIM_STATE.studioRightMode = m;
+      const simEl = $('docMobileSimMount');
+      const filesEl = $('docActiveMediaStage');
+      const btnPhone = $('btnStudioTabPhone');
+      const btnFiles = $('btnStudioTabFiles');
+      if (simEl) simEl.style.display = m === 'phone' ? 'flex' : 'none';
+      if (filesEl) filesEl.style.display = m === 'files' ? 'block' : 'none';
+      if (btnPhone) btnPhone.classList.toggle('active', m === 'phone');
+      if (btnFiles) btnFiles.classList.toggle('active', m === 'files');
+      if (rerender && m === 'phone') updateStudioMobileSimulator();
+    };
+
+    window.setMobileSimTheme = (theme) => {
+      MOB_SIM_STATE.theme = theme === 'dark' ? 'dark' : 'light';
+      try { localStorage.setItem('ch_msim_theme', MOB_SIM_STATE.theme); } catch (_) {}
+      updateStudioMobileSimulator();
+      if (MOB_SIM_STATE.modalPostId && $('mobileSimModalBackdrop')?.classList.contains('open')) {
+        _renderMobileModalContent(MOB_SIM_STATE.modalPostId);
+      }
+    };
+
+    window.toggleMobileSimSafeScript = () => {
+      MOB_SIM_STATE.showSafeScript = !MOB_SIM_STATE.showSafeScript;
+      updateStudioMobileSimulator();
+      if (MOB_SIM_STATE.modalPostId && $('mobileSimModalBackdrop')?.classList.contains('open')) {
+        _renderMobileModalContent(MOB_SIM_STATE.modalPostId);
+      }
+    };
+
+    window.toggleMobileSimExpand = (ctxKey) => {
+      MOB_SIM_STATE.expanded[ctxKey] = !MOB_SIM_STATE.expanded[ctxKey];
+      if (ctxKey === 'studio') updateStudioMobileSimulator();
+      else if (MOB_SIM_STATE.modalPostId) _renderMobileModalContent(MOB_SIM_STATE.modalPostId);
+    };
+
+    window.stepMobileSimSlide = (ctxKey, delta, total) => {
+      const cur = Number(MOB_SIM_STATE.slideIdx[ctxKey] || 0);
+      const next = Math.max(0, Math.min(cur + delta, Math.max(0, total - 1)));
+      MOB_SIM_STATE.slideIdx[ctxKey] = next;
+      if (ctxKey === 'studio') {
+        ACTIVE_MEDIA_IDX = next;
+        if (($('docPlatform')?.value || '') === 'ig') renderDocPlatformNativeBlocks();
+        updateStudioMobileSimulator();
+      } else if (MOB_SIM_STATE.modalPostId) {
+        _renderMobileModalContent(MOB_SIM_STATE.modalPostId);
+      }
+    };
+
+    window.setMobileSimPreset = async (ctxKey, presetCode) => {
+      const code = String(presetCode || '').trim().toUpperCase();
+      if (!_FB_MOBILE_PRESETS[code]) return;
+      MOB_SIM_STATE.presetOverride[ctxKey] = code;
+      if (ctxKey === 'studio') {
+        CURRENT_DOC_PLATFORM_META.layout_preset = code;
+        if (code === 'REELS' && $('docFormat')) {
+          $('docFormat').value = 'video_reels';
+        } else if ($('docFormat') && $('docFormat').value === 'video_reels' && !CURRENT_DOC_MEDIA.some(m => m.type === 'video')) {
+          $('docFormat').value = CURRENT_DOC_MEDIA.length > 1 ? 'carousel' : 'single_image';
+        }
+        updateStudioMobileSimulator();
+        _scheduleNativeMetaSave();
+        return;
+      }
+      const postId = MOB_SIM_STATE.modalPostId;
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (p) {
+        p.platform_meta = { ...(p.platform_meta || {}), layout_preset: code };
+        if (ACTIVE_DOC_ID === p.id) CURRENT_DOC_PLATFORM_META.layout_preset = code;
+        _renderMobileModalContent(p.id);
+        req(`/api/posts/${encodeURIComponent(p.id)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ platform_meta: p.platform_meta }),
+        }).catch(() => {});
+      }
+    };
+
+    window.focusOrOpenCurrentDocMobileSim = () => {
+      setStudioRightMode('phone', true);
+      if (ACTIVE_DOC_ID) {
+        openMobilePreviewModal(ACTIVE_DOC_ID);
+      }
+    };
+
+    function _renderMobileModalContent(postId) {
+      const body = $('mobileSimModalBody');
+      const titleEl = $('mobileSimModalTitle');
+      if (!body) return;
+      const allPosts = STATE.all_posts || STATE.posts || [];
+      const p = allPosts.find(x => x.id === postId);
+      if (!p) return;
+      const prof = (STATE.profiles || []).find(x => x.id === p.profile_id);
+      const refTxt = _formatPostRef(p, prof);
+      const stMeta = STATUS_MAP[p.status] || { label: p.status };
+      const ctxKey = `modal_${p.id}`;
+      const spec = _collectPostSimSpec(p, ctxKey);
+
+      if (titleEl) {
+        titleEl.textContent = `📱 ${refTxt} · ${spec.channelName}`;
+      }
+      const idx = MOB_SIM_STATE.modalListIds.indexOf(p.id);
+      if ($('btnMobSimPrev')) $('btnMobSimPrev').disabled = idx <= 0;
+      if ($('btnMobSimNext')) $('btnMobSimNext').disabled = idx < 0 || idx >= MOB_SIM_STATE.modalListIds.length - 1;
+
+      const canApprove = !['approved', 'filled', 'posted'].includes(p.status);
+      const studioOpenSame = ACTIVE_DOC_ID === p.id && $('sidePeekDoc')?.classList.contains('open');
+
+      body.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:6px 10px;background:#151926;border:1px solid var(--border-subtle);border-radius:9px;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="ref-code-pill">${esc(refTxt)}</span>
+            <span class="pill status-${esc(p.status)}" style="font-size:10.5px;"><span class="status-dot"></span> ${esc(stMeta.label)}</span>
+            ${p.scheduled_date ? `<span style="font-size:11.2px;color:var(--text-muted);">📅 ${esc(p.scheduled_date)} ${esc((p.scheduled_time || '').slice(0, 5))}</span>` : ''}
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            ${canApprove ? `<button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#6ee7b7;border-color:rgba(16,185,129,0.4);" onclick="approveFromMobileModal('${esc(p.id)}')">✓ Duyệt bài</button>` : ''}
+            ${!studioOpenSame ? `<button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="closeMobilePreviewModal(); openSidePeek('${esc(p.id)}')">✏️ Mở sửa bài</button>` : `<button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="closeMobilePreviewModal()">Quay lại khung soạn</button>`}
+          </div>
+        </div>
+        <div class="msim-studio-mount">
+          ${_buildMobilePhoneSimulatorHtml(spec)}
+        </div>
+      `;
+      refreshIcons();
+    }
+
+    window.openMobilePreviewModal = (postId, ev = null) => {
+      if (ev) ev.stopPropagation();
+      const allPosts = STATE.all_posts || STATE.posts || [];
+      const p = allPosts.find(x => x.id === postId);
+      if (!p) return toast('Không tìm thấy bài viết để giả lập.');
+      MOB_SIM_STATE.modalPostId = p.id;
+      const sameScope = allPosts.filter(x => x.profile_id === p.profile_id && x.platform === p.platform);
+      MOB_SIM_STATE.modalListIds = (sameScope.length ? sameScope : allPosts).map(x => x.id);
+      const bd = $('mobileSimModalBackdrop');
+      if (!bd) return;
+      _renderMobileModalContent(p.id);
+      bd.classList.add('open');
+    };
+
+    window.closeMobilePreviewModal = () => {
+      const bd = $('mobileSimModalBackdrop');
+      if (bd) bd.classList.remove('open');
+      MOB_SIM_STATE.modalPostId = '';
+    };
+
+    window.stepMobilePreviewPost = (delta) => {
+      const list = MOB_SIM_STATE.modalListIds || [];
+      const idx = list.indexOf(MOB_SIM_STATE.modalPostId);
+      if (idx < 0) return;
+      const nextId = list[idx + delta];
+      if (!nextId) return;
+      MOB_SIM_STATE.modalPostId = nextId;
+      _renderMobileModalContent(nextId);
+    };
+
+    window.approveFromMobileModal = async (postId) => {
+      try {
+        await req(`/api/posts/${encodeURIComponent(postId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ status: 'approved' }),
+        });
+        toast('✅ Đã duyệt bài ngay từ màn hình Giả lập Điện thoại!');
+        await loadData();
+        if (ACTIVE_DOC_ID === postId && $('docStatus')) {
+          $('docStatus').value = 'approved';
+          updateDocStudioBadges();
+        }
+        if (MOB_SIM_STATE.modalPostId === postId) _renderMobileModalContent(postId);
+      } catch (e) { toast(e.message); }
+    };
+
     function _updateFbSidePeekPreview() {
-      const box = $('fbSidePeekFeedPreview');
       const guard = $('fbReachGuardStrip');
-      if (!box) return;
       const cap = $('docCaption')?.value || '';
       const fc = (CURRENT_DOC_PLATFORM_META.first_comment || '').trim();
       const firstLine = (cap.trim().split(/\r?\n/)[0] || '').trim();
@@ -7867,21 +8662,15 @@ const $ = id => document.getElementById(id);
           ${linkBtn}
         `;
       }
-      const synced = _extractChannelAndPlatformFromSelect();
-      const prof = (STATE.profiles || []).find(x => x.id === ($('docProfile')?.value || ''));
-      const ch = (prof?.channels || []).find(c => c.id === synced.channel_id);
-      box.innerHTML = _buildFbFeedPreviewHtml({
-        pageName: ch?.name || prof?.name || 'Fanpage Facebook',
-        caption: cap,
-        firstComment: fc,
-        media: CURRENT_DOC_MEDIA || [],
-      });
+      updateStudioMobileSimulator();
     }
 
     window.onIgSlideNoteInput = (idx, val) => {
       if (!Array.isArray(CURRENT_DOC_PLATFORM_META.slide_notes)) CURRENT_DOC_PLATFORM_META.slide_notes = [];
       while (CURRENT_DOC_PLATFORM_META.slide_notes.length <= idx) CURRENT_DOC_PLATFORM_META.slide_notes.push('');
       CURRENT_DOC_PLATFORM_META.slide_notes[idx] = val;
+      MOB_SIM_STATE.slideIdx.studio = idx;
+      updateStudioMobileSimulator();
       _scheduleNativeMetaSave();
     };
 
@@ -8020,7 +8809,10 @@ const $ = id => document.getElementById(id);
     };
 
     document.addEventListener('keydown', (ev) => {
-      if (ev.key === 'Escape') closeMediaLightbox();
+      if (ev.key === 'Escape') {
+        closeMediaLightbox();
+        if ($('mobileSimModalBackdrop')?.classList.contains('open')) closeMobilePreviewModal();
+      }
     });
 
     window.autoSizeTextarea = (el) => {
@@ -8184,7 +8976,7 @@ const $ = id => document.getElementById(id);
       const clearBtn = $('btnClearAllMedia');
 
       if ($('docMediaCountLabel')) {
-        $('docMediaCountLabel').textContent = `Hình ảnh & Video (${CURRENT_DOC_MEDIA.length})`;
+        $('docMediaCountLabel').textContent = `Tệp gốc (${CURRENT_DOC_MEDIA.length})`;
       }
       if (clearBtn) clearBtn.style.display = CURRENT_DOC_MEDIA.length ? 'inline-flex' : 'none';
       if (typeof renderDocMediaSuggestions === 'function') renderDocMediaSuggestions();
@@ -8201,6 +8993,7 @@ const $ = id => document.getElementById(id);
             </div>
           `;
         }
+        updateStudioMobileSimulator();
         return;
       }
 
@@ -8269,6 +9062,7 @@ const $ = id => document.getElementById(id);
       }
       _syncAutoDocFormat();
       renderDocReadonlyInfoBar();
+      updateStudioMobileSimulator();
 
       // Hide redundant bottom strip since every image is now displayed cleanly in full above
       if (wrap) wrap.style.display = 'none';
@@ -8383,24 +9177,13 @@ const $ = id => document.getElementById(id);
       }
       if (plat === 'fb' && typeof _updateFbSidePeekPreview === 'function') {
         _updateFbSidePeekPreview();
+      } else {
+        updateStudioMobileSimulator();
       }
     }
 
     window.togglePreviewMode = () => {
-      PREVIEW_MODE = !PREVIEW_MODE;
-      const ta = $('docCaption');
-      const box = $('docPreviewBox');
-      const btn = $('btnTogglePreview');
-      if (PREVIEW_MODE) {
-        ta.style.display = 'none';
-        box.style.display = 'block';
-        box.textContent = ta.value || '(Trống)';
-        btn.textContent = 'Biên tập';
-      } else {
-        ta.style.display = 'block';
-        box.style.display = 'none';
-        btn.textContent = 'Xem trước';
-      }
+      focusOrOpenCurrentDocMobileSim();
     };
 
     async function autoSaveDoc() {
@@ -8470,6 +9253,7 @@ const $ = id => document.getElementById(id);
       };
     }
     $('docTitle').oninput = () => {
+      updateStudioMobileSimulator();
       clearTimeout($('docTitle')._t);
       $('docTitle')._t = setTimeout(autoSaveDoc, 600);
     };

@@ -591,6 +591,7 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
             <button class="btn-notion primary" style="padding:3px 9px;font-size:11px;" onclick="catQuickStatus('${p.id}', 'posted', event)">✓ Đã đăng</button>
           ` : ''}
           ${p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" onclick="event.stopPropagation()" class="btn-notion" style="padding:3px 7px;font-size:11px;text-decoration:none;">Bài ↗</a>` : ''}
+          <button class="btn-notion" style="padding:3px 7px;font-size:11px;color:#93c5fd;" onclick="openMobilePreviewModal('${p.id}', event)" data-tip="Giả lập hiển thị trên Điện thoại">📱 ĐT</button>
           <button class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="openSidePeek('${p.id}')">Xem</button>
         </td>
       </tr>
