@@ -3580,22 +3580,34 @@ const $ = id => document.getElementById(id);
         const pCnt = _countPostsForChannel(ch, (STATE.all_posts || []).filter(x => x.profile_id === shop.id), fbChannels);
         const hasApi = Boolean(ch.has_token && ch.page_id);
         const tokExpired = ch.token_health === 'expired';
+        const stCls = tokExpired ? 'expired' : (hasApi ? 'api' : 'chrome');
+        const stTxt = tokExpired
+          ? 'Token hết hạn'
+          : (hasApi ? `Server API${ch.token_kind === 'page_never_expire' ? ' · Vĩnh viễn' : ''}` : 'Chrome Fallback');
+        const stTip = tokExpired
+          ? `Token lỗi: ${ch.token_error || 'Hết hạn / mất quyền'}`
+          : (hasApi ? `Page ID: ${ch.page_id} — Server Xeon tự đăng ngầm 24/7 qua Graph API` : 'Chưa gắn Token — bấm Token để Server Xeon tự đăng');
+        const subMeta = ch.persona
+          ? `<div style="font-size:11px;color:#c4b5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-tip="Vai diễn: ${esc(ch.persona)}"><i data-lucide="sparkles" style="width:11px;height:11px;vertical-align:-1px;margin-right:4px;"></i>${esc(ch.persona)}</div>`
+          : (ch.page_id ? `<div style="font-size:11px;color:#64748b;font-family:monospace;">ID: ${esc(ch.page_id)}</div>` : '');
         return `
-          <div class="fb-page-engine-card ${isAct ? 'active-filter' : ''}" onclick="toggleFbModulePageFilter('${esc(ch.id)}')" style="cursor:pointer;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <strong style="font-size:12.5px;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(ch.name)}">📘 ${esc(_compactChannelName(ch.name, 30))}</strong>
-              <span class="pill" style="font-size:10.5px;">${pCnt} bài</span>
+          <div class="fb-page-engine-card ${isAct ? 'active-filter' : ''}" onclick="toggleFbModulePageFilter('${esc(ch.id)}')">
+            <div style="display:flex;align-items:flex-start;gap:10px;">
+              <span class="fb-page-avatar">f</span>
+              <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;">
+                <div class="fb-page-title" data-tip="${esc(ch.name)}">${esc(ch.name)}</div>
+                ${subMeta}
+              </div>
+              <span class="fb-page-count">${pCnt} bài</span>
             </div>
-            <div style="font-size:11px;color:${ch.persona ? '#c4b5fd' : 'var(--text-dim)'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
-              🎭 ${esc(ch.persona || 'Chưa đặt vai diễn riêng')}
-            </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
-              <span class="pill" style="font-size:10.5px;background:${tokExpired ? 'rgba(239,68,68,0.2)' : (hasApi ? 'rgba(16,185,129,0.16)' : 'rgba(245,158,11,0.14)')};color:${tokExpired ? '#fca5a5' : (hasApi ? '#6ee7b7' : '#fcd34d')};" title="${tokExpired ? `Token lỗi: ${esc(ch.token_error || 'Hết hạn / mất quyền')}` : (hasApi ? `Page ID: ${esc(ch.page_id)} — Server Xeon tự đăng ngầm 24/7 qua Graph API` : 'Chưa gắn Token — bấm Nạp User Access Token để Server Xeon tự đăng')}">
-                ${tokExpired ? '🔴 Token hết hạn' : (hasApi ? `⚡ Server Đăng API${ch.token_kind === 'page_never_expire' ? ' ♾️' : ''}` : '🟡 Chrome Fallback')}
+            <div class="fb-page-footer">
+              <span class="fb-status-pill ${stCls}" data-tip="${esc(stTip)}">
+                <span style="width:6px;height:6px;border-radius:50%;background:currentColor;"></span>
+                ${esc(stTxt)}
               </span>
-              <div style="display:flex;gap:4px;" onclick="event.stopPropagation()">
-                ${isMgr ? `<button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="openChannelTokenModal('${esc(shop.id)}', '${esc(ch.id)}')" title="Gắn User Access Token hoặc Page Token cho Fanpage này">🔑 Token</button>` : ''}
-                <button type="button" class="btn-notion primary" style="padding:2px 7px;font-size:10.5px;" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(ch.id)}')">+ Bài</button>
+              <div style="display:flex;gap:5px;" onclick="event.stopPropagation()">
+                ${isMgr ? `<button type="button" class="fb-card-btn" onclick="openChannelTokenModal('${esc(shop.id)}', '${esc(ch.id)}')" data-tip="Cấu hình User/Page Access Token cho Fanpage này"><i data-lucide="key-round" style="width:12px;height:12px;"></i> Token</button>` : ''}
+                <button type="button" class="fb-card-btn primary" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(ch.id)}')"><i data-lucide="plus" style="width:12px;height:12px;"></i> Bài</button>
               </div>
             </div>
           </div>
@@ -3623,7 +3635,7 @@ const $ = id => document.getElementById(id);
             <td style="vertical-align:top;">
               <div style="cursor:pointer;display:flex;flex-direction:column;gap:7px;" onclick="openSidePeek('${esc(p.id)}')">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted);">
-                  <span style="color:#93c5fd;font-weight:600;" title="${esc(ch ? ch.name : '')}">📘 ${esc(ch ? _compactChannelName(ch.name, 26) : 'Fanpage')}</span>
+                  <span style="display:inline-flex;align-items:center;gap:5px;color:#93c5fd;font-weight:600;" data-tip="${esc(ch ? ch.name : '')}">${_mpPlatBadgeHtml('fb')}<span>${esc(ch ? ch.name : 'Fanpage')}</span></span>
                   <span>·</span>
                   <span>⏰ ${esc(p.scheduled_date || 'Chưa đặt ngày')} ${esc(p.scheduled_time || '')}</span>
                   ${fc ? `<span class="pill" style="font-size:10px;background:rgba(99,102,241,0.16);color:#c7d2fe;" title="${esc(fc)}">💬 First Comment${(p.platform_meta || {}).first_comment_posted ? ' ✓' : ''}</span>` : ''}
@@ -3670,33 +3682,35 @@ const $ = id => document.getElementById(id);
       }).join('') || `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào. Giao lệnh cho <b>Anti</b> hoặc bấm <b>+ Tạo bài FB mới</b>.</td></tr>`;
 
       mount.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:14px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <strong style="font-size:13px;color:var(--text);">📘 Fanpage (${tokenizedCnt}/${fbChannels.length} API)</strong>
-              ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="btn-notion" style="padding:3px 9px;font-size:11.5px;" onclick="toggleFbModulePageFilter('')">Hiện tất cả ${fbChannels.length} Page</button>` : ''}
+        <div style="display:flex;flex-direction:column;gap:12px;">
+          <div class="fb-mod-head">
+            <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
+              ${_mpPlatBadgeHtml('fb')}
+              <strong style="font-size:14px;color:#f8fafc;letter-spacing:-0.01em;">Fanpage Facebook</strong>
+              <span class="fb-status-pill api" style="font-size:11px;padding:2px 8px;">${tokenizedCnt}/${fbChannels.length} kết nối API</span>
+              ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="fb-card-btn" onclick="toggleFbModulePageFilter('')"><i data-lucide="x" style="width:12px;height:12px;"></i> Hiện tất cả ${fbChannels.length} Page</button>` : ''}
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              ${isMgr ? `<button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;border-color:rgba(16,185,129,0.45);color:#6ee7b7;" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')">🔑 Token</button>` : ''}
-              <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}')">+ Tạo bài FB mới</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              ${isMgr ? `<button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;color:#6ee7b7;border-color:rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')"><i data-lucide="key-round" style="width:13px;height:13px;"></i> Nạp Token</button>` : ''}
+              <button type="button" class="mp-cta-btn" onclick="createNewPostForShop('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}')"><i data-lucide="plus" style="width:14px;height:14px;"></i> Tạo bài FB mới</button>
             </div>
           </div>
 
           ${fbChannels.length ? `<div class="fb-page-engine-grid">${pageCardsHtml}</div>` : ''}
 
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button type="button" class="btn-notion ${!FB_MOD_STATUS_FILTER ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('')">Tất cả (${stCounts.all})</button>
-              <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'draft' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('draft')">Nháp (${chFilteredPosts.filter(p => p.status === 'draft').length})</button>
-              <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'review' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('review')">Chờ duyệt (${chFilteredPosts.filter(p => p.status === 'review').length})</button>
-              <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'approved' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('approved')">Đã duyệt (${chFilteredPosts.filter(p => p.status === 'approved').length})</button>
-              <button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'posted' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="setFbStatusFilter('posted')">Đã đăng (${stCounts.posted})</button>
-              ${stCounts.need_media_anti > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#e9d5ff;border-color:rgba(168,85,247,0.45);" onclick="setFbStatusFilter('need_media_anti')">🤖 Chờ Anti chọn ảnh (${stCounts.need_media_anti})</button>` : ''}
-              ${stCounts.link_warn > 0 ? `<button type="button" class="btn-notion ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;color:#fca5a5;border-color:rgba(239,68,68,0.4);" onclick="setFbStatusFilter('link_warn')">⚠️ Bị kẹt Link (${stCounts.link_warn})</button>` : ''}
+          <div class="fb-filter-bar">
+            <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+              <button type="button" class="fb-filter-chip ${!FB_MOD_STATUS_FILTER ? 'active' : ''}" onclick="setFbStatusFilter('')">Tất cả <span class="cnt">${stCounts.all}</span></button>
+              <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'draft' ? 'active' : ''}" onclick="setFbStatusFilter('draft')">Nháp <span class="cnt">${chFilteredPosts.filter(p => p.status === 'draft').length}</span></button>
+              <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" onclick="setFbStatusFilter('review')">Chờ duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'review').length}</span></button>
+              <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="setFbStatusFilter('approved')">Đã duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'approved').length}</span></button>
+              <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" onclick="setFbStatusFilter('posted')">Đã đăng <span class="cnt">${stCounts.posted}</span></button>
+              ${stCounts.need_media_anti > 0 ? `<button type="button" class="fb-filter-chip warn ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'active' : ''}" onclick="setFbStatusFilter('need_media_anti')"><i data-lucide="image-plus" style="width:13px;height:13px;"></i> Chờ Anti chọn ảnh <span class="cnt">${stCounts.need_media_anti}</span></button>` : ''}
+              ${stCounts.link_warn > 0 ? `<button type="button" class="fb-filter-chip danger ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'active' : ''}" onclick="setFbStatusFilter('link_warn')"><i data-lucide="alert-triangle" style="width:13px;height:13px;"></i> Bị kẹt Link <span class="cnt">${stCounts.link_warn}</span></button>` : ''}
             </div>
-            <div class="db-tabs-capsule" style="margin:0;">
-              <div class="db-tab ${FB_MOD_VIEW === 'table' ? 'active' : ''}" onclick="FB_MOD_VIEW='table';renderFacebookModuleView()">📋 Danh sách</div>
-              <div class="db-tab ${FB_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="FB_MOD_VIEW='calendar';renderFacebookModuleView()">📅 Lịch đăng</div>
+            <div class="mp-seg">
+              <button type="button" class="mp-seg-btn ${FB_MOD_VIEW === 'table' ? 'active' : ''}" onclick="FB_MOD_VIEW='table';renderFacebookModuleView()"><i data-lucide="list" style="width:13px;height:13px;"></i> Danh sách</button>
+              <button type="button" class="mp-seg-btn ${FB_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="FB_MOD_VIEW='calendar';renderFacebookModuleView()"><i data-lucide="calendar-days" style="width:13px;height:13px;"></i> Lịch đăng</button>
             </div>
           </div>
 
@@ -3739,7 +3753,24 @@ const $ = id => document.getElementById(id);
       `;
       if (FB_MOD_VIEW === 'calendar' && $('fbCalendarMount')) {
         const calPosts = FB_MOD_CHANNEL_FILTER ? allFbPosts.filter(p => p.channel_id === FB_MOD_CHANNEL_FILTER) : allFbPosts;
-        renderCalendarView($('fbCalendarMount'), calPosts, { [shop.id]: shop });
+        const chNameMap = Object.fromEntries(fbChannels.map(c => [c.id, c.name]));
+        const mNames = ['Tháng 1','Tháng 2','Tháng 3','Tháng 4','Tháng 5','Tháng 6','Tháng 7','Tháng 8','Tháng 9','Tháng 10','Tháng 11','Tháng 12'];
+        $('fbCalendarMount').innerHTML = `
+          <div class="mp-shell">
+            <div class="mp-toolbar">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <div class="mp-nav-group">
+                  <button type="button" class="mp-nav-btn" onclick="calPrev()"><i data-lucide="chevron-left" style="width:15px;height:15px;"></i></button>
+                  <button type="button" class="mp-nav-btn" onclick="calToday()">Hôm nay</button>
+                  <button type="button" class="mp-nav-btn" onclick="calNext()"><i data-lucide="chevron-right" style="width:15px;height:15px;"></i></button>
+                </div>
+                <span class="mp-title-date">${mNames[CAL_MONTH]}, ${CAL_YEAR}</span>
+              </div>
+              <span style="font-size:11.5px;color:#94a3b8;">Kéo thả thẻ bài để dời ngày đăng</span>
+            </div>
+            ${_renderMetaMonthGridHtml(calPosts, chNameMap, { [shop.id]: shop })}
+          </div>
+        `;
       }
       if (tokenizedCnt > 0) {
         if (FB_COMMENTS_PID === shop.id) _paintFbCommentsSection(shop.id);
@@ -4334,16 +4365,18 @@ const $ = id => document.getElementById(id);
         .filter(p => !TK_MOD_CHANNEL_FILTER || p.channel_id === TK_MOD_CHANNEL_FILTER || (tkChannels.length <= 1 && !p.channel_id));
 
       const chBarHtml = tkChannels.length ? `
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          <button type="button" class="btn-notion ${!TK_MOD_CHANNEL_FILTER ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" onclick="TK_MOD_CHANNEL_FILTER='';renderTiktokModuleView()">Tất cả kênh TikTok (${tkChannels.length})</button>
-          ${tkChannels.map(ch => `
-            <button type="button" class="btn-notion ${TK_MOD_CHANNEL_FILTER === ch.id ? 'primary' : ''}" style="padding:4px 10px;font-size:11.5px;" data-tip="${esc(ch.name)}" onclick="TK_MOD_CHANNEL_FILTER=(TK_MOD_CHANNEL_FILTER==='${esc(ch.id)}'?'':'${esc(ch.id)}');renderTiktokModuleView()">
-              🎬 ${esc(_compactChannelName(ch.name, 26))}
-            </button>
-          `).join('')}
-          <div class="db-tabs-capsule" style="margin:0 0 0 auto;">
-            <div class="db-tab ${TK_MOD_VIEW === 'list' ? 'active' : ''}" onclick="TK_MOD_VIEW='list';renderTiktokModuleView()">📋 Danh sách clip</div>
-            <div class="db-tab ${TK_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="TK_MOD_VIEW='calendar';renderTiktokModuleView()">📅 Lịch đăng</div>
+        <div class="fb-filter-bar">
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            <button type="button" class="fb-filter-chip ${!TK_MOD_CHANNEL_FILTER ? 'active' : ''}" onclick="TK_MOD_CHANNEL_FILTER='';renderTiktokModuleView()">Tất cả kênh TikTok <span class="cnt">${tkChannels.length}</span></button>
+            ${tkChannels.map(ch => `
+              <button type="button" class="fb-filter-chip ${TK_MOD_CHANNEL_FILTER === ch.id ? 'active' : ''}" data-tip="${esc(ch.name)}" onclick="TK_MOD_CHANNEL_FILTER=(TK_MOD_CHANNEL_FILTER==='${esc(ch.id)}'?'':'${esc(ch.id)}');renderTiktokModuleView()">
+                ${_mpPlatBadgeHtml('tiktok')} <span>${esc(ch.name)}</span>
+              </button>
+            `).join('')}
+          </div>
+          <div class="mp-seg">
+            <button type="button" class="mp-seg-btn ${TK_MOD_VIEW === 'list' ? 'active' : ''}" onclick="TK_MOD_VIEW='list';renderTiktokModuleView()"><i data-lucide="film" style="width:13px;height:13px;"></i> Danh sách clip</button>
+            <button type="button" class="mp-seg-btn ${TK_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="TK_MOD_VIEW='calendar';renderTiktokModuleView()"><i data-lucide="calendar-days" style="width:13px;height:13px;"></i> Lịch đăng</button>
           </div>
         </div>
       ` : '';

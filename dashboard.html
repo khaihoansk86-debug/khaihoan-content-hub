@@ -415,16 +415,16 @@
 
       <!-- SHOP SUB-TABS: BIG PLATFORM TABS FIRST (FACEBOOK | THREADS | TIKTOK) + SECONDARY TOOLS -->
       <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0 12px;">
-        <div class="shop-nav-tab mod-tab-fb" data-subtab="mod_fb" onclick="switchShopSubTab('mod_fb')" style="font-size:13.5px;font-weight:700;padding:8px 15px;">
-          <span>📘</span> Facebook
+        <div class="shop-nav-tab mod-tab-fb" data-subtab="mod_fb" onclick="switchShopSubTab('mod_fb')" style="font-size:13px;font-weight:700;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
+          <span class="mp-plat-badge fb" style="width:18px;height:18px;font-size:11px;">f</span> Facebook
           <span id="shopTabCnt_fb" class="mod-live-badge" style="background:rgba(59,130,246,0.2);color:#93c5fd;display:none;">0</span>
         </div>
-        <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')" style="font-size:13.5px;font-weight:700;padding:8px 15px;">
-          <span>🧵</span> Threads
+        <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')" style="font-size:13px;font-weight:700;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
+          <span class="mp-plat-badge threads" style="width:18px;height:18px;font-size:11px;">@</span> Threads
           <span id="threadsLiveTabBadge" class="mod-live-badge" style="display:none;">0</span>
         </div>
-        <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')" style="font-size:13.5px;font-weight:700;padding:8px 15px;">
-          <span>🎬</span> TikTok
+        <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')" style="font-size:13px;font-weight:700;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
+          <span class="mp-plat-badge tiktok" style="width:18px;height:18px;font-size:11px;">♪</span> TikTok
           <span id="shopTabCnt_tiktok" class="mod-live-badge" style="background:rgba(244,63,94,0.2);color:#fda4af;display:none;">0</span>
         </div>
 
@@ -1934,9 +1934,106 @@
       transition: filter 0.14s ease, transform 0.12s ease;
     }
     .mp-cta-btn:hover { filter: brightness(1.1); transform: translateY(-1px); }
+
+    /* Meta Business Suite — Modern Fanpage Engine Cards & Filter Bar */
+    .fb-mod-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 10px 14px; border-radius: 12px;
+      background: #111420; border: 1px solid rgba(255,255,255,0.07);
+    }
+    .fb-page-engine-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
+      gap: 10px;
+    }
+    .fb-page-engine-card {
+      background: #121521;
+      border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      cursor: pointer;
+      transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+    }
+    .fb-page-engine-card:hover {
+      border-color: rgba(96,165,250,0.45);
+      background: #161a29;
+      transform: translateY(-1px);
+    }
+    .fb-page-engine-card.active-filter {
+      border-color: #2563eb;
+      background: rgba(37,99,235,0.11);
+      box-shadow: 0 0 0 1px rgba(37,99,235,0.35);
+    }
+    .fb-page-avatar {
+      width: 30px; height: 30px; border-radius: 9px;
+      background: linear-gradient(135deg, #1877f2, #2563eb);
+      color: #fff; font-weight: 800; font-size: 15px;
+      display: inline-flex; align-items: center; justify-content: center;
+      flex-shrink: 0;
+    }
+    .fb-page-title {
+      font-size: 13px; font-weight: 700; color: #f8fafc; line-height: 1.35;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      word-break: break-word;
+    }
+    .fb-page-count {
+      font-size: 11px; font-weight: 700; color: #cbd5e1;
+      background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.08);
+      border-radius: 999px; padding: 2px 8px; flex-shrink: 0; white-space: nowrap;
+    }
+    .fb-page-footer {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding-top: 8px; border-top: 1px solid rgba(255,255,255,0.06);
+      margin-top: auto;
+    }
+    .fb-status-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      white-space: nowrap;
+    }
+    .fb-status-pill.api { background: rgba(16,185,129,0.14); color: #6ee7b7; border: 1px solid rgba(16,185,129,0.28); }
+    .fb-status-pill.chrome { background: rgba(245,158,11,0.12); color: #fcd34d; border: 1px solid rgba(245,158,11,0.28); }
+    .fb-status-pill.expired { background: rgba(239,68,68,0.16); color: #fca5a5; border: 1px solid rgba(239,68,68,0.32); }
+    .fb-card-btn {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 4px 9px; border-radius: 7px; font-size: 11px; font-weight: 600;
+      border: 1px solid rgba(255,255,255,0.1); background: rgba(255,255,255,0.04); color: #cbd5e1;
+      cursor: pointer; transition: all 0.14s ease;
+    }
+    .fb-card-btn:hover { background: rgba(255,255,255,0.09); color: #fff; border-color: rgba(255,255,255,0.2); }
+    .fb-card-btn.primary {
+      background: #2563eb; border-color: #2563eb; color: #fff;
+    }
+    .fb-card-btn.primary:hover { background: #1d4ed8; }
+    .fb-filter-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+      padding: 8px 12px; border-radius: 11px;
+      background: #111420; border: 1px solid rgba(255,255,255,0.07);
+    }
+    .fb-filter-chip {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 600;
+      border: 1px solid transparent; background: transparent; color: #94a3b8;
+      cursor: pointer; transition: all 0.14s ease;
+    }
+    .fb-filter-chip:hover { background: rgba(255,255,255,0.05); color: #e2e8f0; }
+    .fb-filter-chip.active {
+      background: rgba(37,99,235,0.18); border-color: rgba(59,130,246,0.45); color: #93c5fd;
+    }
+    .fb-filter-chip .cnt {
+      font-size: 10.5px; padding: 0 6px; border-radius: 999px;
+      background: rgba(255,255,255,0.07); color: inherit;
+    }
+    .fb-filter-chip.warn { color: #e9d5ff; border-color: rgba(168,85,247,0.3); background: rgba(168,85,247,0.08); }
+    .fb-filter-chip.warn.active { background: rgba(168,85,247,0.25); border-color: rgba(168,85,247,0.6); color: #f3e8ff; }
+    .fb-filter-chip.danger { color: #fca5a5; border-color: rgba(239,68,68,0.3); background: rgba(239,68,68,0.08); }
+    .fb-filter-chip.danger.active { background: rgba(239,68,68,0.24); border-color: rgba(239,68,68,0.55); color: #fee2e2; }
   </style>
 
-  <script src="/static/js/core_content.js?v=14.8"></script>
+  <script src="/static/js/core_content.js?v=14.9"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=11.4"></script>
   <script src="/static/js/operation.js?v=13.0"></script>
