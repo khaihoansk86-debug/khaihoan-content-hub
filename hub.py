@@ -835,6 +835,24 @@ def list_profiles(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
     return [_hydrate_profile(r) for r in rows]
 
 
+_UTF8_QMARK_CORRUPT_RE = re.compile(r"[A-Za-z]\?[a-z]|\?\?[a-z]")
+_UTF8_MOJIBAKE_RE = re.compile(r"(?:Ã[¡-¿]|áº[¡-¿]|á»[€-¿]|Ä[‚ƒ‘]|Æ[¡°])")
+
+
+def _assert_not_corrupted_utf8(*texts: Any) -> None:
+    """Reject Windows PowerShell CP1252/ASCII '?' lossy corruption ('D??c s? Da li?u') and UTF-8->Latin1 mojibake."""
+    for raw in texts:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        no_url = re.sub(r"https?://\S+", "", raw)
+        if "\ufffd" in no_url:
+            raise ValueError("Phát hiện ký tự lỗi font (U+FFFD). Hãy gửi dữ liệu chuẩn mã hóa UTF-8.")
+        if len(_UTF8_QMARK_CORRUPT_RE.findall(no_url)) >= 2:
+            raise ValueError("Phát hiện lỗi mã hóa font tiếng Việt bị biến thành dấu '?' (do client/PowerShell chưa bật UTF-8). Đã chặn ghi đè để bảo vệ dữ liệu.")
+        if len(_UTF8_MOJIBAKE_RE.findall(no_url)) >= 3:
+            raise ValueError("Phát hiện lỗi mojibake mã hóa tiếng Việt (Latin-1/CP1252 thay vì UTF-8). Hãy gửi payload chuẩn UTF-8.")
+
+
 def upsert_profile(
     profile_id: str,
     name: str,
@@ -852,6 +870,7 @@ def upsert_profile(
     pid = profile_id.strip()
     if not pid:
         raise ValueError("profile_id không được rỗng")
+    _assert_not_corrupted_utf8(name, brand_voice, routing_keywords)
     default_urls = {k: v["composer_url"] for k, v in PLATFORMS.items()}
     merged_urls = {**default_urls, **(urls or {})}
     with get_db(db_path) as db:
@@ -885,13 +904,16 @@ def upsert_profile(
                 rm_raw = str(ch.get("reply_mode") or old_ch.get("reply_mode") or "copilot").strip().lower()
                 page_id_val = str(ch.get("page_id") if "page_id" in ch else (old_ch.get("page_id") or ch.get("asset_id") or old_ch.get("asset_id") or "")).strip()
                 asset_id_val = str(ch.get("asset_id") if "asset_id" in ch else (old_ch.get("asset_id") or page_id_val)).strip()
+                persona_val = str(ch.get("persona") if "persona" in ch else (old_ch.get("persona") or "")).strip()
+                _assert_not_corrupted_utf8(cname, persona_val)
                 clean_channels.append({
+                    **old_ch,
                     "id": cid,
                     "platform": plat,
                     "name": cname,
-                    "url": str(ch.get("url", "")).strip() or PLATFORMS[plat]["composer_url"],
+                    "url": str(ch.get("url", "")).strip() or str(old_ch.get("url") or "").strip() or PLATFORMS[plat]["composer_url"],
                     "active": bool(ch.get("active", True)),
-                    "persona": str(ch.get("persona") if "persona" in ch else (old_ch.get("persona") or "")).strip(),
+                    "persona": persona_val,
                     "device_id": str(ch.get("device_id") if "device_id" in ch else (old_ch.get("device_id") or "")).strip(),
                     "chrome_profile_dir": str(ch.get("chrome_profile_dir") if "chrome_profile_dir" in ch else (old_ch.get("chrome_profile_dir") or "")).strip(),
                     "asset_id": asset_id_val,
@@ -1395,6 +1417,7 @@ def _hydrate_post(row: sqlite3.Row) -> dict[str, Any]:
     if clean_parts and cap_trim and clean_parts[0].strip() == cap_trim:
         clean_parts = clean_parts[1:]
     d["platform_meta"] = {
+        **pmeta,
         "thread_parts": clean_parts,
         "thread_part_media": [x if isinstance(x, list) else [] for x in t_pmedia] if isinstance(t_pmedia, list) else [],
         "topic_tag": str(pmeta.get("topic_tag") or "").strip().lstrip("#"),
@@ -1574,6 +1597,15 @@ def upsert_post(
 ) -> dict[str, Any]:
     prof = get_profile(profile_id, db_path)
     profile_id = prof["id"]
+    _assert_not_corrupted_utf8(
+        title,
+        caption,
+        notes,
+        handoff_note,
+        angle_note,
+        (platform_meta or {}).get("first_comment") if isinstance(platform_meta, dict) else "",
+        *(list((platform_meta or {}).get("thread_parts") or []) if isinstance(platform_meta, dict) else []),
+    )
     if platform_name not in PLATFORMS:
         raise ValueError(f"Nền tảng '{platform_name}' chưa hỗ trợ. Chọn: {list(PLATFORMS)}")
     if status not in VALID_STATUSES:
@@ -1647,6 +1679,14 @@ def update_post(post_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -
         "cluster_id", "cluster_topic", "auto_attempt_count", "last_auto_attempt_at", "auto_publish_error",
     }
     updates = {k: v for k, v in fields.items() if k in allowed}
+    _assert_not_corrupted_utf8(
+        updates.get("title"),
+        updates.get("caption"),
+        updates.get("notes"),
+        updates.get("handoff_note"),
+        updates.get("angle_note"),
+        (fields.get("platform_meta") or {}).get("first_comment") if isinstance(fields.get("platform_meta"), dict) else "",
+    )
     if updates.get("status") == "approved" and "auto_attempt_count" not in fields:
         updates["auto_attempt_count"] = 0
         if "auto_publish_error" not in fields:
@@ -2764,6 +2804,14 @@ def upsert_dev_task(
 def update_dev_task(task_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
     allowed = {"title", "module", "task_type", "priority", "status", "assignee_id", "due_date", "git_link", "description", "test_notes", "repo_id", "branch_name", "env_commands"}
     updates = {k: v for k, v in fields.items() if k in allowed}
+    _assert_not_corrupted_utf8(
+        updates.get("title"),
+        updates.get("caption"),
+        updates.get("notes"),
+        updates.get("handoff_note"),
+        updates.get("angle_note"),
+        (fields.get("platform_meta") or {}).get("first_comment") if isinstance(fields.get("platform_meta"), dict) else "",
+    )
     if "checklist" in fields and isinstance(fields["checklist"], list):
         updates["checklist_json"] = json.dumps(fields["checklist"], ensure_ascii=False)
     if "status" in updates and updates["status"] not in VALID_DEV_STATUSES:
