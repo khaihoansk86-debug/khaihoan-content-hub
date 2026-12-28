@@ -20,7 +20,8 @@ UPLOADS_DIR = BASE_DIR / "uploads"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic", ".heif"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".m4v"}
 ALLOWED_EXTS = IMAGE_EXTS | VIDEO_EXTS
-MAX_UPLOAD_BYTES = 250 * 1024 * 1024  # 250 MB (supports Full-HD videos uploaded from Mac disk)
+MAX_UPLOAD_BYTES = 500 * 1024 * 1024  # 500 MB (supports Full-HD / 4K video clips via chunked upload)
+CHUNK_TEMP_DIR = UPLOADS_DIR / ".chunks"
 
 
 def _safe_filename(name: str) -> str:
@@ -238,6 +239,82 @@ def save_uploaded_bytes(filename: str, content: bytes) -> dict[str, Any]:
         "converted_heic": converted_heic,
         "sanitized": bool(san_info.get("sanitized")),
         "sanitize_method": san_info.get("method", ""),
+    }
+
+
+def append_upload_chunk(
+    upload_id: str,
+    chunk_index: int,
+    total_chunks: int,
+    filename: str,
+    chunk_bytes: bytes,
+) -> dict[str, Any]:
+    """
+    Streamed chunked upload handler (bypasses Cloudflare 100MB single-request cap & avoids loading 500MB videos into RAM).
+    Writes sequential chunks to `uploads/.chunks/<safe_id>.part` and finalizes on `chunk_index == total_chunks - 1`.
+    """
+    clean_id = re.sub(r"[^a-zA-Z0-9_-]+", "", str(upload_id or ""))[:64]
+    if len(clean_id) < 6:
+        raise ValueError("upload_id không hợp lệ.")
+    if total_chunks < 1 or chunk_index < 0 or chunk_index >= total_chunks:
+        raise ValueError("Chỉ số chunk không hợp lệ.")
+    ext = Path(filename or "").suffix.lower()
+    if ext not in ALLOWED_EXTS:
+        raise ValueError(f"Định dạng '{ext}' chưa được hỗ trợ. Hỗ trợ: ảnh & video MP4/MOV/WebM/M4V.")
+
+    CHUNK_TEMP_DIR.mkdir(parents=True, exist_ok=True)
+    part_path = CHUNK_TEMP_DIR / f"{clean_id}.part"
+    if chunk_index == 0 and part_path.exists():
+        part_path.unlink(missing_ok=True)
+
+    cur_size = part_path.stat().st_size if part_path.exists() else 0
+    if cur_size + len(chunk_bytes) > MAX_UPLOAD_BYTES:
+        part_path.unlink(missing_ok=True)
+        raise ValueError("File vượt quá giới hạn 500MB.")
+
+    with open(part_path, "ab") as fh:
+        fh.write(chunk_bytes)
+
+    new_size = part_path.stat().st_size
+    if chunk_index < total_chunks - 1:
+        return {
+            "done": False,
+            "upload_id": clean_id,
+            "chunk_index": chunk_index,
+            "total_chunks": total_chunks,
+            "received_bytes": new_size,
+        }
+
+    # Final chunk -> finalize into uploads/YYYY-MM/
+    if ext in IMAGE_EXTS:
+        raw_bytes = part_path.read_bytes()
+        part_path.unlink(missing_ok=True)
+        item = save_uploaded_bytes(filename, raw_bytes)
+        return {"done": True, "item": item}
+
+    # Zero-copy finalize for large video files
+    month_dir = dt.date.today().strftime("%Y-%m")
+    target_dir = UPLOADS_DIR / month_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    safe_name = _safe_filename(filename)
+    unique_name = f"{secrets.token_hex(6)}_{safe_name}"
+    dest = target_dir / unique_name
+    part_path.replace(dest)
+    final_size = dest.stat().st_size
+    rel_path = f"{month_dir}/{unique_name}"
+    return {
+        "done": True,
+        "item": {
+            "filename": safe_name,
+            "rel_path": rel_path,
+            "path": str(dest),
+            "url": f"/api/media/{rel_path}",
+            "type": "video" if ext in VIDEO_EXTS else "image",
+            "size": final_size,
+            "converted_heic": False,
+            "sanitized": False,
+            "sanitize_method": "chunked_stream",
+        },
     }
 
 

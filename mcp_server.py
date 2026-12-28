@@ -2510,7 +2510,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "16.5"
+UI_BUILD_VERSION = "16.6"
 
 
 async def api_auth_login(request):
@@ -3392,10 +3392,51 @@ async def api_media_upload(request):
         uploaded = []
         for f in files:
             data = await f.read()
-            saved = media.save_uploaded_bytes(getattr(f, "filename", "upload.jpg") or "upload.jpg", data)
+            saved = await asyncio.to_thread(
+                media.save_uploaded_bytes,
+                getattr(f, "filename", "upload.jpg") or "upload.jpg",
+                data,
+            )
             uploaded.append(saved)
         hub.log_activity(user["display_name"], "upload_media", "media", "", f"Tải lên {len(uploaded)} file media", user_id=user["id"])
         return JSONResponse({"items": uploaded})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_media_upload_chunk(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        form = await request.form()
+        upload_id = str(form.get("upload_id") or "").strip()
+        filename = str(form.get("filename") or "video.mp4").strip()
+        chunk_index = int(form.get("chunk_index") or 0)
+        total_chunks = int(form.get("total_chunks") or 1)
+        f_obj = form.get("chunk") or form.get("file")
+        if f_obj is None or not hasattr(f_obj, "read"):
+            return JSONResponse({"error": "Thiếu dữ liệu chunk."}, status_code=400)
+        chunk_bytes = await f_obj.read()
+        out = await asyncio.to_thread(
+            media.append_upload_chunk,
+            upload_id=upload_id,
+            chunk_index=chunk_index,
+            total_chunks=total_chunks,
+            filename=filename,
+            chunk_bytes=chunk_bytes,
+        )
+        if out.get("done") and out.get("item"):
+            it = out["item"]
+            hub.log_activity(
+                user["display_name"],
+                "upload_media",
+                "media",
+                it.get("rel_path", ""),
+                f"Tải lên clip/media '{it.get('filename')}' ({round(int(it.get('size', 0)) / 1048576, 1)} MB)",
+                user_id=user["id"],
+            )
+        return JSONResponse(out)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -8394,6 +8435,7 @@ routes = [
     Route("/api/anti-tasks/{tid}/claim", api_anti_task_claim, methods=["POST"]),
     Route("/api/anti-tasks/{tid}/complete", api_anti_task_complete, methods=["POST"]),
     Route("/api/media/upload", api_media_upload, methods=["POST"]),
+    Route("/api/media/upload-chunk", api_media_upload_chunk, methods=["POST"]),
     Route("/api/local-agent/heartbeat", api_local_agent_heartbeat, methods=["POST"]),
     Route("/api/local-agent/jobs/poll", api_local_agent_jobs_poll, methods=["GET"]),
     Route("/api/local-agent/jobs/{job_id}/suggest", api_local_agent_job_suggest, methods=["POST"]),
