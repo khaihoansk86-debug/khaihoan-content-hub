@@ -836,7 +836,7 @@ def list_profiles(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
 
 
 _UTF8_QMARK_CORRUPT_RE = re.compile(r"[A-Za-z]\?[a-z]|\?\?[a-z]")
-_UTF8_MOJIBAKE_RE = re.compile(r"(?:Ã[¡-¿]|áº[¡-¿]|á»[€-¿]|Ä[‚ƒ‘]|Æ[¡°])")
+_UTF8_MOJIBAKE_RE = re.compile(r"(?:Ã[\xa1-\xbf]|áº[\xa0-\xbf]|á»[\x80-\xbf])")
 
 
 def _assert_not_corrupted_utf8(*texts: Any) -> None:
