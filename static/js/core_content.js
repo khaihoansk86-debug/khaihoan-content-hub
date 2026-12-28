@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '16.2';
+    const HUB_CLIENT_UI_BUILD = '16.4';
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -5385,180 +5385,236 @@ const $ = id => document.getElementById(id);
       const dg = platDigestRec ? (platDigestRec.digest || {}) : null;
 
       const PLAT_DNA = {
-        fb: { name: 'Facebook Fanpage & Reels', badge: _mpPlatBadgeHtml('fb'), color: '#3b82f6', rule: 'Ưu tiên Reels Hook 3s + Đa ảnh Mobile (4 tấm) · Cấm chèn link trong caption chính (đẩy xuống First Comment).' },
-        threads: { name: 'Threads (@account Thảo luận)', badge: _mpPlatBadgeHtml('threads'), color: '#e2e8f0', rule: 'Chuỗi đối đáp 2–4 tầng (<500 ký tự), giọng người thật chia sẻ quan điểm / tư duy ngược + đi cấy comment vào Hot Threads cùng ngách.' },
-        tiktok: { name: 'TikTok Short Video', badge: _mpPlatBadgeHtml('tiktok'), color: '#f43f5e', rule: 'Visual + Text Hook 0–3s trên màn hình, nhịp dựng nhanh 20–35s, từ khóa SEO trong phụ đề & caption.' },
-        ig: { name: 'Instagram', badge: _mpPlatBadgeHtml('ig'), color: '#ec4899', rule: 'Carousel giáo dục sạch đẹp tối ưu lượt Save & Reels thẩm mỹ tối ưu lượt Share DM.' },
+        fb: { short: 'Facebook', name: 'Facebook Fanpage & Reels', badge: _mpPlatBadgeHtml('fb'), color: '#3b82f6', rule: 'Ưu tiên Reels Hook 3s + Đa ảnh Mobile · Không chèn link trong thân bài (đặt link ở First Comment).' },
+        threads: { short: 'Threads', name: 'Threads Thảo luận', badge: _mpPlatBadgeHtml('threads'), color: '#e2e8f0', rule: 'Chuỗi đối đáp 2–4 tầng (<500 ký tự), giọng người thật chia sẻ góc nhìn + tương tác Hot Threads cùng ngách.' },
+        tiktok: { short: 'TikTok', name: 'TikTok Short Video', badge: _mpPlatBadgeHtml('tiktok'), color: '#f43f5e', rule: 'Chữ Hook 0–3s rõ trên màn hình dọc, nhịp dựng nhanh 20–35s, từ khóa SEO trong phụ đề & caption.' },
+        ig: { short: 'Instagram', name: 'Instagram', badge: _mpPlatBadgeHtml('ig'), color: '#ec4899', rule: 'Carousel kiến thức sạch đẹp tối ưu lượt Lưu & Reels thẩm mỹ tối ưu lượt Chia sẻ.' },
       };
       const dna = PLAT_DNA[curPlat] || PLAT_DNA.fb;
 
-      // Platform Sub-Tabs (Facebook != Threads != TikTok)
       const platTabsHtml = availPlats.map(pl => {
-        const meta = PLAT_DNA[pl] || { name: pl.toUpperCase(), badge: _mpPlatBadgeHtml(pl) };
+        const meta = PLAT_DNA[pl] || { short: pl.toUpperCase(), name: pl.toUpperCase(), badge: _mpPlatBadgeHtml(pl) };
         const hasSavedAi = Boolean(((aiBundle.digests || {})[pl] || {}).digest);
         const isAct = curPlat === pl;
         const lockedByTop = Boolean(PERF_DIGEST_FILTER.platform && PERF_DIGEST_FILTER.platform !== pl);
         if (lockedByTop) return '';
         return `
-          <button type="button" class="mp-seg-btn ${isAct ? 'active' : ''}" onclick="setAiStrategyPlatformTab('${esc(pl)}')" style="display:inline-flex;align-items:center;gap:6px;padding:6px 12px;">
+          <button type="button" class="mp-seg-btn ${isAct ? 'active' : ''}" onclick="setAiStrategyPlatformTab('${esc(pl)}')" style="display:inline-flex;align-items:center;gap:6px;padding:6px 13px;font-size:12.5px;">
             ${meta.badge}
-            <span>${esc(meta.name.split(' (')[0])}</span>
-            ${hasSavedAi ? `<span style="width:6px;height:6px;border-radius:50%;background:#34d399;" data-tip="Đã có bản AI đúc kết thật"></span>` : ''}
+            <span>${esc(meta.short)}</span>
+            ${hasSavedAi ? `<span style="width:6px;height:6px;border-radius:50%;background:#34d399;" data-tip="Đã có bản phân tích AI"></span>` : ''}
           </button>
         `;
       }).join('');
 
-      // Column 1: Platform-Specific Voice, Personas & Winning Posts of THIS Platform ONLY
       const selChObj = PERF_DIGEST_FILTER.channel_id
         ? (shop ? (shop.channels || []).find(c => c.id === PERF_DIGEST_FILTER.channel_id) : null)
         : null;
-      let voiceBoxHtml = '';
+
+      // Collapsible Brand Voice & Channel Personas drawer (clean wrapping, never overflows grid)
+      let voiceDrawerHtml = '';
       if (isAllProjects && profiles.length > 1) {
-        voiceBoxHtml = profiles.map(pr => {
-          const pPlatChs = (pr.channels || []).filter(c => c.active !== false && c.platform === curPlat);
-          return `
-            <div onclick="setAnalyticsProjectScope('${esc(pr.id)}')" style="padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.08);background:rgba(255,255,255,0.025);cursor:pointer;">
-              <div style="display:flex;justify-content:space-between;font-size:12px;">
-                <strong style="color:#f8fafc;">📁 ${esc(pr.name)}</strong>
-                <span style="color:#93c5fd;font-size:11px;">${pPlatChs.length} kênh ${curPlat.toUpperCase()} ▸</span>
-              </div>
-              <div style="font-size:11.3px;color:#cbd5e1;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">🎙️ ${esc(pr.brand_voice || 'Chưa đặt Brand Voice')}</div>
+        voiceDrawerHtml = `
+          <details style="border-top:1px solid rgba(255,255,255,0.07);padding-top:12px;">
+            <summary style="cursor:pointer;font-size:13px;font-weight:600;color:#94a3b8;list-style:none;display:flex;align-items:center;justify-content:space-between;">
+              <span>🎙️ Giọng văn &amp; Quy tắc kênh (${profiles.length} dự án) ▾</span>
+            </summary>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-top:10px;">
+              ${profiles.map(pr => {
+                const pPlatChs = (pr.channels || []).filter(c => c.active !== false && c.platform === curPlat);
+                return `
+                  <div onclick="setAnalyticsProjectScope('${esc(pr.id)}')" style="min-width:0;padding:11px 13px;border-radius:10px;border:1px solid rgba(255,255,255,0.08);background:#121622;cursor:pointer;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;">
+                      <strong style="color:#f8fafc;">${esc(pr.name)}</strong>
+                      <span style="color:#93c5fd;font-size:12px;flex-shrink:0;">${pPlatChs.length} kênh ▸</span>
+                    </div>
+                    <div style="font-size:12.8px;color:#cbd5e1;margin-top:5px;line-height:1.5;">${esc(pr.brand_voice || 'Chưa đặt giọng văn chung')}</div>
+                  </div>
+                `;
+              }).join('')}
             </div>
-          `;
-        }).join('');
+          </details>
+        `;
       } else if (shop) {
         const platPersonas = (shop.channels || []).filter(c => c.active !== false && c.platform === curPlat && c.persona);
-        voiceBoxHtml = `
-          <div style="padding:9px 11px;border-radius:9px;background:rgba(192,132,252,0.07);border:1px solid rgba(192,132,252,0.22);font-size:11.8px;color:#f1f5f9;line-height:1.46;">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
-              <span style="color:#c084fc;font-weight:700;">🎙️ Tôn giọng gốc (${esc(shop.name)}):</span>
-              <button type="button" class="fb-card-btn" style="padding:1px 7px;font-size:10px;" onclick="jumpToEditBrandVoice('${esc(shop.id)}')">✏️ Sửa</button>
+        const scopedPersonas = selChObj ? (selChObj.persona ? [selChObj] : []) : platPersonas;
+        const ruleText = (dg && dg.voice_and_format_rule) ? dg.voice_and_format_rule : dna.rule;
+        voiceDrawerHtml = `
+          <details style="border-top:1px solid rgba(255,255,255,0.07);padding-top:12px;">
+            <summary style="cursor:pointer;font-size:13px;font-weight:600;color:#94a3b8;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <span>🎙️ Xem Giọng văn gốc &amp; Vai diễn từng kênh ${esc(dna.short)} (${scopedPersonas.length || 1} kênh)</span>
+              <button type="button" class="fb-card-btn" style="padding:4px 10px;font-size:12px;" onclick="event.stopPropagation();jumpToEditBrandVoice('${esc(shop.id)}')">✏️ Chỉnh giọng văn</button>
+            </summary>
+            <div style="margin-top:12px;display:flex;flex-direction:column;gap:10px;">
+              <div style="padding:12px 14px;border-radius:10px;background:#121622;border:1px solid rgba(255,255,255,0.07);font-size:13.3px;line-height:1.58;color:#e2e8f0;">
+                <div><strong style="color:#f8fafc;">Tôn giọng chung (${esc(shop.name)}):</strong> ${esc(shop.brand_voice || 'Chưa đặt Brand Voice chung.')}</div>
+                <div style="margin-top:6px;color:#94a3b8;"><strong style="color:#cbd5e1;">Quy tắc chuẩn ${esc(dna.short)}:</strong> ${esc(ruleText)}</div>
+              </div>
+              ${scopedPersonas.length ? `
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;">
+                  ${scopedPersonas.map(cp => `
+                    <div style="min-width:0;padding:11px 13px;border-radius:10px;background:#121622;border:1px solid rgba(255,255,255,0.07);">
+                      <div style="font-size:13px;font-weight:700;color:#93c5fd;line-height:1.35;word-break:break-word;">${esc(cp.name)}</div>
+                      <div style="font-size:12.8px;color:#cbd5e1;margin-top:4px;line-height:1.52;word-break:break-word;">${esc(cp.persona)}</div>
+                    </div>
+                  `).join('')}
+                </div>
+              ` : ''}
             </div>
-            <div>${esc(shop.brand_voice || 'Chưa đặt Brand Voice chung.')}</div>
-            ${selChObj && selChObj.persona ? `<div style="margin-top:5px;padding-top:5px;border-top:1px dashed rgba(255,255,255,0.12);color:#bae6fd;"><b>🎭 Vai diễn kênh ${esc(selChObj.name)}:</b> ${esc(selChObj.persona)}</div>` : ''}
-            ${!selChObj && platPersonas.length ? `<div style="margin-top:5px;display:flex;flex-wrap:wrap;gap:4px;">${platPersonas.map(cp => `<span class="pill" style="font-size:10px;background:rgba(99,102,241,0.15);color:#c7d2fe;">🎭 ${esc(cp.name)}: ${esc(cp.persona.slice(0, 36))}</span>`).join('')}</div>` : ''}
-            <div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.07);color:#94a3b8;font-size:11px;">
-              <strong style="color:#e2e8f0;">Đặc thù ${esc(dna.name)}:</strong> ${esc((dg && dg.voice_and_format_rule) ? dg.voice_and_format_rule : dna.rule)}
-            </div>
-          </div>
+          </details>
         `;
       }
 
       const topPostsHtml = top3.map((p, i) => {
         const clickAct = p.id ? `openSidePeek('${esc(p.id)}')` : (p.permalink_url ? `window.open('${esc(p.permalink_url)}','_blank')` : '');
         const metricTxt = p.views > 0
-          ? `${_fmtMetricNum(p.views)} xem${p.mult >= 1.2 ? ` (${p.mult.toFixed(1)}x)` : ''}`
-          : (p.likes || p.comments ? `❤️ ${p.likes} · 💬 ${p.comments}` : esc(p.date || 'Đã đăng'));
+          ? `${_fmtMetricNum(p.views)} lượt xem${p.mult >= 1.2 ? ` · ${p.mult.toFixed(1)}x` : ''}`
+          : (p.likes || p.comments ? `${p.likes} thích · ${p.comments} bình luận` : esc(p.date || 'Đã đăng'));
         return `
-          <div onclick="${clickAct}" style="padding:7px 10px;border-radius:8px;border:1px solid rgba(16,185,129,0.26);background:rgba(16,185,129,0.05);cursor:${clickAct ? 'pointer' : 'default'};display:flex;flex-direction:column;gap:2px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:10.5px;">
-              <span style="color:#93c5fd;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">#${i + 1} · ${esc(p.channel_name)}</span>
-              <span style="color:#34d399;font-weight:700;flex-shrink:0;">${metricTxt}</span>
+          <div onclick="${clickAct}" style="min-width:0;padding:10px 12px;border-radius:9px;border:1px solid rgba(255,255,255,0.07);background:rgba(255,255,255,0.025);cursor:${clickAct ? 'pointer' : 'default'};display:flex;align-items:flex-start;justify-content:space-between;gap:12px;">
+            <div style="min-width:0;flex:1;">
+              <div style="font-size:13.3px;font-weight:600;color:#f8fafc;line-height:1.42;display:-webkit-box;-webkit-line-clamp:1;-webkit-box-orient:vertical;overflow:hidden;" data-tip="${esc(p.title)}">${i + 1}. ${esc(p.title)}</div>
+              <div style="font-size:12px;color:#94a3b8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.channel_name)}</div>
             </div>
-            <div style="font-size:11.8px;font-weight:600;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" data-tip="${esc(p.title)}">${esc(p.title)}</div>
+            <span style="font-size:12.5px;color:#34d399;font-weight:700;flex-shrink:0;white-space:nowrap;padding-top:1px;">${metricTxt}</span>
           </div>
         `;
-      }).join('') || `<div style="padding:10px;border-radius:8px;border:1px dashed rgba(255,255,255,0.1);font-size:11.5px;color:#94a3b8;">Chưa có bài ${esc(dna.name)} nào đã đăng có số liệu trong phạm vi này.</div>`;
+      }).join('') || `<div style="padding:12px;border-radius:9px;border:1px dashed rgba(255,255,255,0.1);font-size:13px;color:#94a3b8;">Chưa có bài ${esc(dna.short)} nào có số liệu trong khung ngày này.</div>`;
 
-      // Column 2 & 3: REAL AI SYNTHESIS (NO HARDCODED GUESSING!)
       const createPid = shop ? shop.id : ((profiles[0] || {}).id || '');
       const createCid = PERF_DIGEST_FILTER.channel_id || (platChs.length === 1 ? platChs[0].channel_id : '');
-      let aiSynthesisColsHtml = '';
+      const timeBadge = platDigestRec ? esc((platDigestRec.updated_at || '').slice(5, 16).replace('T', ' ')) : '';
 
+      let mainStrategyBodyHtml = '';
       if (dg && dg.executive_verdict) {
         const actions = Array.isArray(dg.action_plan) ? dg.action_plan : [];
         const ideas = Array.isArray(dg.next_post_ideas) ? dg.next_post_ideas : [];
-        const modelBadge = esc(platDigestRec.model_used || 'AI');
-        const timeBadge = esc((platDigestRec.updated_at || '').slice(5, 16).replace('T', ' '));
 
-        aiSynthesisColsHtml = `
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
-              <span style="font-size:12px;font-weight:700;color:#34d399;">🧠 AI Chẩn Đoán &amp; Công Thức Thắng (${esc(dna.name.split(' (')[0])})</span>
-              <span class="pill" style="font-size:10px;background:rgba(16,185,129,0.15);color:#6ee7b7;">🤖 ${modelBadge} · ${timeBadge}</span>
-            </div>
-            <div style="padding:9px 11px;border-radius:8px;background:rgba(16,185,129,0.07);border-left:3px solid #10b981;font-size:12px;color:#f1f5f9;line-height:1.48;">
-              <strong style="color:#6ee7b7;">Chẩn đoán thực tế:</strong> ${esc(dg.executive_verdict)}
-            </div>
-            ${dg.winning_formula ? `
-              <div style="padding:8px 10px;border-radius:8px;background:rgba(59,130,246,0.07);border-left:3px solid #3b82f6;font-size:11.8px;color:#e2e8f0;line-height:1.46;">
-                <strong style="color:#93c5fd;">Công thức đang ăn thuật toán:</strong> ${esc(dg.winning_formula)}
+        mainStrategyBodyHtml = `
+          <!-- PHẦN 1: CHẨN ĐOÁN THỰC TẾ vs CÔNG THỨC THẮNG (2 CỘT RỘNG RÕ RÀNG, CHỮ 14PX) -->
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;align-items:stretch;">
+            <div style="min-width:0;padding:16px 18px;border-radius:12px;background:#121622;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:14px;">
+              <div>
+                <div style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.03em;margin-bottom:7px;">
+                  <span style="width:8px;height:8px;border-radius:50%;background:#38bdf8;"></span>
+                  <span>Hiện trạng từ số liệu thật</span>
+                </div>
+                <div style="font-size:14px;color:#f1f5f9;line-height:1.62;word-break:break-word;">${esc(dg.executive_verdict)}</div>
               </div>
-            ` : ''}
-            ${dg.weakness_to_fix ? `
-              <div style="padding:8px 10px;border-radius:8px;background:rgba(244,63,94,0.07);border-left:3px solid #f43f5e;font-size:11.8px;color:#fecdd3;line-height:1.46;">
-                <strong style="color:#fda4af;">Điểm nghẽn cần sửa ngay:</strong> ${esc(dg.weakness_to_fix)}
+
+              ${dg.weakness_to_fix ? `
+                <div style="padding-top:13px;border-top:1px solid rgba(255,255,255,0.07);">
+                  <div style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;color:#fda4af;text-transform:uppercase;letter-spacing:0.03em;margin-bottom:6px;">
+                    <span style="width:8px;height:8px;border-radius:50%;background:#f43f5e;"></span>
+                    <span>Điểm nghẽn cần sửa ngay</span>
+                  </div>
+                  <div style="font-size:13.8px;color:#e2e8f0;line-height:1.6;word-break:break-word;">${esc(dg.weakness_to_fix)}</div>
+                </div>
+              ` : ''}
+            </div>
+
+            <div style="min-width:0;padding:16px 18px;border-radius:12px;background:#121622;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:14px;">
+              ${dg.winning_formula ? `
+                <div>
+                  <div style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;color:#6ee7b7;text-transform:uppercase;letter-spacing:0.03em;margin-bottom:7px;">
+                    <span style="width:8px;height:8px;border-radius:50%;background:#10b981;"></span>
+                    <span>Công thức đang ăn đề xuất</span>
+                  </div>
+                  <div style="font-size:14px;color:#f1f5f9;line-height:1.62;word-break:break-word;">${esc(dg.winning_formula)}</div>
+                </div>
+              ` : ''}
+
+              <div style="${dg.winning_formula ? 'padding-top:13px;border-top:1px solid rgba(255,255,255,0.07);' : ''}display:flex;flex-direction:column;gap:8px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <span style="font-size:12.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.03em;">Bài hiệu quả cao nhất (${platPosts.length} bài)</span>
+                </div>
+                <div style="display:flex;flex-direction:column;gap:7px;">
+                  ${topPostsHtml}
+                </div>
               </div>
-            ` : ''}
+            </div>
           </div>
 
-          <div style="display:flex;flex-direction:column;gap:8px;">
-            <span style="font-size:12px;font-weight:700;color:#38bdf8;">🎯 Kế Hoạch Hành Động &amp; Hook Mẫu AI Viết Riêng Cho ${esc(dna.name.split(' (')[0])}</span>
-            ${actions.length ? `
-              <div style="display:flex;flex-direction:column;gap:5px;font-size:11.6px;color:#e2e8f0;line-height:1.44;">
-                ${actions.slice(0, 3).map((act, idx) => `<div style="padding:6px 9px;border-radius:7px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.16);"><b>${idx + 1}.</b> ${esc(act)}</div>`).join('')}
+          <!-- PHẦN 2: 3 VIỆC CẦN LÀM NGAY TUẦN NÀY -->
+          ${actions.length ? `
+            <div style="padding:16px 18px;border-radius:12px;background:#121622;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:11px;">
+              <div style="font-size:12.5px;font-weight:700;color:#93c5fd;text-transform:uppercase;letter-spacing:0.03em;">Kế hoạch hành động tuần này</div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;">
+                ${actions.slice(0, 3).map((act, idx) => `
+                  <div style="min-width:0;display:flex;align-items:flex-start;gap:11px;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.06);">
+                    <span style="width:24px;height:24px;border-radius:7px;background:rgba(59,130,246,0.18);color:#93c5fd;font-size:12.5px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px;">${idx + 1}</span>
+                    <div style="min-width:0;font-size:13.6px;color:#f1f5f9;line-height:1.58;word-break:break-word;">${esc(act)}</div>
+                  </div>
+                `).join('')}
               </div>
-            ` : ''}
-            ${ideas.length ? `
-              <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
-                <div style="font-size:11px;font-weight:700;color:#c084fc;">✨ 3 Đề bài &amp; Câu Hook AI soạn sẵn (Bấm để mở nháp viết ngay):</div>
+            </div>
+          ` : ''}
+
+          <!-- PHẦN 3: 3 ĐỀ BÀI & CÂU HOOK GỢI Ý VIẾT SẴN -->
+          ${ideas.length ? `
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <div style="font-size:12.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.03em;">Đề bài &amp; Câu mở đầu gợi ý (Bấm để mở nháp soạn ngay)</div>
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;">
                 ${ideas.slice(0, 3).map(idObj => {
                   const hk = String(idObj.hook || '').trim();
                   const fm = String(idObj.format || '').trim();
                   const rt = String(idObj.rationale || '').trim();
                   return `
-                    <div style="padding:8px 10px;border-radius:8px;background:rgba(168,85,247,0.07);border:1px solid rgba(168,85,247,0.22);display:flex;flex-direction:column;gap:4px;">
-                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
-                        <span class="pill" style="font-size:10px;background:rgba(168,85,247,0.2);color:#e9d5ff;">${esc(fm || curPlat.toUpperCase())}</span>
-                        <button type="button" class="fb-card-btn primary" style="padding:2px 8px;font-size:10px;" data-hook="${esc(hk)}" data-fmt="${esc(fm)}" onclick="createPostFromAiHook('${esc(createPid)}','${esc(curPlat)}','${esc(createCid)}',this.dataset.hook,this.dataset.fmt)">+ Lên nháp Hook này</button>
+                    <div style="min-width:0;padding:14px 16px;border-radius:11px;background:#121622;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
+                      <div style="display:flex;flex-direction:column;gap:9px;">
+                        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                          <span style="font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:6px;background:rgba(255,255,255,0.06);color:#cbd5e1;">${esc(fm || dna.short)}</span>
+                          <button type="button" class="fb-card-btn primary" style="padding:4px 10px;font-size:12px;flex-shrink:0;" data-hook="${esc(hk)}" data-fmt="${esc(fm)}" onclick="createPostFromAiHook('${esc(createPid)}','${esc(curPlat)}','${esc(createCid)}',this.dataset.hook,this.dataset.fmt)">+ Soạn bài này</button>
+                        </div>
+                        <div style="font-size:14.2px;font-weight:600;color:#ffffff;line-height:1.5;word-break:break-word;">“${esc(hk)}”</div>
                       </div>
-                      <div style="font-size:12px;font-weight:700;color:#f8fafc;line-height:1.4;">“${esc(hk)}”</div>
-                      ${rt ? `<div style="font-size:11px;color:#94a3b8;">↳ ${esc(rt)}</div>` : ''}
+                      ${rt ? `<div style="font-size:12.5px;color:#94a3b8;line-height:1.5;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);word-break:break-word;">${esc(rt)}</div>` : ''}
                     </div>
                   `;
                 }).join('')}
               </div>
-            ` : ''}
-          </div>
+            </div>
+          ` : ''}
         `;
       } else {
-        aiSynthesisColsHtml = `
-          <div style="grid-column: span 2;padding:22px 18px;border-radius:10px;border:1px dashed rgba(56,189,248,0.35);background:rgba(15,23,42,0.55);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;">
-            <div style="font-size:13.5px;font-weight:700;color:#f8fafc;">🤖 Chưa chạy AI đúc kết cho nền tảng ${esc(dna.name)} ở phạm vi này</div>
-            <div style="font-size:12px;color:#94a3b8;max-width:620px;line-height:1.5;">
-              Hệ thống tuyệt đối <b>không dùng câu mẫu đoán mò</b>. Bấm nút <b>"🤖 AI Phân Tích &amp; Đúc Kết Ngay"</b> ở góc phải phía trên để AI đọc trực tiếp toàn bộ chỉ số thật, bài thắng/bài flop, câu hỏi khách hàng và Brand Voice của riêng <b>${esc(dna.name)}</b>.
+        mainStrategyBodyHtml = `
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;align-items:stretch;">
+            <div style="min-width:0;padding:26px 22px;border-radius:12px;border:1px dashed rgba(148,163,184,0.28);background:#121622;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:10px;">
+              <div style="font-size:15px;font-weight:700;color:#f8fafc;">Chưa có bản đúc kết chiến lược cho ${esc(dna.short)}</div>
+              <div style="font-size:13.5px;color:#94a3b8;line-height:1.58;">
+                Bấm <b>"Phân tích ${esc(dna.short)}"</b> để AI đọc toàn bộ số liệu lượt xem, bài hiệu quả, bài kém tương tác và câu hỏi khách hàng thật của riêng kênh này rồi xuất kế hoạch hành động.
+              </div>
+              <button type="button" class="mp-cta-btn" style="margin-top:4px;" onclick="runLiveAiPlatformStrategy(false)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>
+                ${_AI_STRATEGY_BUSY ? '⏳ Đang phân tích số liệu...' : `Phân tích ${esc(dna.short)} ngay`}
+              </button>
             </div>
-            <button type="button" class="mp-cta-btn" onclick="runLiveAiPlatformStrategy(false)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>
-              ${_AI_STRATEGY_BUSY ? '⏳ AI đang đọc số liệu & đúc kết...' : `🤖 Chạy AI Đúc Kết ${esc(dna.name.split(' (')[0])} Ngay`}
-            </button>
+            <div style="min-width:0;padding:16px 18px;border-radius:12px;background:#121622;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:10px;">
+              <span style="font-size:12.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.03em;">Bài hiệu quả cao nhất (${platPosts.length} bài)</span>
+              <div style="display:flex;flex-direction:column;gap:7px;">${topPostsHtml}</div>
+            </div>
           </div>
         `;
       }
 
       mount.innerHTML = `
-        <div class="brand-voice-card" style="padding:14px 16px;gap:12px;border-color:rgba(99,102,241,0.35);background:linear-gradient(180deg, rgba(19,23,38,0.96), rgba(14,17,28,0.96));">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.07);">
-            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-              <strong style="font-size:14px;color:#f8fafc;">🧠 Trung Tâm AI Đúc Kết Chiến Lược &amp; Giọng Văn Theo Từng Nền Tảng</strong>
+        <div class="brand-voice-card" style="padding:18px 20px;gap:16px;border-color:rgba(148,163,184,0.16);background:#0e111a;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:13px;border-bottom:1px solid rgba(255,255,255,0.07);">
+            <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+              <strong style="font-size:15.5px;color:#f8fafc;letter-spacing:-0.01em;">Đúc kết Chiến lược &amp; Đề bài AI</strong>
               <div class="mp-seg">${platTabsHtml}</div>
+              ${timeBadge ? `<span style="font-size:12px;color:#64748b;">Cập nhật ${timeBadge}</span>` : ''}
             </div>
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
               <button type="button" id="btnRunLiveAiStrategy" class="mp-cta-btn" onclick="runLiveAiPlatformStrategy(false)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>
-                ${_AI_STRATEGY_BUSY ? '⏳ AI đang đọc số liệu & đúc kết...' : `🤖 AI Đúc Kết ${esc(dna.name.split(' (')[0])}`}
+                ${_AI_STRATEGY_BUSY ? '⏳ Đang phân tích...' : `↻ Phân tích ${esc(dna.short)}`}
               </button>
-              ${!PERF_DIGEST_FILTER.platform ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;color:#bae6fd;border-color:rgba(56,189,248,0.35);" onclick="runLiveAiPlatformStrategy(true)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>⚡ Đúc kết cả 3 nền tảng</button>` : ''}
-              <button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;" onclick="copyGeminiDigestPrompt('${esc(isAllProjects ? '' : (shop ? shop.id : ''))}','${esc(curPlat)}','${esc(selChObj ? selChObj.name : '')}')">📋 Copy lệnh cho Anti</button>
+              ${!PERF_DIGEST_FILTER.platform ? `<button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;" onclick="runLiveAiPlatformStrategy(true)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>Phân tích cả 3 kênh</button>` : ''}
+              <button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;" onclick="copyGeminiDigestPrompt('${esc(isAllProjects ? '' : (shop ? shop.id : ''))}','${esc(curPlat)}','${esc(selChObj ? selChObj.name : '')}')">Copy lệnh Anti</button>
             </div>
           </div>
 
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;align-items:start;">
-            <div style="display:flex;flex-direction:column;gap:8px;">
-              ${voiceBoxHtml}
-              <div style="font-size:11.5px;font-weight:700;color:#34d399;margin-top:2px;">🏆 Bài Tốt / Mẫu Thực Tế Trên ${esc(dna.name.split(' (')[0])} (${platPosts.length} bài)</div>
-              ${topPostsHtml}
-            </div>
-            ${aiSynthesisColsHtml}
-          </div>
+          ${mainStrategyBodyHtml}
+          ${voiceDrawerHtml}
         </div>
       `;
       refreshIcons();
