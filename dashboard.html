@@ -2302,9 +2302,31 @@
     #mobileSimModalBackdrop.open {
       display: flex !important;
     }
+    .ai-strat-top-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 14px;
+      align-items: stretch;
+    }
+    .ai-strat-hooks-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      align-items: stretch;
+    }
+    @media (max-width: 960px) {
+      .ai-strat-hooks-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+    @media (max-width: 860px) {
+      .ai-strat-top-grid {
+        grid-template-columns: 1fr;
+      }
+    }
   </style>
 
-  <script src="/static/js/core_content.js?v=16.4"></script>
+  <script src="/static/js/core_content.js?v=16.5"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=11.5"></script>
   <script src="/static/js/operation.js?v=14.1"></script>

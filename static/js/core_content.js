@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '16.4';
+    const HUB_CLIENT_UI_BUILD = '16.5';
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -5491,11 +5491,11 @@ const $ = id => document.getElementById(id);
         const ideas = Array.isArray(dg.next_post_ideas) ? dg.next_post_ideas : [];
 
         mainStrategyBodyHtml = `
-          <!-- PHẦN 1: CHẨN ĐOÁN THỰC TẾ vs CÔNG THỨC THẮNG (2 CỘT RỘNG RÕ RÀNG, CHỮ 14PX) -->
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:16px;align-items:stretch;">
+          <!-- PHẦN 1: CHẨN ĐOÁN THỰC TẾ vs CÔNG THỨC THẮNG (2 CỘT CÂN ĐỐI, CHỮ 14PX RÕ NÉT) -->
+          <div class="ai-strat-top-grid">
             <div style="min-width:0;padding:16px 18px;border-radius:12px;background:#121622;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:14px;">
               <div>
-                <div style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.03em;margin-bottom:7px;">
+                <div style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:700;color:#93c5fd;text-transform:uppercase;letter-spacing:0.03em;margin-bottom:7px;">
                   <span style="width:8px;height:8px;border-radius:50%;background:#38bdf8;"></span>
                   <span>Hiện trạng từ số liệu thật</span>
                 </div>
@@ -5535,26 +5535,26 @@ const $ = id => document.getElementById(id);
             </div>
           </div>
 
-          <!-- PHẦN 2: 3 VIỆC CẦN LÀM NGAY TUẦN NÀY -->
+          <!-- PHẦN 2: KẾ HOẠCH HÀNH ĐỘNG TUẦN NÀY (DANH SÁCH 1-2-3 THEO HÀNG DỌC RÕ RÀNG, KHÔNG BỊ RỚT LẺ 2+1) -->
           ${actions.length ? `
-            <div style="padding:16px 18px;border-radius:12px;background:#121622;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:11px;">
+            <div style="padding:15px 18px;border-radius:12px;background:#121622;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;gap:10px;">
               <div style="font-size:12.5px;font-weight:700;color:#93c5fd;text-transform:uppercase;letter-spacing:0.03em;">Kế hoạch hành động tuần này</div>
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;">
+              <div style="display:flex;flex-direction:column;">
                 ${actions.slice(0, 3).map((act, idx) => `
-                  <div style="min-width:0;display:flex;align-items:flex-start;gap:11px;padding:12px 14px;border-radius:10px;background:rgba(255,255,255,0.025);border:1px solid rgba(255,255,255,0.06);">
+                  <div style="min-width:0;display:flex;align-items:flex-start;gap:12px;padding:${idx === 0 ? '2px 0 11px' : (idx === Math.min(actions.length, 3) - 1 ? '11px 0 2px' : '11px 0')};${idx > 0 ? 'border-top:1px solid rgba(255,255,255,0.06);' : ''}">
                     <span style="width:24px;height:24px;border-radius:7px;background:rgba(59,130,246,0.18);color:#93c5fd;font-size:12.5px;font-weight:800;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px;">${idx + 1}</span>
-                    <div style="min-width:0;font-size:13.6px;color:#f1f5f9;line-height:1.58;word-break:break-word;">${esc(act)}</div>
+                    <div style="min-width:0;font-size:14px;color:#f1f5f9;line-height:1.58;word-break:break-word;">${esc(act)}</div>
                   </div>
                 `).join('')}
               </div>
             </div>
           ` : ''}
 
-          <!-- PHẦN 3: 3 ĐỀ BÀI & CÂU HOOK GỢI Ý VIẾT SẴN -->
+          <!-- PHẦN 3: 3 ĐỀ BÀI & CÂU MỞ ĐẦU GỢI Ý (LUÔN CÂN 3 CỘT ĐỀU TRÊN DESKTOP) -->
           ${ideas.length ? `
             <div style="display:flex;flex-direction:column;gap:10px;">
-              <div style="font-size:12.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.03em;">Đề bài &amp; Câu mở đầu gợi ý (Bấm để mở nháp soạn ngay)</div>
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:12px;">
+              <div style="font-size:12.5px;font-weight:700;color:#94a3b8;text-transform:uppercase;letter-spacing:0.03em;">3 Đề bài &amp; Câu mở đầu gợi ý (Bấm để mở nháp soạn ngay)</div>
+              <div class="ai-strat-hooks-grid">
                 ${ideas.slice(0, 3).map(idObj => {
                   const hk = String(idObj.hook || '').trim();
                   const fm = String(idObj.format || '').trim();
@@ -5563,10 +5563,10 @@ const $ = id => document.getElementById(id);
                     <div style="min-width:0;padding:14px 16px;border-radius:11px;background:#121622;border:1px solid rgba(255,255,255,0.08);display:flex;flex-direction:column;justify-content:space-between;gap:10px;">
                       <div style="display:flex;flex-direction:column;gap:9px;">
                         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                          <span style="font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:6px;background:rgba(255,255,255,0.06);color:#cbd5e1;">${esc(fm || dna.short)}</span>
-                          <button type="button" class="fb-card-btn primary" style="padding:4px 10px;font-size:12px;flex-shrink:0;" data-hook="${esc(hk)}" data-fmt="${esc(fm)}" onclick="createPostFromAiHook('${esc(createPid)}','${esc(curPlat)}','${esc(createCid)}',this.dataset.hook,this.dataset.fmt)">+ Soạn bài này</button>
+                          <span style="font-size:11.5px;font-weight:600;padding:3px 8px;border-radius:6px;background:rgba(255,255,255,0.06);color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(fm || dna.short)}</span>
+                          <button type="button" class="fb-card-btn primary" style="padding:4px 10px;font-size:12px;flex-shrink:0;" data-hook="${esc(hk)}" data-fmt="${esc(fm)}" onclick="createPostFromAiHook('${esc(createPid)}','${esc(curPlat)}','${esc(createCid)}',this.dataset.hook,this.dataset.fmt)">+ Soạn bài</button>
                         </div>
-                        <div style="font-size:14.2px;font-weight:600;color:#ffffff;line-height:1.5;word-break:break-word;">“${esc(hk)}”</div>
+                        <div style="font-size:14px;font-weight:600;color:#ffffff;line-height:1.52;word-break:break-word;">“${esc(hk)}”</div>
                       </div>
                       ${rt ? `<div style="font-size:12.5px;color:#94a3b8;line-height:1.5;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);word-break:break-word;">${esc(rt)}</div>` : ''}
                     </div>
@@ -5578,10 +5578,10 @@ const $ = id => document.getElementById(id);
         `;
       } else {
         mainStrategyBodyHtml = `
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px;align-items:stretch;">
-            <div style="min-width:0;padding:26px 22px;border-radius:12px;border:1px dashed rgba(148,163,184,0.28);background:#121622;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:10px;">
+          <div class="ai-strat-top-grid">
+            <div style="min-width:0;padding:24px 22px;border-radius:12px;border:1px dashed rgba(148,163,184,0.28);background:#121622;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:10px;">
               <div style="font-size:15px;font-weight:700;color:#f8fafc;">Chưa có bản đúc kết chiến lược cho ${esc(dna.short)}</div>
-              <div style="font-size:13.5px;color:#94a3b8;line-height:1.58;">
+              <div style="font-size:13.6px;color:#94a3b8;line-height:1.58;">
                 Bấm <b>"Phân tích ${esc(dna.short)}"</b> để AI đọc toàn bộ số liệu lượt xem, bài hiệu quả, bài kém tương tác và câu hỏi khách hàng thật của riêng kênh này rồi xuất kế hoạch hành động.
               </div>
               <button type="button" class="mp-cta-btn" style="margin-top:4px;" onclick="runLiveAiPlatformStrategy(false)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>
@@ -5597,19 +5597,19 @@ const $ = id => document.getElementById(id);
       }
 
       mount.innerHTML = `
-        <div class="brand-voice-card" style="padding:18px 20px;gap:16px;border-color:rgba(148,163,184,0.16);background:#0e111a;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding-bottom:13px;border-bottom:1px solid rgba(255,255,255,0.07);">
+        <div class="brand-voice-card" style="padding:18px 20px;gap:15px;border-color:rgba(148,163,184,0.16);background:#0e111a;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding-bottom:13px;border-bottom:1px solid rgba(255,255,255,0.07);">
             <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
               <strong style="font-size:15.5px;color:#f8fafc;letter-spacing:-0.01em;">Đúc kết Chiến lược &amp; Đề bài AI</strong>
               <div class="mp-seg">${platTabsHtml}</div>
-              ${timeBadge ? `<span style="font-size:12px;color:#64748b;">Cập nhật ${timeBadge}</span>` : ''}
             </div>
             <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+              ${timeBadge ? `<span style="font-size:11.8px;color:#64748b;margin-right:3px;">${timeBadge}</span>` : ''}
               <button type="button" id="btnRunLiveAiStrategy" class="mp-cta-btn" onclick="runLiveAiPlatformStrategy(false)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>
                 ${_AI_STRATEGY_BUSY ? '⏳ Đang phân tích...' : `↻ Phân tích ${esc(dna.short)}`}
               </button>
-              ${!PERF_DIGEST_FILTER.platform ? `<button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;" onclick="runLiveAiPlatformStrategy(true)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>Phân tích cả 3 kênh</button>` : ''}
-              <button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;" onclick="copyGeminiDigestPrompt('${esc(isAllProjects ? '' : (shop ? shop.id : ''))}','${esc(curPlat)}','${esc(selChObj ? selChObj.name : '')}')">Copy lệnh Anti</button>
+              ${!PERF_DIGEST_FILTER.platform ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:12px;" onclick="runLiveAiPlatformStrategy(true)" ${_AI_STRATEGY_BUSY ? 'disabled' : ''}>Cả 3 kênh</button>` : ''}
+              <button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:12px;" onclick="copyGeminiDigestPrompt('${esc(isAllProjects ? '' : (shop ? shop.id : ''))}','${esc(curPlat)}','${esc(selChObj ? selChObj.name : '')}')">Copy lệnh Anti</button>
             </div>
           </div>
 
