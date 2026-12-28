@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '16.6';
+    const HUB_CLIENT_UI_BUILD = '16.7';
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -3914,8 +3914,7 @@ const $ = id => document.getElementById(id);
               ${tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;" onclick="checkFbInboxSlaNow('${esc(shop.id)}')" data-tip="Kiểm tra khách nhắn Messenger quá 10 phút chưa ai trả lời">💬 Check SLA Inbox</button>` : ''}
               ${isMgr && tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;" onclick="inspectFbTokensHealthNow('${esc(shop.id)}')" data-tip="Kiểm tra hạn Token của toàn bộ Fanpage">🛡️ Hạn Token</button>` : ''}
               ${isMgr ? `<button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;color:#6ee7b7;border-color:rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')"><i data-lucide="key-round" style="width:13px;height:13px;"></i> Nạp Token</button>` : ''}
-              <button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;color:#93c5fd;border-color:rgba(96,165,250,0.4);background:rgba(37,99,235,0.12);" onclick="openMetaComposerModal('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}', 'video')"><i data-lucide="clapperboard" style="width:13px;height:13px;"></i> Đăng Clip / Reels</button>
-              <button type="button" class="mp-cta-btn" onclick="openMetaComposerModal('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}', 'post')"><i data-lucide="plus" style="width:14px;height:14px;"></i> Soạn bài FB mới</button>
+              <button type="button" class="mp-cta-btn" onclick="openMetaComposerModal('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}', 'post')"><i data-lucide="plus" style="width:14px;height:14px;"></i> Bài mới</button>
             </div>
           </div>
 
@@ -4646,14 +4645,9 @@ const $ = id => document.getElementById(id);
                 File <code>.mp4</code> nặng giữ nguyên tại ổ cứng Eagle máy Content (<code>127.0.0.1:8897</code>). Duyệt kịch bản xong 1 chạm đổ lên TikTok Studio.
               </div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
-              <button type="button" class="btn-notion" style="color:#93c5fd;border-color:rgba(96,165,250,0.4);" onclick="openMetaComposerModal('${esc(shop.id)}', 'tiktok', '${esc(primaryTk ? primaryTk.id : '')}', 'video')">
-                🎬 Tải Clip lên đăng
-              </button>
-              <button type="button" class="btn-notion primary" onclick="createNewPostForShop('${esc(shop.id)}', 'tiktok', '${esc(primaryTk ? primaryTk.id : '')}')">
-                + Tạo Kịch bản &amp; Video TikTok
-              </button>
-            </div>
+            <button type="button" class="btn-notion primary" onclick="openMetaComposerModal('${esc(shop.id)}', 'tiktok', '${esc(primaryTk ? primaryTk.id : '')}', 'video')">
+              + Bài mới
+            </button>
           </div>
           ${chBarHtml}
           ${TK_MOD_VIEW === 'calendar' ? `<div id="tkCalendarMount"></div>` : cardsHtml}
