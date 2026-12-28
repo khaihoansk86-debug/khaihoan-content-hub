@@ -1196,13 +1196,13 @@ TOOLS: list[types.Tool] = [
     types.Tool(
         name="hub_sync_web_derma_catalog",
         description=(
-            "Đồng bộ trực tiếp toàn bộ sản phẩm dược mỹ phẩm & bài viết mới nhất từ website https://khaihoanderma.com "
-            "vào khu vực chung `Operation -> Sản phẩm lên Web -> Web KhaiHoanDerma` (cập nhật giá bán, tồn kho thật, 10 danh mục, bộ ảnh HD và bảng thành phần)."
+            "Đồng bộ trực tiếp sản phẩm dược mỹ phẩm & nhà thuốc mới nhất từ https://khaihoanderma.com (`WD-*`) "
+            "và https://khaihoanpharma.com (`WP-*`) vào `Operation -> Sản phẩm lên Web` (hệ thống cũng đã tự động đồng bộ nền mỗi 5 phút)."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "base_url": {"type": "string", "description": "Mặc định https://khaihoanderma.com"},
+                "base_url": {"type": "string", "description": "Để trống hoặc 'all' để đồng bộ cả Derma + Pharma, hoặc truyền https://khaihoanderma.com / https://khaihoanpharma.com"},
             },
             "additionalProperties": False,
         },
@@ -1210,20 +1210,19 @@ TOOLS: list[types.Tool] = [
     types.Tool(
         name="hub_search_web_products",
         description=(
-            "READ-ONLY: Đọc & lọc kho sản phẩm Web Khải Hoàn Derma nằm bên khu vực `Operation -> Sản phẩm lên Web -> Web KhaiHoanDerma` "
-            "(225+ sản phẩm đồng bộ từ khaihoanderma.com) để lên kế hoạch hoặc viết bài Social (Facebook, Threads, TikTok, IG). "
-            "Hỗ trợ tìm theo tên/hoạt chất/vấn đề da (`query`), lọc theo danh mục (`category`: 'Trị Mụn', 'Chống Nắng', 'Chăm Sóc Da', 'Thuốc', 'Làm Sạch Da'...), "
+            "READ-ONLY: Tra cứu kho Sản phẩm Web (`Operation -> Sản phẩm lên Web`: cả `Web KhaiHoanDerma` mã `WD-xxxx` và `Web KhaiHoanPharma` mã `WP-xxxx`). "
+            "Hỗ trợ tìm trực tiếp theo Mã SP (`WD-3638`, `WP-1842`, `WD-N001`), tên SP, hoạt chất, tình trạng da (`query`), lọc theo danh mục (`category`), "
             "chỉ lấy hàng còn tồn (`in_stock_only=true`), và ưu tiên sản phẩm chưa từng lên bài Social (`unposted_only=true`)."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "query": {"type": "string", "description": "Từ khóa tên SP, hoạt chất, thương hiệu hoặc tình trạng da (vd: 'tretinoin', 'mụn ẩn', 'micellar', 'kem chống nắng')"},
-                "category": {"type": "string", "description": "Danh mục trên web (vd: 'Trị Mụn', 'Chống Nắng', 'Chăm Sóc Da', 'Thuốc', 'Làm Sạch Da', 'Phục hồi da')"},
-                "channel": {"type": "string", "description": "Mặc định 'web_derma' (hoặc 'web_pharma')"},
+                "query": {"type": "string", "description": "Mã SP (vd: 'WD-3638', 'WP-1842') hoặc tên SP, hoạt chất, tình trạng da (vd: 'tretinoin', 'mụn ẩn', 'canxi')"},
+                "category": {"type": "string", "description": "Danh mục trên web (vd: 'Trị Mụn', 'Chống Nắng', 'Chăm Sóc Da', 'Thuốc', 'Làm Sạch Da')"},
+                "channel": {"type": "string", "description": "'all' (cả 2 web, mặc định), 'web_derma' hoặc 'web_pharma'"},
                 "in_stock_only": {"type": "boolean", "description": "Mặc định true (chỉ lấy sản phẩm còn hàng trên web)"},
                 "unposted_only": {"type": "boolean", "description": "Đặt true để lọc các sản phẩm chưa có bài đăng Social nào"},
-                "limit": {"type": "integer", "description": "Số sản phẩm trả về (mặc định 25, tối đa 100)"},
+                "limit": {"type": "integer", "description": "Số sản phẩm trả về (mặc định 25, tối đa 150)"},
             },
             "additionalProperties": False,
         },
@@ -1231,13 +1230,13 @@ TOOLS: list[types.Tool] = [
     types.Tool(
         name="hub_get_web_product_detail",
         description=(
-            "READ-ONLY: Xem hồ sơ chi tiết 1 sản phẩm trong `Operation -> Web KhaiHoanDerma` (nhận `product_id` như 'wc_derma_3537', mã `wc_id` như '3537', tên SP hoặc link web): "
-            "trả về đầy đủ Thành phần chính, Công dụng, Cách dùng chuẩn y khoa, Giá niêm yết, Tồn kho, bộ 6–11 link ảnh gốc HD và các bài Social đã lên."
+            "READ-ONLY: Xem hồ sơ chi tiết 1 sản phẩm Web bằng Mã SP (`WD-3638`, `WP-1842`, `WD-N001`), `wc_id`, tên SP hoặc link web: "
+            "trả về Mã SP (`ref_code`), Thành phần chính, Công dụng, Cách dùng chuẩn y khoa, Giá niêm yết, Tồn kho, bộ ảnh gốc HD và các bài Social đã lên."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "product_ref": {"type": "string", "description": "ID sản phẩm ('wc_derma_3537' hoặc '3537'), tên sản phẩm hoặc link https://khaihoanderma.com/product/..."},
+                "product_ref": {"type": "string", "description": "Mã SP ('WD-3638', 'WP-1842', 'WD-N001'), wc_id ('3537'), tên sản phẩm hoặc link web"},
             },
             "required": ["product_ref"],
             "additionalProperties": False,
@@ -1246,15 +1245,14 @@ TOOLS: list[types.Tool] = [
     types.Tool(
         name="hub_spawn_social_post_from_product",
         description=(
-            "Từ 1 sản phẩm trong `Operation -> Web KhaiHoanDerma`, tạo ngay bài viết Social (`fb`, `threads`, `tiktok`, `ig`) trong Content Hub: "
-            "tự tải bộ ảnh HD của sản phẩm từ khaihoanderma.com về Xeon (tự chuyển WebP->JPEG & tẩy sạch 100% metadata C2PA/EXIF), "
-            "tự chọn Fanpage `Dược mỹ phẩm-Khải Hoàn Derma` (nếu `platform='fb'` và bỏ trống `channel_id`), "
-            "và tự đặt link sản phẩm vào `first_comment` (giữ thân bài sạch link để ăn đề xuất)."
+            "Từ Mã SP Web (`WD-3638`, `WP-1842`...), tạo ngay bài viết Social (`fb`, `threads`, `tiktok`, `ig`) trong Content Hub: "
+            "tự tải bộ ảnh HD của sản phẩm từ web về Xeon (chuyển WebP->JPEG & tẩy sạch 100% metadata), "
+            "tự chọn Fanpage phù hợp và tự đặt link sản phẩm vào `first_comment` (giữ thân bài sạch link để ăn đề xuất)."
         ),
         input_schema={
             "type": "object",
             "properties": {
-                "product_ref": {"type": "string", "description": "ID sản phẩm ('wc_derma_3537' hoặc '3537'), tên SP hoặc link khaihoanderma.com"},
+                "product_ref": {"type": "string", "description": "Mã SP ('WD-3638', 'WP-1842', 'WD-N001'), tên SP hoặc link web"},
                 "profile_id": {"type": "string", "description": "Mã dự án (mặc định 'khai_hoan')"},
                 "platform": {"type": "string", "enum": ["fb", "threads", "tiktok", "ig"], "description": "Nền tảng đăng (mặc định 'fb')"},
                 "channel_id": {"type": "string", "description": "Mã Page/Kênh đích (để trống = tự chọn Page Dược mỹ phẩm-Khải Hoàn Derma)"},
@@ -2290,11 +2288,12 @@ async def _dispatch_async(name: str, args: dict) -> object:
         )
 
     if name == "hub_sync_web_derma_catalog":
-        res = await asyncio.to_thread(
-            hub.sync_khaihoanderma_catalog,
-            str(args.get("base_url") or "https://khaihoanderma.com"),
-        )
-        await broadcast_event("operation_updated", {"web_derma_synced": res.get("total_products", 0)})
+        raw_bu = str(args.get("base_url") or "").strip()
+        if not raw_bu or raw_bu.lower() == "all":
+            res = await asyncio.to_thread(hub.sync_all_web_catalogs_realtime)
+        else:
+            res = await asyncio.to_thread(hub.sync_khaihoanderma_catalog, raw_bu)
+        await broadcast_event("operation_updated", {"web_catalog_synced": True})
         return res
 
     if name == "hub_search_web_products":
@@ -2302,7 +2301,7 @@ async def _dispatch_async(name: str, args: dict) -> object:
             hub.search_ops_web_products,
             str(args.get("query") or ""),
             str(args.get("category") or ""),
-            str(args.get("channel") or "web_derma"),
+            str(args.get("channel") or "all"),
             bool(args.get("in_stock_only", True)),
             bool(args.get("unposted_only", False)),
             int(args.get("limit") or 25),
@@ -3703,6 +3702,9 @@ async def api_agent_rules(request):
             "Mọi thao tác ghi đều tự động lưu vào activity_logs và đồng bộ realtime lên giao diện Web Hub.",
         ],
         "endpoints": {
+            "agent_web_products_search": f"GET {base}/api/agent/web-products?q=&channel=all&in_stock_only=true",
+            "agent_web_product_by_code": f"GET/PATCH {base}/api/agent/web-products/{{ref_code}} (vd: WD-3638, WP-1842, WD-N001)",
+            "woocommerce_realtime_webhook": f"POST {base}/api/webhooks/woocommerce/{{web_derma|web_pharma}}",
             "operation_overview": f"GET {base}/api/operation/overview",
             "operation_products": f"POST/PATCH {base}/api/operation/products",
             "operation_campaigns": f"POST/PATCH {base}/api/operation/campaigns",
@@ -3754,13 +3756,14 @@ async def api_operation_products_upsert(request):
         return err
     try:
         body = await request.json()
-        pid = request.path_params.get("pid") or body.get("id", "")
+        pid = request.path_params.get("pid") or body.get("ref_code") or body.get("id", "")
         existing = None
         if pid:
             with hub.get_db() as db:
-                row = db.execute("SELECT * FROM ops_products WHERE id=?", (pid,)).fetchone()
+                row = hub._resolve_ops_product_row(db, str(pid))
                 if row:
                     existing = dict(row)
+                    pid = str(existing["id"])
         def _pick(k, default=""):
             if k in body and body[k] is not None and (body[k] != "" or existing is None):
                 return body[k]
@@ -3830,11 +3833,16 @@ async def api_operation_sync_web_derma(request):
             body = await request.json()
         except Exception:
             body = {}
-        base_u = str((body or {}).get("base_url") or "https://khaihoanderma.com").strip()
+        base_u = str((body or {}).get("base_url") or "").strip()
         ch_u = str((body or {}).get("channel") or "").strip()
-        if ch_u == "web_pharma" and "khaihoanderma.com" in base_u:
-            base_u = "https://khaihoanpharma.com"
-        res = await asyncio.to_thread(hub.sync_khaihoanderma_catalog, base_u, 12, ch_u)
+        if not base_u and not ch_u:
+            res = await asyncio.to_thread(hub.sync_all_web_catalogs_realtime)
+        else:
+            if not base_u:
+                base_u = "https://khaihoanpharma.com" if ch_u == "web_pharma" else "https://khaihoanderma.com"
+            elif ch_u == "web_pharma" and "khaihoanderma.com" in base_u:
+                base_u = "https://khaihoanpharma.com"
+            res = await asyncio.to_thread(hub.sync_khaihoanderma_catalog, base_u, 12, ch_u)
         hub.log_activity(
             user["display_name"],
             "ops_sync_web_derma",
@@ -3913,15 +3921,107 @@ async def api_gpt_web_products(request):
             hub.search_ops_web_products,
             str(qp.get("query") or ""),
             str(qp.get("category") or ""),
-            str(qp.get("channel") or "web_derma"),
+            str(qp.get("channel") or "all"),
             str(qp.get("in_stock_only", "true")).lower() not in ("0", "false", "no"),
             str(qp.get("unposted_only", "false")).lower() in ("1", "true", "yes"),
-            int(qp.get("limit") or 25),
+            int(qp.get("limit") or 30),
             True,
         )
         return JSONResponse(res)
     except KeyError as ke:
         return JSONResponse({"error": str(ke)}, status_code=404)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_agent_web_products(request):
+    """Multi-Agent / Anti lookup & update endpoint by standardized Mã SP (`WD-3638`, `WP-1842`, `WD-N001`)."""
+    user, err = _require_user(request)
+    if err:
+        return err
+    code = str(request.path_params.get("code") or request.query_params.get("code") or request.query_params.get("ref_code") or "").strip()
+    try:
+        if request.method.upper() == "PATCH":
+            if not code:
+                return JSONResponse({"error": "Cần truyền Mã SP (vd: WD-3638, WP-1842, WD-N001)."}, status_code=400)
+            body = await request.json()
+            existing = await asyncio.to_thread(hub.get_ops_product_detail, code)
+            def _pick(k, default=""):
+                return body[k] if (k in body and body[k] is not None) else existing.get(k, default)
+            saved = await asyncio.to_thread(
+                hub.upsert_ops_product,
+                name=str(_pick("name", existing["name"])),
+                channel=str(_pick("channel", existing["channel"])),
+                sku_or_price=str(_pick("sku_or_price", "")),
+                insight_hook=str(_pick("insight_hook", "")),
+                content_body=str(_pick("content_body", "")),
+                media_link=str(_pick("media_link", "")),
+                live_url=str(_pick("live_url", "")),
+                status=str(_pick("status", existing.get("status", "published"))),
+                assignee=str(_pick("assignee", "")),
+                notes=str(_pick("notes", "")),
+                created_by=user.get("display_name") or "agent",
+                product_id=existing["id"],
+                category=str(_pick("category", "")),
+                in_stock=bool(_pick("in_stock", existing.get("in_stock", True))),
+                thumb_url=str(_pick("thumb_url", "")),
+                short_desc=str(_pick("short_desc", "")),
+            )
+            hub.log_activity(user["display_name"], "agent_web_product_patch", "ops_product", saved["ref_code"], f"Agent cập nhật SP {saved['ref_code']} ({saved['name']})", user_id=user["id"])
+            await broadcast_event("operation_updated", {"ref_code": saved["ref_code"]})
+            return JSONResponse({"ok": True, "product": saved})
+
+        if code:
+            prod = await asyncio.to_thread(hub.get_ops_product_detail, code)
+            return JSONResponse({"ok": True, "product": prod})
+
+        qp = request.query_params
+        res = await asyncio.to_thread(
+            hub.search_ops_web_products,
+            str(qp.get("q") or qp.get("query") or ""),
+            str(qp.get("category") or ""),
+            str(qp.get("channel") or "all"),
+            str(qp.get("in_stock_only", "false")).lower() in ("1", "true", "yes"),
+            str(qp.get("unposted_only", "false")).lower() in ("1", "true", "yes"),
+            int(qp.get("limit") or 60),
+            True,
+        )
+        return JSONResponse(res)
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_woocommerce_realtime_webhook(request):
+    """Instant WooCommerce product webhook (`POST /api/webhooks/woocommerce/{channel}`)."""
+    ch = str(request.path_params.get("channel") or "web_derma").strip()
+    topic = request.headers.get("x-wc-webhook-topic", "")
+    secret_env = os.environ.get("WC_WEBHOOK_SECRET", "").strip()
+    if secret_env:
+        import base64
+        import hmac
+        raw_body = await request.body()
+        sig = request.headers.get("x-wc-webhook-signature", "").strip()
+        expected = base64.b64encode(hmac.new(secret_env.encode("utf-8"), raw_body, hub.hashlib.sha256).digest()).decode("ascii")
+        if not sig or not hmac.compare_digest(sig, expected):
+            return JSONResponse({"error": "Invalid webhook signature"}, status_code=401)
+        try:
+            payload = json.loads(raw_body.decode("utf-8", errors="replace")) if raw_body else {}
+        except Exception:
+            payload = {}
+    else:
+        try:
+            payload = await request.json()
+        except Exception:
+            payload = {}
+    if not isinstance(payload, dict) or not payload.get("id"):
+        return JSONResponse({"ok": True, "ping": True})
+    try:
+        out = await asyncio.to_thread(hub.ingest_woocommerce_webhook, ch, payload, topic)
+        if out.get("ok"):
+            await broadcast_event("operation_updated", out)
+        return JSONResponse(out)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -6767,6 +6867,13 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
                     await broadcast_event("fb_comments_updated", fb_cmt_sync)
             except Exception as fc_exc:
                 fb_cmt_sync = {"ok": False, "error": str(fc_exc)}
+        if tick_n == 1 or tick_n % 5 == 0:
+            try:
+                web_rt = await asyncio.to_thread(hub.sync_all_web_catalogs_realtime)
+                if web_rt.get("changed"):
+                    await broadcast_event("operation_updated", web_rt)
+            except Exception:
+                pass
         if tick_n == 3 or tick_n % 360 == 3:
             try:
                 await asyncio.to_thread(hub.inspect_facebook_tokens_health, "")
@@ -8324,6 +8431,9 @@ routes = [
     Route("/api/operation/campaigns/{cid}", api_operation_campaigns_delete, methods=["DELETE"]),
     Route("/api/operation/import-notion", api_operation_import_notion, methods=["POST"]),
     Route("/api/agent/rules", api_agent_rules, methods=["GET"]),
+    Route("/api/agent/web-products", api_agent_web_products, methods=["GET"]),
+    Route("/api/agent/web-products/{code}", api_agent_web_products, methods=["GET", "PATCH"]),
+    Route("/api/webhooks/woocommerce/{channel}", api_woocommerce_realtime_webhook, methods=["POST"]),
     Route("/api/shopee/overview", api_shopee_overview, methods=["GET"]),
     Route("/api/shopee/returns", api_shopee_returns_list, methods=["GET"]),
     Route("/api/shopee/returns/bulk-upsert", api_shopee_returns_bulk_upsert, methods=["POST"]),

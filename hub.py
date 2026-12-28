@@ -594,6 +594,7 @@ def get_db(db_path: Path = DB_PATH):
         "ALTER TABLE ops_products ADD COLUMN images_json TEXT DEFAULT '[]'",
         "ALTER TABLE ops_products ADD COLUMN short_desc TEXT DEFAULT ''",
         "ALTER TABLE ops_products ADD COLUMN synced_at TEXT DEFAULT ''",
+        "ALTER TABLE ops_products ADD COLUMN ref_code TEXT DEFAULT ''",
     ):
         try:
             conn.execute(alter_sql)
@@ -614,6 +615,7 @@ def get_db(db_path: Path = DB_PATH):
     _seed_default_platform_skills(conn)
     _seed_default_knowledge(conn)
     _backfill_ref_codes(conn)
+    _backfill_ops_product_codes(conn)
     try:
         yield conn
         conn.commit()
@@ -697,6 +699,85 @@ def _backfill_ref_codes(conn: sqlite3.Connection) -> None:
     for p in empty_posts:
         code = _next_ref_code(conn, p["profile_id"])
         conn.execute("UPDATE posts SET ref_code=? WHERE id=?", (code, p["id"]))
+
+
+def _compute_ops_product_code(channel: str, prod_id: str, wc_id: int, draft_seq: int = 0) -> str:
+    ch = (channel or "web_derma").strip().lower()
+    prefix = "WP" if ch == "web_pharma" else ("WD" if ch == "web_derma" else "SP")
+    pid_s = str(prod_id or "")
+    w_int = int(wc_id or 0)
+    if pid_s.startswith("wp_blog_") and w_int > 0:
+        return f"{prefix}B-{w_int}"
+    if w_int > 0:
+        return f"{prefix}-{w_int}"
+    if draft_seq > 0:
+        return f"{prefix}-N{draft_seq:03d}"
+    return f"{prefix}-N001"
+
+
+def _backfill_ops_product_codes(conn: sqlite3.Connection) -> None:
+    need = conn.execute("SELECT 1 FROM ops_products WHERE COALESCE(ref_code, '') = '' LIMIT 1").fetchone()
+    if not need:
+        return
+    used_codes = {
+        str(r["ref_code"]).upper()
+        for r in conn.execute("SELECT ref_code FROM ops_products WHERE COALESCE(ref_code, '') != ''").fetchall()
+    }
+    seq_by_ch: dict[str, int] = {}
+    empty_rows = conn.execute(
+        "SELECT id, channel, wc_id FROM ops_products WHERE COALESCE(ref_code, '') = '' ORDER BY channel ASC, wc_id DESC, updated_at ASC, id ASC"
+    ).fetchall()
+    for r in empty_rows:
+        ch = str(r["channel"] or "web_derma")
+        w_int = int(r["wc_id"] or 0)
+        if w_int > 0:
+            code = _compute_ops_product_code(ch, str(r["id"]), w_int)
+        else:
+            seq = seq_by_ch.get(ch, 1)
+            while True:
+                cand = _compute_ops_product_code(ch, str(r["id"]), 0, draft_seq=seq)
+                seq += 1
+                if cand.upper() not in used_codes:
+                    code = cand
+                    break
+            seq_by_ch[ch] = seq
+        used_codes.add(code.upper())
+        conn.execute("UPDATE ops_products SET ref_code=? WHERE id=?", (code, r["id"]))
+
+
+def _resolve_ops_product_row(conn: sqlite3.Connection, product_ref: str) -> sqlite3.Row | None:
+    raw = str(product_ref or "").strip()
+    if not raw:
+        return None
+    clean = raw.lstrip("#").strip()
+    upper_code = clean.upper()
+    # Normalize variants like WD3638 -> WD-3638, DERMA-3638 -> WD-3638, PHARMA-1420 -> WP-1420
+    m_alias = re.match(r"^(?:WD|DERMA)[\-\s_]?([A-Z]?\d+)$", upper_code)
+    if m_alias:
+        upper_code = f"WD-{m_alias.group(1)}"
+    else:
+        m_ph = re.match(r"^(?:WP|PHARMA)[\-\s_]?([A-Z]?\d+)$", upper_code)
+        if m_ph:
+            upper_code = f"WP-{m_ph.group(1)}"
+
+    row = conn.execute("SELECT * FROM ops_products WHERE UPPER(ref_code)=? OR id=?", (upper_code, clean)).fetchone()
+    if row:
+        return row
+    if clean.isdigit():
+        row = conn.execute(
+            "SELECT * FROM ops_products WHERE wc_id=? OR id IN (?, ?) ORDER BY CASE channel WHEN 'web_derma' THEN 0 ELSE 1 END LIMIT 1",
+            (int(clean), f"wc_derma_{clean}", f"wc_pharma_{clean}"),
+        ).fetchone()
+        if row:
+            return row
+    if clean.lower().startswith("http"):
+        row = conn.execute("SELECT * FROM ops_products WHERE lower(rtrim(live_url, '/')) = ?", (clean.rstrip("/").lower(),)).fetchone()
+        if row:
+            return row
+    return conn.execute(
+        "SELECT * FROM ops_products WHERE lower(name) LIKE ? ORDER BY in_stock DESC, wc_id DESC LIMIT 1",
+        (f"%{clean.lower()}%",),
+    ).fetchone()
 
 
 def _resolve_profile_id(conn: sqlite3.Connection, ref_or_id: str) -> str:
@@ -2058,6 +2139,8 @@ def _hydrate_ops_product_row(
     d["image_count"] = len(imgs)
     d["in_stock"] = bool(int(d.get("in_stock", 1) if d.get("in_stock") is not None else 1))
     d["wc_id"] = int(d.get("wc_id") or 0)
+    if not str(d.get("ref_code") or "").strip():
+        d["ref_code"] = _compute_ops_product_code(str(d.get("channel") or "web_derma"), str(d.get("id") or ""), d["wc_id"], 1)
     d["price_vnd"] = int(d.get("price_vnd") or 0)
     d["regular_price_vnd"] = int(d.get("regular_price_vnd") or 0)
     if not d.get("thumb_url") and imgs and isinstance(imgs[0], dict):
@@ -2089,12 +2172,15 @@ def list_ops_products(
     channel: str = "",
     status: str = "",
     slim: bool = False,
+    web_only: bool = True,
     db_path: Path = DB_PATH,
 ) -> list[dict[str, Any]]:
     clauses, params = [], []
-    if channel:
+    if channel and channel != "all":
         clauses.append("channel = ?")
         params.append(channel)
+    elif web_only:
+        clauses.append("channel LIKE 'web_%'")
     if status:
         clauses.append("status = ?")
         params.append(status)
@@ -2103,8 +2189,7 @@ def list_ops_products(
         by_pid, by_url = _build_product_social_coverage_index(db)
         rows = db.execute(
             f"SELECT * FROM ops_products {where} "
-            "ORDER BY CASE status WHEN 'waiting_it' THEN 1 WHEN 'it_processing' THEN 2 WHEN 'issue' THEN 3 WHEN 'content_writing' THEN 4 ELSE 5 END, "
-            "in_stock DESC, wc_id DESC, updated_at DESC",
+            "ORDER BY in_stock DESC, CASE WHEN wc_id > 0 THEN 0 ELSE 1 END, wc_id DESC, updated_at DESC",
             params,
         ).fetchall()
     return [_hydrate_ops_product_row(r, by_pid, by_url, slim=slim) for r in rows]
@@ -2137,20 +2222,33 @@ def upsert_ops_product(
     pid = product_id or f"prod_{int(time.time() * 1000)}_{random.randint(100, 999)}"
     in_stock_int = 1 if bool(in_stock) else 0
     with get_db(db_path) as db:
-        existing = db.execute("SELECT * FROM ops_products WHERE id=?", (pid,)).fetchone()
+        existing = _resolve_ops_product_row(db, pid) if product_id else None
+        if existing:
+            pid = str(existing["id"])
         ex_dict = dict(existing) if existing else {}
         eff_cat = category.strip() if category else str(ex_dict.get("category") or "")
         eff_thumb = thumb_url.strip() if thumb_url else str(ex_dict.get("thumb_url") or "")
         eff_short = short_desc.strip() if short_desc else str(ex_dict.get("short_desc") or "")
         eff_body = content_body if (content_body or not ex_dict.get("content_body")) else str(ex_dict.get("content_body") or "")
+        eff_code = str(ex_dict.get("ref_code") or "").strip()
+        if not eff_code:
+            used_c = {str(r["ref_code"]).upper() for r in db.execute("SELECT ref_code FROM ops_products WHERE COALESCE(ref_code, '') != ''").fetchall()}
+            seq = 1
+            while True:
+                cand = _compute_ops_product_code(channel or "web_derma", pid, int(ex_dict.get("wc_id") or 0), draft_seq=seq)
+                seq += 1
+                if cand.upper() not in used_c:
+                    eff_code = cand
+                    break
         db.execute(
             """
             INSERT INTO ops_products(
-                id, name, channel, sku_or_price, insight_hook, content_body, media_link, live_url,
+                id, ref_code, name, channel, sku_or_price, insight_hook, content_body, media_link, live_url,
                 status, assignee, notes, created_by, updated_at, category, in_stock, thumb_url, short_desc
             )
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
+                ref_code=COALESCE(NULLIF(ops_products.ref_code, ''), excluded.ref_code),
                 name=excluded.name,
                 channel=excluded.channel,
                 sku_or_price=excluded.sku_or_price,
@@ -2169,6 +2267,7 @@ def upsert_ops_product(
             """,
             (
                 pid,
+                eff_code,
                 clean_name,
                 channel or "web_derma",
                 sku_or_price.strip(),
@@ -2215,6 +2314,7 @@ def sync_khaihoanderma_catalog(
         "Accept": "application/json",
     }
     fetched_items: list[dict[str, Any]] = []
+    complete_fetch = False
     for page_num in range(1, max_pages + 1):
         api_url = f"{root}/wp-json/wc/store/v1/products?per_page=80&page={page_num}"
         req_obj = urllib.request.Request(api_url, headers=headers)
@@ -2224,17 +2324,20 @@ def sync_khaihoanderma_catalog(
             batch = json.loads(raw_bytes.decode("utf-8", errors="replace"))
         except urllib.error.HTTPError as he:
             if he.code == 400 and fetched_items:
+                complete_fetch = True
                 break
-            raise RuntimeError(f"Lỗi gọi API khaihoanderma.com (HTTP {he.code}): {he}") from he
+            raise RuntimeError(f"Lỗi gọi API {root} (HTTP {he.code}): {he}") from he
         except Exception as exc:
             if fetched_items:
                 break
-            raise RuntimeError(f"Không kết nối được khaihoanderma.com: {exc}") from exc
+            raise RuntimeError(f"Không kết nối được {root}: {exc}") from exc
 
         if not isinstance(batch, list) or not batch:
+            complete_fetch = True
             break
         fetched_items.extend(batch)
         if len(batch) < 80:
+            complete_fetch = True
             break
 
     # Also check WordPress blog posts (`/wp-json/wp/v2/posts`) in case articles are added on web
@@ -2248,26 +2351,46 @@ def sync_khaihoanderma_catalog(
     except Exception:
         blog_items = []
 
+    def _norm_title_key(txt: str) -> str:
+        s = re.sub(r"[^a-z0-9à-ỹ]+", " ", (txt or "").lower()).strip()
+        return s[:30]
+
     now_iso = _now()
     inserted_cnt = 0
     updated_cnt = 0
+    changed_cnt = 0
+    removed_cnt = 0
     in_stock_cnt = 0
     cat_counter: dict[str, int] = {}
+    live_wc_pids: set[str] = set()
 
     with get_db(db_path) as db:
-        existing_rows = db.execute("SELECT id, live_url, insight_hook, assignee, notes FROM ops_products WHERE channel=?", (target_ch,)).fetchall()
+        existing_rows = db.execute(
+            "SELECT id, ref_code, name, sku_or_price, category, in_stock, thumb_url, live_url, media_link, short_desc, insight_hook, assignee, notes, status FROM ops_products WHERE channel=?",
+            (target_ch,),
+        ).fetchall()
         existing_map = {str(r["id"]): dict(r) for r in existing_rows}
-        stub_by_url = {
-            str(r["live_url"] or "").strip().rstrip("/").lower(): dict(r)
-            for r in existing_rows
-            if str(r["id"]).startswith("ntweb_") and str(r["live_url"] or "").strip()
-        }
+        stub_by_url: dict[str, dict[str, Any]] = {}
+        stub_by_name: dict[str, dict[str, Any]] = {}
+        for r in existing_rows:
+            rid = str(r["id"])
+            if not rid.startswith("ntweb_"):
+                continue
+            rd = dict(r)
+            u_norm = str(rd.get("live_url") or "").strip().rstrip("/").lower()
+            if u_norm:
+                stub_by_url[u_norm] = rd
+            n_norm = _norm_title_key(str(rd.get("name") or ""))
+            if len(n_norm) >= 10:
+                stub_by_name[n_norm] = rd
 
         for item in fetched_items:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             wc_id = int(item["id"])
             pid = f"{id_prefix}{wc_id}"
+            p_code = _compute_ops_product_code(target_ch, pid, wc_id)
+            live_wc_pids.add(pid)
             raw_name = _html.unescape(str(item.get("name") or "")).strip()
             if not raw_name:
                 continue
@@ -2323,29 +2446,46 @@ def sync_khaihoanderma_catalog(
 
             ex = existing_map.get(pid)
             norm_perm = permalink.rstrip("/").lower() if permalink else ""
-            old_stub = stub_by_url.get(norm_perm) if norm_perm else None
+            old_stub = (stub_by_url.get(norm_perm) if norm_perm else None) or stub_by_name.get(_norm_title_key(raw_name))
             src_ex = ex or old_stub
             auto_hook = short_txt.replace("\n", " ").strip()[:210]
             eff_hook = str(src_ex.get("insight_hook") or "").strip() if src_ex and str(src_ex.get("insight_hook") or "").strip() else auto_hook
             eff_assignee = str(src_ex.get("assignee") or "") if src_ex else ""
             eff_notes = str(src_ex.get("notes") or "") if src_ex else ""
+            if old_stub and str(old_stub.get("media_link") or "").startswith("https://drive.google.com"):
+                media_link = str(old_stub["media_link"]).strip()
             if old_stub and old_stub["id"] != pid:
                 db.execute("DELETE FROM ops_products WHERE id=?", (old_stub["id"],))
+                removed_cnt += 1
 
             if ex:
                 updated_cnt += 1
+                is_diff = (
+                    ex.get("ref_code") != p_code
+                    or ex.get("name") != raw_name
+                    or ex.get("sku_or_price") != price_label
+                    or int(ex.get("in_stock") if ex.get("in_stock") is not None else 1) != in_stock
+                    or ex.get("category") != cat_str
+                    or ex.get("thumb_url") != thumb_url
+                    or ex.get("live_url") != permalink
+                    or (ex.get("short_desc") or "")[:160] != short_txt[:160]
+                )
+                if is_diff:
+                    changed_cnt += 1
             else:
                 inserted_cnt += 1
+                changed_cnt += 1
 
             db.execute(
                 """
                 INSERT INTO ops_products(
-                    id, name, channel, sku_or_price, insight_hook, content_body, media_link, live_url,
+                    id, ref_code, name, channel, sku_or_price, insight_hook, content_body, media_link, live_url,
                     status, assignee, notes, created_by, updated_at,
                     wc_id, category, price_vnd, regular_price_vnd, in_stock, thumb_url, images_json, short_desc, synced_at
                 )
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET
+                    ref_code=excluded.ref_code,
                     name=excluded.name,
                     channel=excluded.channel,
                     sku_or_price=excluded.sku_or_price,
@@ -2363,10 +2503,17 @@ def sync_khaihoanderma_catalog(
                     images_json=excluded.images_json,
                     short_desc=excluded.short_desc,
                     synced_at=excluded.synced_at,
-                    updated_at=excluded.updated_at
+                    updated_at=CASE WHEN (
+                        ops_products.name != excluded.name
+                        OR ops_products.sku_or_price != excluded.sku_or_price
+                        OR ops_products.in_stock != excluded.in_stock
+                        OR ops_products.category != excluded.category
+                        OR ops_products.thumb_url != excluded.thumb_url
+                    ) THEN excluded.updated_at ELSE ops_products.updated_at END
                 """,
                 (
                     pid,
+                    p_code,
                     raw_name,
                     target_ch,
                     price_label,
@@ -2397,6 +2544,7 @@ def sync_khaihoanderma_catalog(
                 continue
             bid = int(b["id"])
             pid = f"{blog_prefix}{bid}"
+            b_code = _compute_ops_product_code(target_ch, pid, bid)
             btitle = _strip_wp_html_to_clean_text(str((b.get("title") or {}).get("rendered") or ""))
             if not btitle:
                 continue
@@ -2406,12 +2554,13 @@ def sync_khaihoanderma_catalog(
             db.execute(
                 """
                 INSERT INTO ops_products(
-                    id, name, channel, sku_or_price, insight_hook, content_body, media_link, live_url,
+                    id, ref_code, name, channel, sku_or_price, insight_hook, content_body, media_link, live_url,
                     status, assignee, notes, created_by, updated_at,
                     wc_id, category, price_vnd, regular_price_vnd, in_stock, thumb_url, images_json, short_desc, synced_at
                 )
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET
+                    ref_code=excluded.ref_code,
                     name=excluded.name,
                     channel=excluded.channel,
                     insight_hook=excluded.insight_hook,
@@ -2422,6 +2571,7 @@ def sync_khaihoanderma_catalog(
                 """,
                 (
                     pid,
+                    b_code,
                     f"[Bài Web] {btitle}",
                     target_ch,
                     "Bài viết Web",
@@ -2447,6 +2597,20 @@ def sync_khaihoanderma_catalog(
             )
             blog_synced += 1
 
+        # Clean up removed WooCommerce products + obsolete published Notion snapshots (preserve unpublished content_writing drafts!)
+        if complete_fetch and live_wc_pids:
+            for ex_id, ex_d in existing_map.items():
+                if ex_id.startswith(id_prefix) and ex_id not in live_wc_pids:
+                    db.execute("DELETE FROM ops_products WHERE id=?", (ex_id,))
+                    removed_cnt += 1
+                    changed_cnt += 1
+                elif ex_id.startswith("ntweb_") and ex_d.get("status") == "published":
+                    db.execute("DELETE FROM ops_products WHERE id=?", (ex_id,))
+                    removed_cnt += 1
+                    changed_cnt += 1
+
+        _backfill_ops_product_codes(db)
+
         db.execute(
             "INSERT INTO remote_kv_config(key, value_json, updated_at) VALUES(?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
@@ -2459,6 +2623,8 @@ def sync_khaihoanderma_catalog(
                         "in_stock": in_stock_cnt,
                         "out_of_stock": max(0, len(fetched_items) - in_stock_cnt),
                         "blog_posts": blog_synced,
+                        "changed_count": changed_cnt,
+                        "removed_count": removed_cnt,
                         "categories": cat_counter,
                     },
                     ensure_ascii=False,
@@ -2469,16 +2635,136 @@ def sync_khaihoanderma_catalog(
 
     return {
         "ok": True,
+        "channel": target_ch,
         "source": root,
         "synced_at": now_iso,
         "total_products": len(fetched_items),
         "inserted": inserted_cnt,
         "updated": updated_cnt,
+        "changed_count": changed_cnt,
+        "removed_count": removed_cnt,
         "in_stock": in_stock_cnt,
         "out_of_stock": max(0, len(fetched_items) - in_stock_cnt),
         "blog_posts_synced": blog_synced,
         "categories": dict(sorted(cat_counter.items(), key=lambda kv: kv[1], reverse=True)),
     }
+
+
+def sync_all_web_catalogs_realtime(db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Realtime background sync for both khaihoanderma.com (`WD-*`) and khaihoanpharma.com (`WP-*`)."""
+    out: dict[str, Any] = {"ok": True, "changed": False, "total_changed": 0, "catalogs": {}, "errors": {}}
+    for ch_key, url in (("web_derma", "https://khaihoanderma.com"), ("web_pharma", "https://khaihoanpharma.com")):
+        try:
+            res = sync_khaihoanderma_catalog(base_url=url, max_pages=12, channel=ch_key, db_path=db_path)
+            out["catalogs"][ch_key] = {
+                "total_products": res.get("total_products", 0),
+                "in_stock": res.get("in_stock", 0),
+                "changed_count": res.get("changed_count", 0),
+                "removed_count": res.get("removed_count", 0),
+                "synced_at": res.get("synced_at", ""),
+            }
+            out["total_changed"] += int(res.get("changed_count") or 0)
+        except Exception as exc:
+            out["errors"][ch_key] = str(exc)[:180]
+    out["changed"] = out["total_changed"] > 0
+    return out
+
+
+def ingest_woocommerce_webhook(
+    channel: str,
+    payload: dict[str, Any],
+    topic: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Instant <50ms WooCommerce Webhook receiver (`product.created`, `product.updated`, `product.deleted`)."""
+    import html as _html
+
+    target_ch = "web_pharma" if "pharma" in (channel or "").lower() else "web_derma"
+    id_prefix = "wc_pharma_" if target_ch == "web_pharma" else "wc_derma_"
+    wc_id = int(payload.get("id") or 0)
+    if wc_id <= 0:
+        return {"ok": False, "ignored": True, "reason": "missing_wc_id"}
+    pid = f"{id_prefix}{wc_id}"
+    p_code = _compute_ops_product_code(target_ch, pid, wc_id)
+    top_l = (topic or "").lower()
+    st_wc = str(payload.get("status") or "publish").lower()
+
+    if "deleted" in top_l or "trashed" in top_l or st_wc in ("trash", "draft", "private"):
+        with get_db(db_path) as db:
+            db.execute("DELETE FROM ops_products WHERE id=?", (pid,))
+        return {"ok": True, "action": "deleted", "id": pid, "ref_code": p_code, "channel": target_ch}
+
+    raw_name = _html.unescape(str(payload.get("name") or "")).strip()
+    if not raw_name:
+        # Webhook ping or minimal payload -> trigger quick channel sync
+        url = "https://khaihoanpharma.com" if target_ch == "web_pharma" else "https://khaihoanderma.com"
+        return sync_khaihoanderma_catalog(base_url=url, channel=target_ch, db_path=db_path)
+
+    try:
+        price_vnd = int(float(str(payload.get("price") or "0")))
+    except Exception:
+        price_vnd = 0
+    try:
+        reg_vnd = int(float(str(payload.get("regular_price") or price_vnd or "0")))
+    except Exception:
+        reg_vnd = price_vnd
+    price_label = _format_vnd_price(price_vnd, reg_vnd)
+    stock_st = str(payload.get("stock_status") or "instock").lower()
+    in_stock = 0 if (payload.get("is_in_stock") is False or stock_st == "outofstock") else 1
+    cats = [
+        _html.unescape(str(c.get("name") or "")).strip()
+        for c in (payload.get("categories") or [])
+        if isinstance(c, dict) and str(c.get("name") or "").strip()
+    ]
+    imgs_out = []
+    for img in (payload.get("images") or []):
+        if isinstance(img, dict) and (img.get("src") or img.get("thumbnail")):
+            s_u = str(img.get("src") or img.get("thumbnail")).strip()
+            t_u = str(img.get("thumbnail") or s_u).strip()
+            imgs_out.append({"id": int(img.get("id") or 0), "src": s_u, "thumb": t_u, "alt": str(img.get("alt") or raw_name)})
+    thumb_url = imgs_out[0]["thumb"] if imgs_out else ""
+    media_link = imgs_out[0]["src"] if imgs_out else ""
+    permalink = str(payload.get("permalink") or "").strip()
+    short_txt = _strip_wp_html_to_clean_text(str(payload.get("short_description") or ""))
+    desc_txt = _strip_wp_html_to_clean_text(str(payload.get("description") or ""))
+    combined_body = f"Tóm tắt nhanh:\n{short_txt}\n\n{desc_txt}".strip() if (short_txt and short_txt[:80] not in desc_txt) else desc_txt
+    now_iso = _now()
+
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO ops_products(
+                id, ref_code, name, channel, sku_or_price, insight_hook, content_body, media_link, live_url,
+                status, assignee, notes, created_by, updated_at,
+                wc_id, category, price_vnd, regular_price_vnd, in_stock, thumb_url, images_json, short_desc, synced_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,'published','','','wc_webhook',?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                ref_code=excluded.ref_code,
+                name=excluded.name,
+                sku_or_price=excluded.sku_or_price,
+                content_body=excluded.content_body,
+                media_link=excluded.media_link,
+                live_url=excluded.live_url,
+                status='published',
+                wc_id=excluded.wc_id,
+                category=excluded.category,
+                price_vnd=excluded.price_vnd,
+                regular_price_vnd=excluded.regular_price_vnd,
+                in_stock=excluded.in_stock,
+                thumb_url=excluded.thumb_url,
+                images_json=excluded.images_json,
+                short_desc=excluded.short_desc,
+                synced_at=excluded.synced_at,
+                updated_at=excluded.updated_at
+            """,
+            (
+                pid, p_code, raw_name, target_ch, price_label, short_txt[:210], combined_body, media_link, permalink,
+                now_iso, wc_id, ", ".join(cats), price_vnd, reg_vnd, in_stock, thumb_url,
+                json.dumps(imgs_out, ensure_ascii=False), short_txt, now_iso,
+            ),
+        )
+    return {"ok": True, "action": "upserted", "id": pid, "ref_code": p_code, "channel": target_ch, "name": raw_name}
 
 
 def search_ops_web_products(
@@ -2491,11 +2777,13 @@ def search_ops_web_products(
     auto_sync_if_empty: bool = True,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    all_items = list_ops_products(channel=channel, slim=True, db_path=db_path)
-    if not all_items and channel == "web_derma" and auto_sync_if_empty:
+    ch_norm = (channel or "").strip().lower()
+    eff_ch = "" if ch_norm in ("", "all") else ch_norm
+    all_items = list_ops_products(channel=eff_ch, slim=True, web_only=True, db_path=db_path)
+    if not all_items and eff_ch in ("", "web_derma") and auto_sync_if_empty:
         try:
-            sync_khaihoanderma_catalog(db_path=db_path)
-            all_items = list_ops_products(channel=channel, slim=True, db_path=db_path)
+            sync_all_web_catalogs_realtime(db_path=db_path)
+            all_items = list_ops_products(channel=eff_ch, slim=True, web_only=True, db_path=db_path)
         except Exception:
             pass
 
@@ -2515,16 +2803,22 @@ def search_ops_web_products(
         cq = category.strip().lower()
         filtered = [x for x in filtered if cq in str(x.get("category") or "").lower()]
     if query and query.strip():
-        tokens = [t for t in query.strip().lower().split() if t]
+        tokens = [t.lstrip("#") for t in query.strip().lower().split() if t]
         scored: list[tuple[int, dict[str, Any]]] = []
         for x in filtered:
+            code_l = str(x.get("ref_code") or "").lower()
+            wcid_l = str(x.get("wc_id") or "")
             name_l = str(x.get("name") or "").lower()
             cat_l = str(x.get("category") or "").lower()
             short_l = f"{x.get('short_desc') or ''} {x.get('insight_hook') or ''}".lower()
             body_l = str(x.get("content_body") or "").lower()
             score = 0
             for tok in tokens:
-                if tok in name_l:
+                if tok == code_l or tok == code_l.replace("-", "") or (wcid_l and tok == wcid_l):
+                    score += 50
+                elif tok in code_l:
+                    score += 20
+                elif tok in name_l:
                     score += 8
                 elif tok in cat_l:
                     score += 5
@@ -2537,18 +2831,22 @@ def search_ops_web_products(
         scored.sort(key=lambda pair: (-pair[0], pair[1].get("social_post_count", 0), -int(pair[1].get("wc_id") or 0)))
         filtered = [pair[1] for pair in scored]
 
-    lim = max(1, min(int(limit or 30), 120))
+    lim = max(1, min(int(limit or 30), 150))
     items_out = [
         {
+            "ref_code": x.get("ref_code", ""),
             "id": x["id"],
+            "channel": x.get("channel", "web_derma"),
             "wc_id": x.get("wc_id", 0),
             "name": x["name"],
             "category": x.get("category", ""),
             "sku_or_price": x.get("sku_or_price", ""),
             "price_vnd": x.get("price_vnd", 0),
             "in_stock": x.get("in_stock", True),
+            "status": x.get("status", "published"),
             "short_desc": x.get("short_desc") or x.get("insight_hook") or "",
             "live_url": x.get("live_url", ""),
+            "media_link": x.get("media_link", ""),
             "thumb_url": x.get("thumb_url", ""),
             "image_count": x.get("image_count", 0),
             "social_post_count": x.get("social_post_count", 0),
@@ -2559,7 +2857,7 @@ def search_ops_web_products(
     ]
     return {
         "ok": True,
-        "channel": channel,
+        "channel": eff_ch or "all",
         "total_in_catalog": len(all_items),
         "total_matched": len(filtered),
         "returned_count": len(items_out),
@@ -2571,18 +2869,12 @@ def search_ops_web_products(
 def get_ops_product_detail(product_ref: str, db_path: Path = DB_PATH) -> dict[str, Any]:
     ref = str(product_ref or "").strip()
     if not ref:
-        raise ValueError("Cần truyền product_id, wc_id hoặc tên/link sản phẩm.")
+        raise ValueError("Cần truyền Mã SP (vd: WD-3638, WP-1842, WD-N001), wc_id hoặc tên/link sản phẩm.")
     with get_db(db_path) as db:
         by_pid, by_url = _build_product_social_coverage_index(db)
-        row = db.execute("SELECT * FROM ops_products WHERE id=?", (ref,)).fetchone()
-        if not row and ref.isdigit():
-            row = db.execute("SELECT * FROM ops_products WHERE wc_id=? OR id=?", (int(ref), f"wc_derma_{ref}")).fetchone()
-        if not row and ref.startswith("http"):
-            row = db.execute("SELECT * FROM ops_products WHERE lower(rtrim(live_url, '/')) = ?", (ref.rstrip("/").lower(),)).fetchone()
-        if not row:
-            row = db.execute("SELECT * FROM ops_products WHERE lower(name) LIKE ? ORDER BY in_stock DESC, wc_id DESC LIMIT 1", (f"%{ref.lower()}%",)).fetchone()
+        row = _resolve_ops_product_row(db, ref)
     if not row:
-        raise KeyError(f"Không tìm thấy sản phẩm '{ref}' trong kho Operation Web Derma.")
+        raise KeyError(f"Không tìm thấy sản phẩm '{ref}' trong kho Sản phẩm Web (Derma / Pharma).")
     return _hydrate_ops_product_row(row, by_pid, by_url, slim=False)
 
 

@@ -230,16 +230,17 @@ async function renderOperationHubView(skipFetch = false) {
     const syncInfo = OPS_FILTERS.channel === 'web_pharma'
       ? (OPS_CACHE.web_pharma_sync || {})
       : (OPS_CACHE.web_derma_sync || {});
-    const syncTimeTxt = syncInfo.synced_at ? ` · Đồng bộ Web lúc ${String(syncInfo.synced_at).replace('T', ' ').slice(0, 16)}` : '';
-    const chProds = (OPS_CACHE.products || []).filter(pr => !OPS_FILTERS.channel || pr.channel === OPS_FILTERS.channel);
+    const latestSyncIso = syncInfo.synced_at || (OPS_CACHE.web_derma_sync || {}).synced_at || '';
+    const syncClock = latestSyncIso ? String(latestSyncIso).replace('T', ' ').slice(11, 16) : '';
+    const chProds = (OPS_CACHE.products || []).filter(pr => String(pr.channel || '').startsWith('web_') && (!OPS_FILTERS.channel || pr.channel === OPS_FILTERS.channel));
     const chInStock = chProds.filter(pr => pr.in_stock !== false).length;
     const chUnposted = chProds.filter(pr => pr.in_stock !== false && Number(pr.social_post_count || 0) === 0).length;
     const secMeta = {
       handoff: { icon: 'megaphone', title: `Bài chạy Ads & Seeding (${(OPS_CACHE.handoff_posts || []).length})`, sub: `${st.handoff_pending || 0} chờ nhận · ${st.handoff_running || 0} đang chạy` },
       products: {
         icon: 'globe',
-        title: `${OPS_FILTERS.channel === 'web_derma' ? 'Kho Sản Phẩm Web KhaiHoanDerma' : (OPS_FILTERS.channel === 'web_pharma' ? 'Kho Sản Phẩm Web KhaiHoanPharma' : 'Tất cả Sản phẩm lên Web')} (${chProds.length})`,
-        sub: `${chInStock} còn hàng trên Web · ${chUnposted} SP chưa lên bài Social${st.products_waiting_it ? ` · ${st.products_waiting_it} chờ IT đăng` : ''}${syncTimeTxt}`,
+        title: `${OPS_FILTERS.channel === 'web_derma' ? 'Kho Sản Phẩm Web KhaiHoanDerma' : (OPS_FILTERS.channel === 'web_pharma' ? 'Kho Sản Phẩm Web KhaiHoanPharma' : 'Kho Sản Phẩm Web Tổng Hợp')} (${chProds.length})`,
+        sub: `${chInStock} còn hàng · ${chUnposted} chưa lên Social · Bấm vào Mã SP (WD-... / WP-...) để copy đưa cho Anti / Agent`,
       },
     }[OPS_SUBTAB];
     mount.innerHTML = `
@@ -253,21 +254,9 @@ async function renderOperationHubView(skipFetch = false) {
                 <div style="font-size:11.5px;color:var(--text-dim);">${secMeta.sub}</div>
               </div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
               ${OPS_SUBTAB === 'products'
-                ? `
-                  ${OPS_FILTERS.channel !== 'web_pharma' ? `
-                    <button id="btnSyncWebDermaNow" class="btn-notion" style="color:#6ee7b7;border-color:rgba(16,185,129,0.38);background:rgba(16,185,129,0.08);" onclick="syncWebCatalogNow('web_derma', this)">
-                      <i data-lucide="refresh-cw"></i> Đồng bộ khaihoanderma.com
-                    </button>
-                  ` : ''}
-                  ${OPS_FILTERS.channel !== 'web_derma' ? `
-                    <button id="btnSyncWebPharmaNow" class="btn-notion" style="color:#93c5fd;border-color:rgba(59,130,246,0.38);background:rgba(59,130,246,0.08);" onclick="syncWebCatalogNow('web_pharma', this)">
-                      <i data-lucide="refresh-cw"></i> Đồng bộ khaihoanpharma.com
-                    </button>
-                  ` : ''}
-                  <button class="btn-notion primary" onclick="openOpsProductModal('')"><i data-lucide="plus"></i> Thêm SP Bàn Giao</button>
-                `
+                ? `<span class="pill" onclick="syncWebCatalogNow('', this)" style="cursor:pointer;font-size:11px;padding:4px 10px;background:rgba(16,185,129,0.12);color:#6ee7b7;border:1px solid rgba(16,185,129,0.32);" title="Server Xeon tự đồng bộ realtime mỗi 5 phút + nhận Webhook tức thì (bấm nếu muốn làm mới ngay)">● Realtime Sync${syncClock ? ` · ${esc(syncClock)}` : ''}</span>`
                 : `<button class="btn-notion primary" onclick="openPickContentForOpsModal()"><i data-lucide="link-2"></i> Kéo bài từ Content Hub</button>`
               }
             </div>
@@ -536,7 +525,7 @@ window.saveKeywordToolUrl = () => {
 };
 
 function _filterOpsProductsList() {
-  let list = OPS_CACHE.products || [];
+  let list = (OPS_CACHE.products || []).filter(pr => String(pr.channel || '').startsWith('web_'));
   if (OPS_FILTERS.channel) list = list.filter(pr => pr.channel === OPS_FILTERS.channel);
   if (OPS_FILTERS.prodStatus) list = list.filter(pr => pr.status === OPS_FILTERS.prodStatus);
   if (OPS_FILTERS.category) {
@@ -552,18 +541,26 @@ function _filterOpsProductsList() {
   } else if (OPS_FILTERS.stockSocial === 'posted') {
     list = list.filter(pr => Number(pr.social_post_count || 0) > 0);
   }
-  const q = String(OPS_FILTERS.q || '').trim().toLowerCase();
+  const q = String(OPS_FILTERS.q || '').trim().toLowerCase().replace(/^#/, '');
   if (q) {
     list = list.filter(pr => (
-      `${pr.name || ''} ${pr.category || ''} ${pr.sku_or_price || ''} ${pr.short_desc || ''} ${pr.insight_hook || ''} ${pr.content_body || ''}`
+      `${pr.ref_code || ''} ${pr.wc_id || ''} ${pr.name || ''} ${pr.category || ''} ${pr.sku_or_price || ''} ${pr.short_desc || ''} ${pr.insight_hook || ''}`
     ).toLowerCase().includes(q));
   }
   return list;
 }
 
+window.copyWebProductCode = (code, ev) => {
+  if (ev) ev.stopPropagation();
+  const clean = String(code || '').trim();
+  if (!clean) return;
+  navigator.clipboard?.writeText(clean);
+  toast(`📋 Đã copy mã ${clean}`);
+};
+
 function _buildOpsProductsRowsHtml(list) {
   if (!list.length) {
-    return `<tr><td colspan="6" style="text-align:center;padding:34px;color:var(--text-muted);">Không có sản phẩm khớp bộ lọc. Bấm <strong>"🔄 Đồng bộ khaihoanderma.com"</strong> ở góc trên để kéo toàn bộ kho sản phẩm Web Derma về!</td></tr>`;
+    return `<tr><td colspan="5" style="text-align:center;padding:34px;color:var(--text-muted);">Không có sản phẩm khớp bộ lọc.</td></tr>`;
   }
   const sliced = list.slice(0, OPS_PROD_PAGE_LIMIT);
   const rowsHtml = sliced.map(pr => {
@@ -572,18 +569,23 @@ function _buildOpsProductsRowsHtml(list) {
     const socialCnt = Number(pr.social_post_count || 0);
     const socialRefs = Array.isArray(pr.social_post_refs) ? pr.social_post_refs : [];
     const imgCnt = Number(pr.image_count || 0);
+    const codeTxt = String(pr.ref_code || (pr.wc_id ? `${pr.channel === 'web_pharma' ? 'WP' : 'WD'}-${pr.wc_id}` : pr.id)).trim();
     const summaryTxt = String(pr.short_desc || pr.insight_hook || '').replace(/\s+/g, ' ').trim();
     const thumbHtml = pr.thumb_url
-      ? `<img src="${esc(pr.thumb_url)}" alt="" loading="lazy" onclick="openOpsProductDetailModal('${esc(pr.id)}')" style="width:46px;height:46px;border-radius:8px;object-fit:cover;border:1px solid var(--border);background:#0c0f17;cursor:pointer;flex-shrink:0;">`
-      : `<div onclick="openOpsProductDetailModal('${esc(pr.id)}')" style="width:46px;height:46px;border-radius:8px;border:1px solid var(--border);background:#121520;display:flex;align-items:center;justify-content:center;font-size:18px;cursor:pointer;flex-shrink:0;">💊</div>`;
+      ? `<img src="${esc(pr.thumb_url)}" alt="" loading="lazy" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1px solid var(--border);background:#0c0f17;flex-shrink:0;">`
+      : `<div style="width:44px;height:44px;border-radius:8px;border:1px solid var(--border);background:#121520;display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0;">💊</div>`;
+    const stMeta = OPS_PROD_STATUS_META[pr.status] || { label: pr.status, cls: '' };
 
     return `
-      <tr>
-        <td style="max-width:390px;">
+      <tr onclick="openOpsProductDetailModal('${esc(pr.id)}')" style="cursor:pointer;">
+        <td style="width:98px;white-space:nowrap;vertical-align:top;">
+          <span class="ref-code-pill" onclick="copyWebProductCode('${esc(codeTxt)}', event)" title="Bấm để copy mã ${esc(codeTxt)} đưa cho Anti / Agent">${esc(codeTxt)}</span>
+        </td>
+        <td style="max-width:440px;">
           <div style="display:flex;align-items:flex-start;gap:10px;">
             ${thumbHtml}
             <div style="min-width:0;flex:1;">
-              <div style="font-weight:600;color:var(--text);cursor:pointer;line-height:1.35;" onclick="openOpsProductDetailModal('${esc(pr.id)}')">${esc(pr.name)}</div>
+              <div style="font-weight:600;color:var(--text);line-height:1.35;">${esc(pr.name)}</div>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:4px;">
                 ${pr.sku_or_price ? `<span style="font-size:11.5px;font-weight:700;color:#34d399;">${esc(pr.sku_or_price)}</span>` : ''}
                 <span class="pill" style="font-size:10px;padding:1px 6px;background:${inStock ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.16)'};color:${inStock ? '#6ee7b7' : '#fca5a5'};">${inStock ? '● Còn hàng' : '✕ Hết hàng'}</span>
@@ -593,44 +595,29 @@ function _buildOpsProductsRowsHtml(list) {
             </div>
           </div>
         </td>
-        <td>
-          <span class="pill ${ch.cls}" style="font-size:10.5px;">${ch.label}</span>
-          ${pr.wc_id ? `<div style="font-size:10.5px;color:var(--text-dim);margin-top:4px;">WC #${pr.wc_id}</div>` : ''}
-        </td>
-        <td>
-          ${pr.wc_id
-            ? `<span class="pill status-approved" style="font-size:10.5px;">✅ Live trên Web</span>`
-            : `<select class="filter-select" style="padding:4px 8px;font-size:11.5px;" onchange="quickUpdateOpsProductStatus('${esc(pr.id)}', this.value)">
-                ${Object.entries(OPS_PROD_STATUS_META).map(([k, m]) => `<option value="${k}" ${pr.status === k ? 'selected' : ''}>${m.label}</option>`).join('')}
-              </select>`}
-        </td>
-        <td style="font-size:11.5px;">
-          <div style="display:flex;flex-direction:column;gap:4px;">
-            ${pr.live_url ? `<a href="${esc(pr.live_url)}" target="_blank" rel="noopener" style="color:#34d399;text-decoration:none;font-weight:600;">🌐 Xem trên Web ↗</a>` : ''}
-            ${imgCnt > 0
-              ? `<span onclick="openOpsProductDetailModal('${esc(pr.id)}')" style="color:#93c5fd;cursor:pointer;">🖼️ ${imgCnt} ảnh gốc HD</span>`
-              : (pr.media_link ? `<a href="${esc(pr.media_link)}" target="_blank" style="color:#93c5fd;text-decoration:none;">🖼️ Bộ ảnh / Drive ↗</a>` : '<span style="color:var(--text-dim);">Chưa có ảnh</span>')}
+        <td style="white-space:nowrap;">
+          <div style="display:flex;flex-direction:column;gap:4px;align-items:flex-start;">
+            <span class="pill ${ch.cls}" style="font-size:10.5px;">${ch.label}</span>
+            ${pr.wc_id
+              ? `<span style="font-size:10.5px;color:#6ee7b7;">● Live trên Web</span>`
+              : `<span class="pill ${stMeta.cls}" style="font-size:10px;">${esc(stMeta.label)}</span>`}
           </div>
         </td>
-        <td>
+        <td style="font-size:11.5px;white-space:nowrap;" onclick="event.stopPropagation()">
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            ${pr.live_url ? `<a href="${esc(pr.live_url)}" target="_blank" rel="noopener" style="color:#34d399;text-decoration:none;font-weight:600;">🌐 Xem Web ↗</a>` : ''}
+            ${imgCnt > 0
+              ? `<span onclick="openOpsProductDetailModal('${esc(pr.id)}')" style="color:#93c5fd;cursor:pointer;">🖼️ ${imgCnt} ảnh HD</span>`
+              : (pr.media_link ? `<a href="${esc(pr.media_link)}" target="_blank" style="color:#93c5fd;text-decoration:none;">📂 Drive ảnh ↗</a>` : '<span style="color:var(--text-dim);">—</span>')}
+          </div>
+        </td>
+        <td style="white-space:nowrap;">
           ${socialCnt > 0
             ? `<div style="display:flex;flex-direction:column;gap:2px;">
                 <span class="pill status-approved" style="font-size:10.5px;">📱 Đã lên ${socialCnt} bài</span>
-                <span style="font-size:10.5px;color:var(--text-dim);">${esc(socialRefs.slice(0, 3).join(', '))}${pr.last_social_date ? ` · ${esc(pr.last_social_date)}` : ''}</span>
+                <span style="font-size:10.5px;color:var(--text-dim);">${esc(socialRefs.slice(0, 3).join(', '))}</span>
                </div>`
             : `<span class="pill" style="font-size:10.5px;background:rgba(245,158,11,0.12);color:#fcd34d;">⏳ Chưa lên bài</span>`}
-        </td>
-        <td style="text-align:right;white-space:nowrap;">
-          <div style="display:inline-flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;">
-            <button type="button" class="btn-notion primary" style="padding:4px 9px;font-size:11px;background:#2563eb;" onclick="openSpawnSocialFromProductModal('${esc(pr.id)}')" data-tip="Tạo bài Facebook / Threads từ sản phẩm này (tự kéo ảnh HD & gắn link First Comment)">
-              ⚡ Lên bài Social
-            </button>
-            <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="openOpsProductDetailModal('${esc(pr.id)}')">
-              Chi tiết
-            </button>
-            ${!pr.wc_id ? `<button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="openOpsProductModal('${esc(pr.id)}')">Sửa</button>` : ''}
-            ${!pr.wc_id ? `<button type="button" class="btn-notion danger" style="padding:4px 7px;font-size:11px;" onclick="deleteOpsProductItem('${esc(pr.id)}', '${esc(pr.name)}')">✕</button>` : ''}
-          </div>
         </td>
       </tr>
     `;
@@ -638,7 +625,7 @@ function _buildOpsProductsRowsHtml(list) {
 
   const moreRow = list.length > OPS_PROD_PAGE_LIMIT ? `
     <tr>
-      <td colspan="6" style="text-align:center;padding:12px;">
+      <td colspan="5" style="text-align:center;padding:12px;">
         <button type="button" class="btn-notion" onclick="OPS_PROD_PAGE_LIMIT+=100;refreshOpsProductsTableInPlace();">
           Xem thêm ${list.length - OPS_PROD_PAGE_LIMIT} sản phẩm còn lại ↓
         </button>
@@ -658,7 +645,7 @@ window.refreshOpsProductsTableInPlace = () => {
 };
 
 function buildOpsProductsHtml() {
-  const baseByChannel = (OPS_CACHE.products || []).filter(pr => !OPS_FILTERS.channel || pr.channel === OPS_FILTERS.channel);
+  const baseByChannel = (OPS_CACHE.products || []).filter(pr => String(pr.channel || '').startsWith('web_') && (!OPS_FILTERS.channel || pr.channel === OPS_FILTERS.channel));
   const catCounts = {};
   baseByChannel.forEach(pr => {
     String(pr.category || '').split(',').map(s => s.trim()).filter(Boolean).forEach(c => {
@@ -671,7 +658,7 @@ function buildOpsProductsHtml() {
   return `
     <div class="filter-bar" style="flex-wrap:wrap;gap:8px;">
       <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:240px;">
-        <input id="opsProdSearchInput" class="filter-select" style="flex:1;min-width:220px;" placeholder="🔍 Tìm tên thuốc, hoạt chất (Tretinoin, BHA...), danh mục..." value="${esc(OPS_FILTERS.q || '')}" oninput="OPS_FILTERS.q=this.value;OPS_PROD_PAGE_LIMIT=80;refreshOpsProductsTableInPlace();">
+        <input id="opsProdSearchInput" class="filter-select" style="flex:1;min-width:220px;" placeholder="🔍 Tìm theo Mã SP (WD-3638, WP-...), tên thuốc, hoạt chất, danh mục..." value="${esc(OPS_FILTERS.q || '')}" oninput="OPS_FILTERS.q=this.value;OPS_PROD_PAGE_LIMIT=80;refreshOpsProductsTableInPlace();">
         <span id="opsProductsResultBadge" style="font-size:11.5px;color:var(--text-dim);white-space:nowrap;">Hiển thị ${Math.min(list.length, OPS_PROD_PAGE_LIMIT)}/${list.length} SP</span>
       </div>
       <div class="filter-controls" style="display:flex;gap:6px;flex-wrap:wrap;">
@@ -697,12 +684,11 @@ function buildOpsProductsHtml() {
       <table class="notion-table">
         <thead>
           <tr>
+            <th style="width:98px;">Mã SP</th>
             <th>Sản phẩm · Giá &amp; Tóm tắt</th>
-            <th>Kênh</th>
-            <th>Trạng thái Web</th>
-            <th>Link Web &amp; Ảnh HD</th>
+            <th>Nguồn Web</th>
+            <th>Link &amp; Ảnh gốc</th>
             <th>Độ phủ Social</th>
-            <th style="text-align:right;">Thao tác</th>
           </tr>
         </thead>
         <tbody id="opsProductsRowsMount">
@@ -713,38 +699,30 @@ function buildOpsProductsHtml() {
   `;
 }
 
-window.syncWebCatalogNow = async (channel = 'web_derma', btnEl = null) => {
-  const isPharma = channel === 'web_pharma';
-  const domain = isPharma ? 'khaihoanpharma.com' : 'khaihoanderma.com';
-  const btn = btnEl || $(isPharma ? 'btnSyncWebPharmaNow' : 'btnSyncWebDermaNow');
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = `⏳ Đang kéo dữ liệu ${domain}...`;
-  }
+window.syncWebCatalogNow = async (channel = '', el = null) => {
+  const prevTxt = el ? el.textContent : '';
+  if (el) el.textContent = '⏳ Đang kiểm tra realtime...';
   try {
-    const res = await req('/api/operation/sync-web-derma', {
+    await req('/api/operation/sync-web-derma', {
       method: 'POST',
-      body: JSON.stringify({ base_url: `https://${domain}`, channel }),
+      body: JSON.stringify(channel ? { channel } : {}),
     });
-    toast(`✅ Đã đồng bộ ${res.total_products} sản phẩm từ ${domain} (${res.in_stock} còn hàng)!`);
-    OPS_PROD_PAGE_LIMIT = 80;
     _OPS_CACHE_TS = 0;
     await renderOperationHubView(false);
+    toast('✅ Kho sản phẩm Web đã khớp realtime mới nhất!');
   } catch (e) {
-    toast(`❌ Lỗi đồng bộ ${domain}: ` + e.message);
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = `🔄 Đồng bộ ${domain}`;
-    }
+    toast('❌ ' + e.message);
+    if (el) el.textContent = prevTxt;
   }
 };
-window.syncWebDermaCatalogNow = () => window.syncWebCatalogNow('web_derma');
+window.syncWebDermaCatalogNow = () => window.syncWebCatalogNow('');
 
 window.openOpsProductDetailModal = async prodId => {
   try {
     const res = await req(`/api/operation/products/${encodeURIComponent(prodId)}`);
     const pr = res.product;
     if (!pr) return;
+    const codeTxt = String(pr.ref_code || pr.id || '');
     const imgs = Array.isArray(pr.images) ? pr.images : [];
     const galleryHtml = imgs.length ? `
       <div style="display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;">
@@ -753,23 +731,18 @@ window.openOpsProductDetailModal = async prodId => {
         `).join('')}
       </div>
     ` : '';
-    openQuickModal(`💊 Hồ Sơ Sản Phẩm Web Derma — ${pr.sku_or_price || ''}`, `
+    openQuickModal(`💊 ${codeTxt} — ${pr.sku_or_price || 'Hồ sơ sản phẩm'}`, `
       <div style="display:flex;flex-direction:column;gap:10px;max-height:74vh;overflow-y:auto;">
-        <div style="font-size:14px;font-weight:700;color:var(--text);line-height:1.35;">${esc(pr.name)}</div>
-        <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="ref-code-pill" onclick="copyWebProductCode('${esc(codeTxt)}', event)" title="Bấm để copy mã SP">${esc(codeTxt)}</span>
           ${pr.category ? `<span class="pill" style="font-size:10.5px;background:rgba(59,130,246,0.16);color:#93c5fd;">📂 ${esc(pr.category)}</span>` : ''}
-          <span class="pill" style="font-size:10.5px;background:${pr.in_stock !== false ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.16)'};color:${pr.in_stock !== false ? '#6ee7b7' : '#fca5a5'};">${pr.in_stock !== false ? '● Còn hàng trên Web' : '✕ Đang hết hàng'}</span>
-          ${pr.live_url ? `<a href="${esc(pr.live_url)}" target="_blank" rel="noopener" style="font-size:11.5px;color:#34d399;text-decoration:none;font-weight:600;">🌐 Mở trang sản phẩm ↗</a>` : ''}
+          <span class="pill" style="font-size:10.5px;background:${pr.in_stock !== false ? 'rgba(16,185,129,0.15)' : 'rgba(239,68,68,0.16)'};color:${pr.in_stock !== false ? '#6ee7b7' : '#fca5a5'};">${pr.in_stock !== false ? '● Còn hàng' : '✕ Hết hàng'}</span>
+          ${pr.live_url ? `<a href="${esc(pr.live_url)}" target="_blank" rel="noopener" style="font-size:11.5px;color:#34d399;text-decoration:none;font-weight:600;">🌐 Xem Web ↗</a>` : ''}
+          ${pr.media_link && !imgs.length ? `<a href="${esc(pr.media_link)}" target="_blank" rel="noopener" style="font-size:11.5px;color:#93c5fd;text-decoration:none;font-weight:600;">📂 Drive ảnh ↗</a>` : ''}
         </div>
+        <div style="font-size:14px;font-weight:700;color:var(--text);line-height:1.35;">${esc(pr.name)}</div>
         ${galleryHtml}
-        <div style="background:#0d1018;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12.2px;line-height:1.55;color:#e2e8f0;white-space:pre-wrap;max-height:310px;overflow-y:auto;">${esc(pr.content_body || pr.short_desc || '(Chưa có mô tả chi tiết)')}</div>
-        <div style="display:flex;justify-content:space-between;gap:8px;padding-top:6px;border-top:1px solid var(--border);">
-          <button type="button" class="btn-notion" onclick="copyAntiPromptForWebProduct('${esc(pr.id)}', '${esc(pr.name)}')">🤖 Copy lệnh giao Anti</button>
-          <div style="display:flex;gap:6px;">
-            <button type="button" class="btn-notion" onclick="closeQuickModal()">Đóng</button>
-            <button type="button" class="btn-notion primary" onclick="closeQuickModal();openSpawnSocialFromProductModal('${esc(pr.id)}')">⚡ Tạo bài Social ngay</button>
-          </div>
-        </div>
+        <div style="background:#0d1018;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12.2px;line-height:1.55;color:#e2e8f0;white-space:pre-wrap;max-height:330px;overflow-y:auto;">${esc(pr.content_body || pr.short_desc || '(Chưa có mô tả chi tiết)')}</div>
       </div>
     `);
   } catch (e) { toast(e.message); }
