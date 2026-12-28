@@ -2189,7 +2189,7 @@ def list_ops_products(
         by_pid, by_url = _build_product_social_coverage_index(db)
         rows = db.execute(
             f"SELECT * FROM ops_products {where} "
-            "ORDER BY in_stock DESC, CASE WHEN wc_id > 0 THEN 0 ELSE 1 END, wc_id DESC, updated_at DESC",
+            "ORDER BY in_stock DESC, CASE WHEN wc_id > 0 AND id NOT LIKE 'wp_blog_%' THEN 0 WHEN id NOT LIKE 'wp_blog_%' THEN 1 ELSE 2 END, wc_id DESC, updated_at DESC",
             params,
         ).fetchall()
     return [_hydrate_ops_product_row(r, by_pid, by_url, slim=slim) for r in rows]
@@ -2295,6 +2295,7 @@ def sync_khaihoanderma_catalog(
     base_url: str = "https://khaihoanderma.com",
     max_pages: int = 12,
     channel: str = "",
+    include_blog_posts: bool = False,
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     """
@@ -2340,16 +2341,17 @@ def sync_khaihoanderma_catalog(
             complete_fetch = True
             break
 
-    # Also check WordPress blog posts (`/wp-json/wp/v2/posts`) in case articles are added on web
+    # Optional WordPress blog posts (`/wp-json/wp/v2/posts`) — off by default so blog articles don't pollute the Product catalog
     blog_items: list[dict[str, Any]] = []
-    try:
-        blog_req = urllib.request.Request(f"{root}/wp-json/wp/v2/posts?per_page=50&_embed=1", headers=headers)
-        with urllib.request.urlopen(blog_req, timeout=12) as bresp:
-            bdata = json.loads(bresp.read().decode("utf-8", errors="replace"))
-            if isinstance(bdata, list):
-                blog_items = bdata
-    except Exception:
-        blog_items = []
+    if include_blog_posts:
+        try:
+            blog_req = urllib.request.Request(f"{root}/wp-json/wp/v2/posts?per_page=50&_embed=1", headers=headers)
+            with urllib.request.urlopen(blog_req, timeout=12) as bresp:
+                bdata = json.loads(bresp.read().decode("utf-8", errors="replace"))
+                if isinstance(bdata, list):
+                    blog_items = bdata
+        except Exception:
+            blog_items = []
 
     def _norm_title_key(txt: str) -> str:
         s = re.sub(r"[^a-z0-9à-ỹ]+", " ", (txt or "").lower()).strip()
@@ -2597,7 +2599,7 @@ def sync_khaihoanderma_catalog(
             )
             blog_synced += 1
 
-        # Clean up removed WooCommerce products + obsolete published Notion snapshots (preserve unpublished content_writing drafts!)
+        # Clean up removed WooCommerce products + obsolete published Notion snapshots + blog posts when excluded
         if complete_fetch and live_wc_pids:
             for ex_id, ex_d in existing_map.items():
                 if ex_id.startswith(id_prefix) and ex_id not in live_wc_pids:
@@ -2605,6 +2607,10 @@ def sync_khaihoanderma_catalog(
                     removed_cnt += 1
                     changed_cnt += 1
                 elif ex_id.startswith("ntweb_") and ex_d.get("status") == "published":
+                    db.execute("DELETE FROM ops_products WHERE id=?", (ex_id,))
+                    removed_cnt += 1
+                    changed_cnt += 1
+                elif not include_blog_posts and ex_id.startswith(blog_prefix):
                     db.execute("DELETE FROM ops_products WHERE id=?", (ex_id,))
                     removed_cnt += 1
                     changed_cnt += 1
@@ -6507,11 +6513,18 @@ def _graph_api_request(
     method: str = "GET",
     form_fields: dict[str, Any] | None = None,
     file_tuple: tuple[str, str, bytes, str] | None = None,
+    extra_files: list[tuple[str, str, bytes, str]] | None = None,
     timeout: int = 35,
 ) -> dict[str, Any]:
-    """Stdlib HTTP helper for Meta Facebook Graph API & Threads API (supports form-urlencoded and multipart/form-data)."""
+    """Stdlib HTTP helper for Meta Facebook Graph API & Threads API (supports form-urlencoded and single/multi-file multipart/form-data)."""
     import urllib.error
     import urllib.parse
+
+    all_files: list[tuple[str, str, bytes, str]] = []
+    if file_tuple is not None:
+        all_files.append(file_tuple)
+    if extra_files:
+        all_files.extend(extra_files)
 
     if method.upper() == "GET":
         if form_fields:
@@ -6519,19 +6532,19 @@ def _graph_api_request(
             sep = "&" if "?" in url else "?"
             url = f"{url}{sep}{qs}"
         req = urllib.request.Request(url, method="GET")
-    elif file_tuple is not None:
-        field_name, filename, file_bytes, mime_type = file_tuple
+    elif all_files:
         boundary = f"----ContentHubBoundary{int(time.time()*1000)}"
         parts: list[bytes] = []
         for k, v in (form_fields or {}).items():
             if v is None:
                 continue
             parts.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode("utf-8"))
-        parts.append(
-            f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\nContent-Type: {mime_type}\r\n\r\n".encode("utf-8")
-            + file_bytes
-            + b"\r\n"
-        )
+        for field_name, filename, file_bytes, mime_type in all_files:
+            parts.append(
+                f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field_name}\"; filename=\"{filename}\"\r\nContent-Type: {mime_type}\r\n\r\n".encode("utf-8")
+                + file_bytes
+                + b"\r\n"
+            )
         parts.append(f"--{boundary}--\r\n".encode("utf-8"))
         body = b"".join(parts)
         req = urllib.request.Request(
@@ -6696,7 +6709,7 @@ def _publish_facebook_reel_3phase(
         raise ValueError("Không có dữ liệu video (local bytes hoặc URL) để tải lên Reels API.")
 
     try:
-        with urllib.request.urlopen(up_req, timeout=150) as resp:
+        with urllib.request.urlopen(up_req, timeout=300) as resp:
             raw_up = resp.read().decode("utf-8", errors="replace")
             up_out = json.loads(raw_up) if raw_up else {}
     except urllib.error.HTTPError as e:
@@ -6717,7 +6730,7 @@ def _publish_facebook_reel_3phase(
         f"https://graph.facebook.com/v25.0/{page_id}/video_reels",
         method="POST",
         form_fields=finish_fields,
-        timeout=60,
+        timeout=90,
     )
     post_id_out = str(fin_res.get("post_id") or video_id)
     return {
@@ -6884,6 +6897,13 @@ def publish_facebook_via_graph_api(
             raise ValueError("Video gốc đang nằm trên Eagle máy trạm từ xa chưa đồng bộ lên Xeon — hãy mở Chrome máy Content để tự đồng bộ hoặc đổ bài qua Extension.")
 
         prefer_reels = not bool(pmeta.get("as_feed_video"))
+        video_title = str(pmeta.get("video_title") or post.get("title") or "").strip()
+        resolved_thumb: tuple[str, bytes, str] | None = None
+        if pmeta.get("thumb_url") or video_items[0].get("thumb_url"):
+            resolved_thumb = _resolve_local_media_bytes_for_api({"url": pmeta.get("thumb_url") or video_items[0].get("thumb_url")})
+        elif image_items:
+            resolved_thumb = _resolve_local_media_bytes_for_api(image_items[0])
+
         if prefer_reels:
             try:
                 reel_out = _publish_facebook_reel_3phase(
@@ -6895,8 +6915,21 @@ def publish_facebook_via_graph_api(
                     sched_unix=sched_unix,
                 )
                 fb_post_id = str(reel_out.get("post_id") or reel_out.get("video_id") or "")
-                pmeta["fb_reel_video_id"] = str(reel_out.get("video_id") or "")
+                reel_vid_id = str(reel_out.get("video_id") or "")
+                pmeta["fb_reel_video_id"] = reel_vid_id
                 published_kind = "reel"
+                if resolved_thumb and reel_vid_id:
+                    try:
+                        tf_name, tf_bytes, tf_mime = resolved_thumb
+                        _graph_api_request(
+                            f"https://graph.facebook.com/v25.0/{reel_vid_id}/thumbnails",
+                            method="POST",
+                            form_fields={"is_preferred": "true", "access_token": token},
+                            file_tuple=("source", tf_name, tf_bytes, tf_mime),
+                            timeout=45,
+                        )
+                    except Exception:
+                        pass
             except Exception as reel_exc:
                 if is_meta_token_auth_error(str(reel_exc)):
                     raise
@@ -6904,15 +6937,34 @@ def publish_facebook_via_graph_api(
 
         if not fb_post_id:
             fields: dict[str, Any] = {"description": caption, "access_token": token}
+            if video_title:
+                fields["title"] = video_title[:250]
             if sched_unix:
                 fields["published"] = "false"
                 fields["scheduled_publish_time"] = str(sched_unix)
+            extra_f: list[tuple[str, str, bytes, str]] = []
+            if resolved_thumb:
+                tf_name, tf_bytes, tf_mime = resolved_thumb
+                extra_f.append(("thumb", tf_name, tf_bytes, tf_mime))
             if resolved_vid:
                 fname, fbytes, fmime = resolved_vid
-                res = _graph_api_request(f"{base_api}/videos", method="POST", form_fields=fields, file_tuple=("source", fname, fbytes, fmime), timeout=120)
+                res = _graph_api_request(
+                    f"{base_api}/videos",
+                    method="POST",
+                    form_fields=fields,
+                    file_tuple=("source", fname, fbytes, fmime),
+                    extra_files=extra_f or None,
+                    timeout=300,
+                )
             else:
                 fields["file_url"] = ext_vid_url
-                res = _graph_api_request(f"{base_api}/videos", method="POST", form_fields=fields, timeout=90)
+                res = _graph_api_request(
+                    f"{base_api}/videos",
+                    method="POST",
+                    form_fields=fields,
+                    extra_files=extra_f or None,
+                    timeout=150,
+                )
             fb_post_id = str(res.get("post_id") or res.get("id") or "")
             published_kind = "feed_video_fallback" if reel_fallback_note else "feed_video"
     elif len(image_items) == 1:
