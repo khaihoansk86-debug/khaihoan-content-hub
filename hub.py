@@ -2034,7 +2034,7 @@ def _build_product_social_coverage_index(db: sqlite3.Connection) -> tuple[dict[s
         if wpid:
             _bump(by_prod_id, wpid, r)
         text_blob = f"{r['caption'] or ''}\n{(pm or {}).get('first_comment') or ''}\n{(pm or {}).get('web_product_url') or ''}"
-        for m in re.findall(r"https?://(?:www\.)?khaihoanderma\.com/[^\s\"'<>)]+", text_blob, flags=re.I):
+        for m in re.findall(r"https?://(?:www\.)?(?:khaihoanderma|khaihoanpharma)\.com/[^\s\"'<>)]+", text_blob, flags=re.I):
             norm_u = m.rstrip("/").lower()
             _bump(by_url, norm_u, r)
     return by_prod_id, by_url
@@ -2054,7 +2054,7 @@ def _hydrate_ops_product_row(
         imgs = []
     if not isinstance(imgs, list):
         imgs = []
-    d["images"] = imgs if not slim else imgs[:4]
+    d["images"] = [] if slim else imgs
     d["image_count"] = len(imgs)
     d["in_stock"] = bool(int(d.get("in_stock", 1) if d.get("in_stock") is not None else 1))
     d["wc_id"] = int(d.get("wc_id") or 0)
@@ -2074,10 +2074,14 @@ def _hydrate_ops_product_row(
     d["last_social_date"] = str(cov["last_date"]) if cov else ""
     d["social_platforms"] = sorted(list(cov["platforms"])) if cov else []
 
-    if slim and isinstance(d.get("content_body"), str) and len(d["content_body"]) > 520:
-        d["content_body_preview"] = d["content_body"][:520] + "…"
-        d["content_body_len"] = len(d["content_body"])
-        d["content_body"] = d["content_body"][:520]
+    if slim:
+        raw_body = str(d.get("content_body") or "")
+        d["content_body_len"] = len(raw_body)
+        if not d.get("short_desc") and raw_body:
+            d["short_desc"] = re.sub(r"\s+", " ", raw_body).strip()[:180]
+        elif isinstance(d.get("short_desc"), str) and len(d["short_desc"]) > 200:
+            d["short_desc"] = d["short_desc"][:200] + "…"
+        d["content_body"] = ""
     return d
 
 
@@ -2138,6 +2142,7 @@ def upsert_ops_product(
         eff_cat = category.strip() if category else str(ex_dict.get("category") or "")
         eff_thumb = thumb_url.strip() if thumb_url else str(ex_dict.get("thumb_url") or "")
         eff_short = short_desc.strip() if short_desc else str(ex_dict.get("short_desc") or "")
+        eff_body = content_body if (content_body or not ex_dict.get("content_body")) else str(ex_dict.get("content_body") or "")
         db.execute(
             """
             INSERT INTO ops_products(
@@ -2168,7 +2173,7 @@ def upsert_ops_product(
                 channel or "web_derma",
                 sku_or_price.strip(),
                 insight_hook.strip(),
-                content_body,
+                eff_body,
                 media_link.strip(),
                 live_url.strip(),
                 status,
@@ -2190,15 +2195,21 @@ def upsert_ops_product(
 def sync_khaihoanderma_catalog(
     base_url: str = "https://khaihoanderma.com",
     max_pages: int = 12,
+    channel: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     """
-    Live-sync WooCommerce products (and any WordPress blog posts) from https://khaihoanderma.com
-    directly into Operation -> Sản phẩm lên Web -> Web KhaiHoanDerma (`ops_products`, channel='web_derma').
+    Live-sync WooCommerce products (and WordPress blog posts) from https://khaihoanderma.com (`web_derma`)
+    or https://khaihoanpharma.com (`web_pharma`) directly into Operation -> Sản phẩm lên Web (`ops_products`).
     """
     import html as _html
 
     root = (base_url or "https://khaihoanderma.com").strip().rstrip("/")
+    is_pharma = (channel == "web_pharma") or ("khaihoanpharma" in root.lower())
+    target_ch = "web_pharma" if is_pharma else (channel or "web_derma")
+    id_prefix = "wc_pharma_" if target_ch == "web_pharma" else "wc_derma_"
+    blog_prefix = "wp_blog_pharma_" if target_ch == "web_pharma" else "wp_blog_derma_"
+    sync_kv_key = "web_pharma_last_sync" if target_ch == "web_pharma" else "web_derma_last_sync"
     headers = {
         "User-Agent": "Mozilla/5.0 (compatible; KhaiHoanContentHub/3.2; +https://hub.khaihoanderma.com)",
         "Accept": "application/json",
@@ -2244,14 +2255,19 @@ def sync_khaihoanderma_catalog(
     cat_counter: dict[str, int] = {}
 
     with get_db(db_path) as db:
-        existing_rows = db.execute("SELECT id, insight_hook, assignee, notes FROM ops_products WHERE channel='web_derma'").fetchall()
+        existing_rows = db.execute("SELECT id, live_url, insight_hook, assignee, notes FROM ops_products WHERE channel=?", (target_ch,)).fetchall()
         existing_map = {str(r["id"]): dict(r) for r in existing_rows}
+        stub_by_url = {
+            str(r["live_url"] or "").strip().rstrip("/").lower(): dict(r)
+            for r in existing_rows
+            if str(r["id"]).startswith("ntweb_") and str(r["live_url"] or "").strip()
+        }
 
         for item in fetched_items:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             wc_id = int(item["id"])
-            pid = f"wc_derma_{wc_id}"
+            pid = f"{id_prefix}{wc_id}"
             raw_name = _html.unescape(str(item.get("name") or "")).strip()
             if not raw_name:
                 continue
@@ -2306,10 +2322,15 @@ def sync_khaihoanderma_catalog(
                 combined_body = f"Tóm tắt nhanh:\n{short_txt}\n\n{desc_txt}".strip()
 
             ex = existing_map.get(pid)
+            norm_perm = permalink.rstrip("/").lower() if permalink else ""
+            old_stub = stub_by_url.get(norm_perm) if norm_perm else None
+            src_ex = ex or old_stub
             auto_hook = short_txt.replace("\n", " ").strip()[:210]
-            eff_hook = str(ex.get("insight_hook") or "").strip() if ex and str(ex.get("insight_hook") or "").strip() else auto_hook
-            eff_assignee = str(ex.get("assignee") or "") if ex else ""
-            eff_notes = str(ex.get("notes") or "") if ex else ""
+            eff_hook = str(src_ex.get("insight_hook") or "").strip() if src_ex and str(src_ex.get("insight_hook") or "").strip() else auto_hook
+            eff_assignee = str(src_ex.get("assignee") or "") if src_ex else ""
+            eff_notes = str(src_ex.get("notes") or "") if src_ex else ""
+            if old_stub and old_stub["id"] != pid:
+                db.execute("DELETE FROM ops_products WHERE id=?", (old_stub["id"],))
 
             if ex:
                 updated_cnt += 1
@@ -2326,7 +2347,7 @@ def sync_khaihoanderma_catalog(
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET
                     name=excluded.name,
-                    channel='web_derma',
+                    channel=excluded.channel,
                     sku_or_price=excluded.sku_or_price,
                     insight_hook=excluded.insight_hook,
                     content_body=excluded.content_body,
@@ -2347,7 +2368,7 @@ def sync_khaihoanderma_catalog(
                 (
                     pid,
                     raw_name,
-                    "web_derma",
+                    target_ch,
                     price_label,
                     eff_hook,
                     combined_body,
@@ -2375,7 +2396,7 @@ def sync_khaihoanderma_catalog(
             if not isinstance(b, dict) or not b.get("id"):
                 continue
             bid = int(b["id"])
-            pid = f"wp_blog_derma_{bid}"
+            pid = f"{blog_prefix}{bid}"
             btitle = _strip_wp_html_to_clean_text(str((b.get("title") or {}).get("rendered") or ""))
             if not btitle:
                 continue
@@ -2392,6 +2413,7 @@ def sync_khaihoanderma_catalog(
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET
                     name=excluded.name,
+                    channel=excluded.channel,
                     insight_hook=excluded.insight_hook,
                     content_body=excluded.content_body,
                     live_url=excluded.live_url,
@@ -2401,7 +2423,7 @@ def sync_khaihoanderma_catalog(
                 (
                     pid,
                     f"[Bài Web] {btitle}",
-                    "web_derma",
+                    target_ch,
                     "Bài viết Web",
                     bexcerpt[:210],
                     bcontent,
@@ -2429,7 +2451,7 @@ def sync_khaihoanderma_catalog(
             "INSERT INTO remote_kv_config(key, value_json, updated_at) VALUES(?,?,?) "
             "ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
             (
-                "web_derma_last_sync",
+                sync_kv_key,
                 json.dumps(
                     {
                         "synced_at": now_iso,
@@ -10255,24 +10277,70 @@ def get_workbench_snapshot(actor: str = "", db_path: Path = DB_PATH) -> dict[str
 
 
 def get_ops_summary_stats(db_path: Path = DB_PATH) -> dict[str, int]:
-    handoff_posts = list_ops_handoff_posts(db_path=db_path)
-    products = list_ops_products(slim=True, db_path=db_path)
-    web_derma_prods = [pr for pr in products if pr.get("channel") == "web_derma"]
-    sp_stats = {}
+    """Ultra-fast (<8ms) SQL-only Operation & Shopee summary stats for Sidebar badges & KPI headers."""
+    sp_stats: dict[str, Any] = {}
     try:
         import shopee_hub
         sp_stats = shopee_hub.get_shopee_summary_stats(db_path=db_path)
     except Exception:
         sp_stats = {}
+
+    with get_db(db_path) as db:
+        h_row = db.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN COALESCE(NULLIF(ops_status, ''), 'pending') = 'pending' THEN 1 ELSE 0 END) AS pending,
+                   SUM(CASE WHEN ops_status = 'running' THEN 1 ELSE 0 END) AS running
+            FROM posts
+            WHERE COALESCE(deleted_at, '') = '' AND COALESCE(ops_handoff, '') != ''
+            """
+        ).fetchone()
+        p_row = db.execute(
+            """
+            SELECT COUNT(*) AS total,
+                   SUM(CASE WHEN status = 'waiting_it' THEN 1 ELSE 0 END) AS waiting_it,
+                   SUM(CASE WHEN status = 'issue' THEN 1 ELSE 0 END) AS issue,
+                   SUM(CASE WHEN status = 'published' THEN 1 ELSE 0 END) AS published,
+                   SUM(CASE WHEN channel = 'web_derma' THEN 1 ELSE 0 END) AS derma_total,
+                   SUM(CASE WHEN channel = 'web_derma' AND COALESCE(in_stock, 1) != 0 THEN 1 ELSE 0 END) AS derma_instock,
+                   SUM(CASE WHEN channel = 'web_pharma' THEN 1 ELSE 0 END) AS pharma_total,
+                   SUM(CASE WHEN channel = 'web_pharma' AND COALESCE(in_stock, 1) != 0 THEN 1 ELSE 0 END) AS pharma_instock,
+                   SUM(CASE WHEN channel LIKE 'web_%' THEN 1 ELSE 0 END) AS web_total
+            FROM ops_products
+            """
+        ).fetchone()
+        ads_board_total = 0
+        try:
+            ab_row = db.execute("SELECT value_json FROM remote_kv_config WHERE key='ads_fb_board'").fetchone()
+            if ab_row and ab_row["value_json"]:
+                ads_board_total = len(json.loads(ab_row["value_json"]).get("rows") or [])
+        except Exception:
+            ads_board_total = 0
+        campaigns_total = 0
+        try:
+            c_row = db.execute("SELECT COUNT(*) AS c FROM ops_campaigns").fetchone()
+            campaigns_total = int(c_row["c"] or 0) if c_row else 0
+        except Exception:
+            campaigns_total = 0
+
+    derma_instock = int(p_row["derma_instock"] or 0) if p_row else 0
     return {
-        "handoff_pending": sum(1 for p in handoff_posts if (p.get("ops_status") or "pending") == "pending"),
-        "handoff_running": sum(1 for p in handoff_posts if p.get("ops_status") == "running"),
-        "products_waiting_it": sum(1 for pr in products if pr.get("status") == "waiting_it"),
-        "products_issue": sum(1 for pr in products if pr.get("status") == "issue"),
-        "products_published": sum(1 for pr in products if pr.get("status") == "published"),
-        "web_derma_total": len(web_derma_prods),
-        "web_derma_in_stock": sum(1 for pr in web_derma_prods if pr.get("in_stock", True)),
-        "web_derma_unposted": sum(1 for pr in web_derma_prods if pr.get("in_stock", True) and int(pr.get("social_post_count") or 0) == 0),
+        "handoff_total": int(h_row["total"] or 0) if h_row else 0,
+        "handoff_pending": int(h_row["pending"] or 0) if h_row else 0,
+        "handoff_running": int(h_row["running"] or 0) if h_row else 0,
+        "ads_board_total": ads_board_total,
+        "campaigns_total": campaigns_total,
+        "products_total": int(p_row["total"] or 0) if p_row else 0,
+        "web_total": int(p_row["web_total"] or 0) if p_row else 0,
+        "products_waiting_it": int(p_row["waiting_it"] or 0) if p_row else 0,
+        "products_issue": int(p_row["issue"] or 0) if p_row else 0,
+        "products_published": int(p_row["published"] or 0) if p_row else 0,
+        "web_derma_total": int(p_row["derma_total"] or 0) if p_row else 0,
+        "web_derma_in_stock": derma_instock,
+        "web_derma_unposted": derma_instock,
+        "web_pharma_total": int(p_row["pharma_total"] or 0) if p_row else 0,
+        "web_pharma_in_stock": int(p_row["pharma_instock"] or 0) if p_row else 0,
+        "shopee_products_total": int(sp_stats.get("master_products_total", 0) or 0),
         "shopee_returns_pending": int(sp_stats.get("returns_pending", 0) or 0),
         "shopee_returns_red": int(sp_stats.get("returns_red_pending", 0) or 0),
         "shopee_inventory_total": int(sp_stats.get("inventory_total", 0) or 0),

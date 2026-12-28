@@ -5,6 +5,9 @@
 let SHOPEE_TAB = 'products'; // 'products' | 'insights' | 'returns' | 'inventory' | 'replacements'
 let SHOPEE_CACHE = { stats: {}, master_products: [], returns: [], inventory: [], replacements: [], insights: [], shops: {} };
 let SHOPEE_FILTERS = { q: '', profile: '', handle: '', color: '', shop: '', replaceOnly: '', postStatus: '', masterId: '' };
+let _SHOPEE_CACHE_LOADED = false;
+let _SHOPEE_CACHE_TS = 0;
+let _SHOPEE_REQ_SEQ = 0;
 
 const SHOPEE_SHOP_META = {
   dermaskin86: { label: 'dermaskin86 (Chính)', cls: 'pillar-promo' },
@@ -92,11 +95,23 @@ window.openDrivePreviewModal = (url, title = 'Thư mục ảnh Google Drive') =>
   `);
 };
 
-async function renderShopeeHubPanel() {
+async function renderShopeeHubPanel(forceNetwork = false) {
   const host = $('shopeeHubHost');
   if (!host) return;
+  const mySeq = ++_SHOPEE_REQ_SEQ;
+  const activeEl = document.activeElement;
+  const wasFilterInput = activeEl && host.contains(activeEl) && activeEl.tagName === 'INPUT';
+  const prevSelStart = wasFilterInput ? activeEl.selectionStart : null;
+
   try {
-    SHOPEE_CACHE = await req('/api/shopee/overview');
+    const cacheFresh = _SHOPEE_CACHE_LOADED && !forceNetwork && (Date.now() - _SHOPEE_CACHE_TS < 45000);
+    if (!cacheFresh) {
+      const fresh = await req('/api/shopee/overview');
+      if (mySeq !== _SHOPEE_REQ_SEQ) return;
+      SHOPEE_CACHE = fresh;
+      _SHOPEE_CACHE_LOADED = true;
+      _SHOPEE_CACHE_TS = Date.now();
+    }
     const st = SHOPEE_CACHE.stats || {};
     _syncShopeeSidebarState();
 
@@ -154,6 +169,15 @@ async function renderShopeeHubPanel() {
       </div>
     `;
     refreshIcons();
+    if (wasFilterInput) {
+      const nextInp = host.querySelector('.filter-bar input.filter-select');
+      if (nextInp) {
+        nextInp.focus();
+        if (prevSelStart !== null) {
+          try { nextInp.setSelectionRange(prevSelStart, prevSelStart); } catch (_) {}
+        }
+      }
+    }
   } catch (e) {
     host.innerHTML = `<div style="padding:18px;color:#f87171;">Lỗi tải Shopee Hub: ${esc(e.message)}</div>`;
   }
@@ -650,7 +674,7 @@ window.saveShopeeMasterModal = async () => {
     });
     closeQuickModal();
     toast('✅ Đã lưu Sản phẩm gốc!');
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -683,7 +707,7 @@ window.confirmDistributeMaster = async mpId => {
     });
     closeQuickModal();
     toast(`✅ Đã đổ sang ${shop_keys.length} shop (tạo mới ${res.created_count} khung Insight)!`);
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -692,7 +716,7 @@ window.deleteShopeeMasterItem = async (mpId, name) => {
   try {
     await req(`/api/shopee/master-products/${mpId}`, { method: 'DELETE' });
     toast('Đã xóa Sản phẩm gốc');
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -703,7 +727,7 @@ window.quickUpdateShopeeReturn = async (orderSn, newStatus) => {
   try {
     await req(`/api/shopee/returns/${encodeURIComponent(orderSn)}`, { method: 'PATCH', body: JSON.stringify({ handle_status: newStatus }) });
     toast(`✅ Đã cập nhật đơn ${orderSn} -> ${newStatus}`);
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -745,7 +769,7 @@ window.saveShopeeReturnNote = async orderSn => {
     });
     closeQuickModal();
     toast('✅ Đã lưu thông tin xử lý đơn hoàn huỷ!');
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -782,7 +806,7 @@ window.saveShopeeReturnManual = async () => {
     });
     closeQuickModal();
     toast('✅ Đã thêm đơn hoàn huỷ!');
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -791,7 +815,7 @@ window.deleteShopeeReturnItem = async orderSn => {
   try {
     await req(`/api/shopee/returns/${encodeURIComponent(orderSn)}`, { method: 'DELETE' });
     toast('Đã xóa đơn');
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -848,7 +872,7 @@ window.saveShopeeReplacementModal = async () => {
     closeQuickModal();
     toast('✅ Đã đẩy vào hàng đợi Sản phẩm thay thế!');
     SHOPEE_TAB = 'replacements';
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -857,7 +881,7 @@ window.deleteShopeeReplacementItem = async repId => {
   try {
     await req(`/api/shopee/replacements/${repId}`, { method: 'DELETE' });
     toast('Đã xóa tác vụ');
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -933,7 +957,7 @@ window.saveShopeeInsightModal = async () => {
     });
     closeQuickModal();
     toast('✅ Đã lưu Insight Shopee!');
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -953,7 +977,7 @@ window.deleteShopeeInsightItem = async insId => {
   try {
     await req(`/api/shopee/insights/${insId}`, { method: 'DELETE' });
     toast('Đã xóa Insight');
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) { toast(e.message); }
 };
 
@@ -1033,7 +1057,7 @@ window.runShopeeNotionImport = async () => {
     const msg = `✅ Xong! Kéo được ${res.products || 0} SP gốc · ${res.returns || 0} hoàn huỷ · ${res.inventory || 0} kho SP · ${res.insights || 0} Insight.`;
     toast(msg);
     if ($('qmImpStatus')) $('qmImpStatus').textContent = msg + (res.errors?.length ? ' (Lỗi: ' + res.errors.join('; ') + ')' : '');
-    renderShopeeHubPanel();
+    renderShopeeHubPanel(true);
   } catch (e) {
     if ($('qmImpStatus')) $('qmImpStatus').textContent = '❌ ' + e.message;
     toast(e.message);

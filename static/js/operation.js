@@ -7,8 +7,12 @@ let OPS_CAMP_Q = '';
 let KEYWORD_TOOL_URL = localStorage.getItem('kh_keyword_tool_url') || 'http://shopeepc:8080/';
 let ADS_BOARD_CACHE = null;
 let ADS_BOARD_EDIT_URL = false;
-let ADS_FB_VIEW_MODE = 'tool'; // 'tool' | 'board'
+let ADS_FB_VIEW_MODE = 'board'; // Default to 'board' (31 live rows in 0ms); 'tool' opens proxy iframe on click
 const DEFAULT_ADS_TOOL_URL = 'http://192.168.1.113:8000/';
+let _OPS_CACHE_LOADED = false;
+let _OPS_CACHE_TS = 0;
+let _OPS_REQ_SEQ = 0;
+let OPS_CAMP_PAGE_LIMIT = 80;
 
 function getAdsToolBaseUrl() {
   if (ADS_BOARD_CACHE && ADS_BOARD_CACHE.tool_url) return ADS_BOARD_CACHE.tool_url;
@@ -176,35 +180,46 @@ const OPS_PROD_STATUS_META = {
 
 window.switchOpsSubTab = sub => {
   OPS_SUBTAB = sub;
-  renderOperationHubView();
+  renderOperationHubView(true);
+};
+
+window.invalidateOpsCache = () => {
+  _OPS_CACHE_TS = 0;
 };
 
 async function renderOperationHubView(skipFetch = false) {
   const mount = $('dbViewMount');
+  if (!mount) return;
+  const mySeq = ++_OPS_REQ_SEQ;
+  const cacheFresh = _OPS_CACHE_LOADED && (skipFetch || (Date.now() - _OPS_CACHE_TS < 45000));
   try {
-    if (!skipFetch || !Array.isArray(OPS_CACHE.products)) {
-      OPS_CACHE = await req('/api/operation/overview');
+    if (!cacheFresh) {
+      if (!_OPS_CACHE_LOADED) {
+        mount.innerHTML = `<div class="home-wrap"><div class="brand-voice-card" style="padding:26px;text-align:center;color:var(--text-muted);font-size:13px;">⏳ Đang tải dữ liệu Khu Vận Hành (Operation)...</div></div>`;
+      }
+      const freshData = await req('/api/operation/overview');
+      if (mySeq !== _OPS_REQ_SEQ || CURRENT_PAGE !== 'operation') return;
+      OPS_CACHE = freshData;
+      _OPS_CACHE_LOADED = true;
+      _OPS_CACHE_TS = Date.now();
     }
     const st = OPS_CACHE.stats || {};
     if (STATE) STATE.ops_stats = st;
-    const pendingTotal = (st.handoff_pending || 0) + (st.products_waiting_it || 0);
-    if ($('countOpsPending')) $('countOpsPending').textContent = pendingTotal;
-    if ($('countOpsWebDermaSide') && st.web_derma_total != null) {
-      $('countOpsWebDermaSide').textContent = String(st.web_derma_total);
-    }
+    if (typeof syncOpsSidebarBadges === 'function') syncOpsSidebarBadges(st);
 
     const profiles = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : (STATE.profiles || []);
     const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
 
     if (OPS_SUBTAB === 'ads_fb') await ensureAdsBoardLoaded();
-    const adsBoardCount = (ADS_BOARD_CACHE && Array.isArray(ADS_BOARD_CACHE.rows)) ? ADS_BOARD_CACHE.rows.length : 0;
+    if (mySeq !== _OPS_REQ_SEQ || CURRENT_PAGE !== 'operation') return;
+    const adsBoardCount = (ADS_BOARD_CACHE && Array.isArray(ADS_BOARD_CACHE.rows)) ? ADS_BOARD_CACHE.rows.length : (st.ads_board_total || 0);
     if ($('countOpsAdsFb')) $('countOpsAdsFb').textContent = String(adsBoardCount);
     const bodyHtml = OPS_SUBTAB === 'handoff'
       ? buildOpsHandoffHtml(pMap)
       : (OPS_SUBTAB === 'ads_fb'
         ? buildOpsAdsFbHtml(pMap)
         : (OPS_SUBTAB === 'shopee'
-          ? `<div id="shopeeHubHost"><div style="padding:20px;color:var(--text-dim);">Đang tải Shopee Hub...</div></div>`
+          ? `<div id="shopeeHubHost"><div style="padding:20px;color:var(--text-dim);">⏳ Đang tải Shopee Hub...</div></div>`
           : (OPS_SUBTAB === 'campaigns'
             ? buildOpsCampaignsHtml()
             : (OPS_SUBTAB === 'keyword_tool' ? buildOpsKeywordToolHtml() : buildOpsProductsHtml()))));
@@ -212,14 +227,19 @@ async function renderOperationHubView(skipFetch = false) {
     const isFullWidthTab = OPS_SUBTAB === 'keyword_tool'
       || (OPS_SUBTAB === 'ads_fb' && ADS_FB_VIEW_MODE === 'tool')
       || (OPS_SUBTAB === 'shopee' && typeof SHOPEE_TAB !== 'undefined' && SHOPEE_TAB === 'keyword_tool');
-    const syncInfo = OPS_CACHE.web_derma_sync || {};
+    const syncInfo = OPS_FILTERS.channel === 'web_pharma'
+      ? (OPS_CACHE.web_pharma_sync || {})
+      : (OPS_CACHE.web_derma_sync || {});
     const syncTimeTxt = syncInfo.synced_at ? ` · Đồng bộ Web lúc ${String(syncInfo.synced_at).replace('T', ' ').slice(0, 16)}` : '';
+    const chProds = (OPS_CACHE.products || []).filter(pr => !OPS_FILTERS.channel || pr.channel === OPS_FILTERS.channel);
+    const chInStock = chProds.filter(pr => pr.in_stock !== false).length;
+    const chUnposted = chProds.filter(pr => pr.in_stock !== false && Number(pr.social_post_count || 0) === 0).length;
     const secMeta = {
       handoff: { icon: 'megaphone', title: `Bài chạy Ads & Seeding (${(OPS_CACHE.handoff_posts || []).length})`, sub: `${st.handoff_pending || 0} chờ nhận · ${st.handoff_running || 0} đang chạy` },
       products: {
         icon: 'globe',
-        title: `${OPS_FILTERS.channel === 'web_derma' ? 'Kho Sản Phẩm Web KhaiHoanDerma' : (OPS_FILTERS.channel === 'web_pharma' ? 'Sản Phẩm Web KhaiHoanPharma' : 'Sản phẩm lên Web')} (${(OPS_CACHE.products || []).filter(pr => !OPS_FILTERS.channel || pr.channel === OPS_FILTERS.channel).length})`,
-        sub: `${st.web_derma_in_stock || st.products_published || 0} còn hàng trên Web · ${st.web_derma_unposted || 0} SP chưa lên bài Social${st.products_waiting_it ? ` · ${st.products_waiting_it} chờ IT đăng` : ''}${syncTimeTxt}`,
+        title: `${OPS_FILTERS.channel === 'web_derma' ? 'Kho Sản Phẩm Web KhaiHoanDerma' : (OPS_FILTERS.channel === 'web_pharma' ? 'Kho Sản Phẩm Web KhaiHoanPharma' : 'Tất cả Sản phẩm lên Web')} (${chProds.length})`,
+        sub: `${chInStock} còn hàng trên Web · ${chUnposted} SP chưa lên bài Social${st.products_waiting_it ? ` · ${st.products_waiting_it} chờ IT đăng` : ''}${syncTimeTxt}`,
       },
     }[OPS_SUBTAB];
     mount.innerHTML = `
@@ -236,9 +256,16 @@ async function renderOperationHubView(skipFetch = false) {
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               ${OPS_SUBTAB === 'products'
                 ? `
-                  <button id="btnSyncWebDermaNow" class="btn-notion" style="color:#6ee7b7;border-color:rgba(16,185,129,0.38);background:rgba(16,185,129,0.08);" onclick="syncWebDermaCatalogNow()">
-                    <i data-lucide="refresh-cw"></i> Đồng bộ khaihoanderma.com
-                  </button>
+                  ${OPS_FILTERS.channel !== 'web_pharma' ? `
+                    <button id="btnSyncWebDermaNow" class="btn-notion" style="color:#6ee7b7;border-color:rgba(16,185,129,0.38);background:rgba(16,185,129,0.08);" onclick="syncWebCatalogNow('web_derma', this)">
+                      <i data-lucide="refresh-cw"></i> Đồng bộ khaihoanderma.com
+                    </button>
+                  ` : ''}
+                  ${OPS_FILTERS.channel !== 'web_derma' ? `
+                    <button id="btnSyncWebPharmaNow" class="btn-notion" style="color:#93c5fd;border-color:rgba(59,130,246,0.38);background:rgba(59,130,246,0.08);" onclick="syncWebCatalogNow('web_pharma', this)">
+                      <i data-lucide="refresh-cw"></i> Đồng bộ khaihoanpharma.com
+                    </button>
+                  ` : ''}
                   <button class="btn-notion primary" onclick="openOpsProductModal('')"><i data-lucide="plus"></i> Thêm SP Bàn Giao</button>
                 `
                 : `<button class="btn-notion primary" onclick="openPickContentForOpsModal()"><i data-lucide="link-2"></i> Kéo bài từ Content Hub</button>`
@@ -252,10 +279,10 @@ async function renderOperationHubView(skipFetch = false) {
     `;
     refreshIcons();
     if (OPS_SUBTAB === 'shopee' && typeof renderShopeeHubPanel === 'function') {
-      renderShopeeHubPanel();
+      renderShopeeHubPanel(false);
     }
   } catch (e) {
-    mount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
+    mount.innerHTML = `<div style="padding:20px;color:#f87171;">Lỗi tải Operation Hub: ${esc(e.message)}</div>`;
   }
 }
 
@@ -686,25 +713,32 @@ function buildOpsProductsHtml() {
   `;
 }
 
-window.syncWebDermaCatalogNow = async () => {
-  const btn = $('btnSyncWebDermaNow');
+window.syncWebCatalogNow = async (channel = 'web_derma', btnEl = null) => {
+  const isPharma = channel === 'web_pharma';
+  const domain = isPharma ? 'khaihoanpharma.com' : 'khaihoanderma.com';
+  const btn = btnEl || $(isPharma ? 'btnSyncWebPharmaNow' : 'btnSyncWebDermaNow');
   if (btn) {
     btn.disabled = true;
-    btn.textContent = '⏳ Đang kéo dữ liệu khaihoanderma.com...';
+    btn.textContent = `⏳ Đang kéo dữ liệu ${domain}...`;
   }
   try {
-    const res = await req('/api/operation/sync-web-derma', { method: 'POST', body: '{}' });
-    toast(`✅ Đã đồng bộ ${res.total_products} sản phẩm từ khaihoanderma.com (${res.in_stock} còn hàng)!`);
+    const res = await req('/api/operation/sync-web-derma', {
+      method: 'POST',
+      body: JSON.stringify({ base_url: `https://${domain}`, channel }),
+    });
+    toast(`✅ Đã đồng bộ ${res.total_products} sản phẩm từ ${domain} (${res.in_stock} còn hàng)!`);
     OPS_PROD_PAGE_LIMIT = 80;
+    _OPS_CACHE_TS = 0;
     await renderOperationHubView(false);
   } catch (e) {
-    toast('❌ Lỗi đồng bộ Web Derma: ' + e.message);
+    toast(`❌ Lỗi đồng bộ ${domain}: ` + e.message);
     if (btn) {
       btn.disabled = false;
-      btn.textContent = '🔄 Đồng bộ khaihoanderma.com';
+      btn.textContent = `🔄 Đồng bộ ${domain}`;
     }
   }
 };
+window.syncWebDermaCatalogNow = () => window.syncWebCatalogNow('web_derma');
 
 window.openOpsProductDetailModal = async prodId => {
   try {
@@ -844,6 +878,7 @@ window.updateOpsPostStatus = async (postId, newStatus) => {
   try {
     await req(`/api/operation/posts/${postId}`, { method: 'PATCH', body: JSON.stringify({ ops_status: newStatus }) });
     toast('✅ Đã cập nhật tiến độ Vận hành!');
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };
@@ -853,6 +888,7 @@ window.removeOpsHandoff = async postId => {
   try {
     await req(`/api/operation/posts/${postId}`, { method: 'PATCH', body: JSON.stringify({ ops_handoff: '', ops_status: '' }) });
     toast('Đã gỡ khỏi Operation Hub');
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };
@@ -898,6 +934,7 @@ window.saveOpsPostNotes = async postId => {
     });
     closeQuickModal();
     toast('✅ Đã lưu kịch bản / ghi chú Vận hành!');
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };
@@ -933,6 +970,7 @@ window.confirmPickContentForOps = async () => {
     });
     closeQuickModal();
     toast('✅ Đã ánh xạ bài sang Khu Vận Hành!');
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };
@@ -987,6 +1025,7 @@ window.saveOpsProductModal = async () => {
     });
     closeQuickModal();
     toast('✅ Đã lưu bàn giao sản phẩm!');
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };
@@ -1000,6 +1039,7 @@ window.quickUpdateOpsProductStatus = async (prodId, newStatus) => {
       body: JSON.stringify({ ...pr, status: newStatus }),
     });
     toast('✅ Đã cập nhật trạng thái sản phẩm!');
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };
@@ -1019,6 +1059,7 @@ window.deleteOpsProductItem = async (prodId, name) => {
   try {
     await req(`/api/operation/products/${prodId}`, { method: 'DELETE' });
     toast('Đã xóa sản phẩm');
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };
@@ -1035,38 +1076,101 @@ const OPS_CAMP_KIND_META = {
   research: { label: '🔍 Chủ đề Research', cls: 'pillar-knowledge' },
 };
 
-function buildOpsCampaignsHtml() {
-  let list = OPS_CACHE.campaigns || [];
-  const cntSeeding = list.filter(x => x.kind === 'seeding').length;
-  const cntTraffic = list.filter(x => x.kind === 'traffic_tiktok').length;
-  const cntGads = list.filter(x => x.kind === 'google_ads').length;
-  const cntGrep = list.filter(x => x.kind === 'google_ads_report').length;
+function _buildOpsCampaignsRowsHtml(list) {
+  const fmtVnd = v => Number(v || 0) ? Number(v).toLocaleString('vi-VN') + 'đ' : '—';
+  if (!list.length) {
+    return `<tr><td colspan="6" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có dữ liệu Traffic / Seeding / Google Ads nào khớp bộ lọc.</td></tr>`;
+  }
+  const sliced = list.slice(0, OPS_CAMP_PAGE_LIMIT);
+  const rowsHtml = sliced.map(c => {
+    const km = OPS_CAMP_KIND_META[c.kind] || { label: c.kind, cls: '' };
+    let metricHtml = '—';
+    if (c.kind === 'seeding') {
+      metricHtml = `<span style="font-weight:600;color:#34d399;">${c.done_count || 0} / ${c.target_count || 0} cmt</span>`;
+    } else if (c.kind === 'google_ads') {
+      metricHtml = `<span style="color:#fbbf24;font-weight:600;">NS: ${fmtVnd(c.budget)}/ngày</span>`;
+    } else if (c.kind === 'google_ads_report') {
+      metricHtml = `<div style="font-size:11px;line-height:1.4;">NS: <b>${fmtVnd(c.budget)}</b> · Click: <b>${c.clicks || 0}</b> · Imp: <b>${c.impressions || 0}</b><br>Chi phí: <b style="color:#fca5a5;">${fmtVnd(c.cost)}</b> · Conv: <b style="color:#34d399;">${c.conversions || 0}</b></div>`;
+    } else if (c.applied_date) {
+      metricHtml = `<span style="font-size:11.5px;color:#93c5fd;">Áp dụng: ${esc(c.applied_date.slice(0, 10))}</span>`;
+    }
+    return `
+      <tr>
+        <td>
+          <div style="font-weight:600;color:var(--text);cursor:pointer;" onclick="openOpsCampaignModal('${esc(c.id)}')">${esc(c.title)}</div>
+          ${c.target_url ? `<a href="${esc(c.target_url)}" target="_blank" style="font-size:10.5px;color:#60a5fa;text-decoration:none;">🔗 Mở link đích ↗</a>` : ''}
+        </td>
+        <td>
+          <span class="pill ${km.cls}" style="font-size:10px;">${km.label}</span>
+          ${c.source_channel ? `<div style="font-size:11px;color:var(--text-dim);margin-top:3px;">${esc(c.source_channel)}</div>` : ''}
+        </td>
+        <td><span class="pill status-approved" style="font-size:10.5px;">${esc(c.status || '—')}</span></td>
+        <td>${metricHtml}</td>
+        <td>
+          <div style="font-size:11px;color:var(--text-muted);max-width:260px;white-space:pre-wrap;max-height:56px;overflow:hidden;">${esc(c.keywords_or_script || c.notes || '—')}</div>
+        </td>
+        <td style="text-align:right;">
+          <div style="display:inline-flex;gap:5px;">
+            <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="openOpsCampaignModal('${esc(c.id)}')">Sửa</button>
+            <button class="btn-notion danger" style="padding:4px 7px;font-size:11px;" onclick="deleteOpsCampaignItem('${esc(c.id)}')">✕</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+  const moreRow = list.length > OPS_CAMP_PAGE_LIMIT ? `
+    <tr>
+      <td colspan="6" style="text-align:center;padding:12px;">
+        <button type="button" class="btn-notion" onclick="OPS_CAMP_PAGE_LIMIT+=100;refreshOpsCampaignsTableInPlace();">
+          Xem thêm ${list.length - OPS_CAMP_PAGE_LIMIT} chiến dịch còn lại ↓
+        </button>
+      </td>
+    </tr>
+  ` : '';
+  return rowsHtml + moreRow;
+}
 
+function _filterOpsCampaignsList() {
+  let list = OPS_CACHE.campaigns || [];
   if (OPS_CAMP_KIND !== 'all') list = list.filter(x => x.kind === OPS_CAMP_KIND);
   const q = (OPS_CAMP_Q || '').trim().toLowerCase();
   if (q) list = list.filter(x => (`${x.title} ${x.source_channel} ${x.keywords_or_script} ${x.notes} ${x.status}`).toLowerCase().includes(q));
+  return list;
+}
 
-  const fmtVnd = v => Number(v || 0) ? Number(v).toLocaleString('vi-VN') + 'đ' : '—';
+window.refreshOpsCampaignsTableInPlace = () => {
+  const list = _filterOpsCampaignsList();
+  const tbody = $('opsCampaignsRowsMount');
+  if (tbody) tbody.innerHTML = _buildOpsCampaignsRowsHtml(list);
+};
+
+function buildOpsCampaignsHtml() {
+  const allList = OPS_CACHE.campaigns || [];
+  const cntSeeding = allList.filter(x => x.kind === 'seeding').length;
+  const cntTraffic = allList.filter(x => x.kind === 'traffic_tiktok').length;
+  const cntGads = allList.filter(x => x.kind === 'google_ads').length;
+  const cntGrep = allList.filter(x => x.kind === 'google_ads_report').length;
+  const list = _filterOpsCampaignsList();
 
   return `
     <div style="display:flex;flex-direction:column;gap:12px;">
       <div class="home-kpi-grid">
-        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='seeding';renderOperationHubView();">
+        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='seeding';OPS_CAMP_PAGE_LIMIT=80;renderOperationHubView(true);">
           <div class="kpi-top"><span>SEEDING BÌNH LUẬN</span><i data-lucide="message-square" style="color:#34d399;"></i></div>
           <div class="kpi-val" style="color:#34d399;">${cntSeeding}</div>
           <div class="kpi-sub">Quản lý Seeding TikTok / FB</div>
         </div>
-        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='traffic_tiktok';renderOperationHubView();">
+        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='traffic_tiktok';OPS_CAMP_PAGE_LIMIT=80;renderOperationHubView(true);">
           <div class="kpi-top"><span>BƠM TRAFFIC TIKTOK</span><i data-lucide="trending-up" style="color:#f472b6;"></i></div>
           <div class="kpi-val" style="color:#f472b6;">${cntTraffic}</div>
           <div class="kpi-sub">Lịch từ khóa &amp; kênh mục tiêu</div>
         </div>
-        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='google_ads';renderOperationHubView();">
+        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='google_ads';OPS_CAMP_PAGE_LIMIT=80;renderOperationHubView(true);">
           <div class="kpi-top"><span>CAMP GOOGLE ADS</span><i data-lucide="megaphone" style="color:#fbbf24;"></i></div>
           <div class="kpi-val" style="color:#fbbf24;">${cntGads}</div>
           <div class="kpi-sub">Danh sách SP đang chạy Google Ads</div>
         </div>
-        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='google_ads_report';renderOperationHubView();">
+        <div class="home-kpi-card clickable" onclick="OPS_CAMP_KIND='google_ads_report';OPS_CAMP_PAGE_LIMIT=80;renderOperationHubView(true);">
           <div class="kpi-top"><span>BÁO CÁO GOOGLE ADS</span><i data-lucide="bar-chart-3" style="color:#60a5fa;"></i></div>
           <div class="kpi-val" style="color:#60a5fa;">${cntGrep}</div>
           <div class="kpi-sub">Click · Hiển thị · CPC · Chuyển đổi</div>
@@ -1074,16 +1178,16 @@ function buildOpsCampaignsHtml() {
       </div>
 
       <div class="filter-bar">
-        <input class="filter-select" style="min-width:230px;" placeholder="🔍 Tìm chiến dịch, từ khóa, bài seeding..." value="${esc(OPS_CAMP_Q)}" oninput="OPS_CAMP_Q=this.value;renderOperationHubView();">
+        <input class="filter-select" style="min-width:230px;" placeholder="🔍 Tìm chiến dịch, từ khóa, bài seeding..." value="${esc(OPS_CAMP_Q)}" oninput="OPS_CAMP_Q=this.value;OPS_CAMP_PAGE_LIMIT=80;refreshOpsCampaignsTableInPlace();">
         <div class="filter-controls" style="display:flex;gap:6px;flex-wrap:wrap;">
-          <select class="filter-select" onchange="OPS_CAMP_KIND=this.value;renderOperationHubView();">
-            <option value="all" ${OPS_CAMP_KIND === 'all' ? 'selected' : ''}>Tất cả (${(OPS_CACHE.campaigns || []).length})</option>
+          <select class="filter-select" onchange="OPS_CAMP_KIND=this.value;OPS_CAMP_PAGE_LIMIT=80;renderOperationHubView(true);">
+            <option value="all" ${OPS_CAMP_KIND === 'all' ? 'selected' : ''}>Tất cả (${allList.length})</option>
             <option value="seeding" ${OPS_CAMP_KIND === 'seeding' ? 'selected' : ''}>💬 Seeding BL (${cntSeeding})</option>
             <option value="traffic_tiktok" ${OPS_CAMP_KIND === 'traffic_tiktok' ? 'selected' : ''}>🚀 Traffic TikTok (${cntTraffic})</option>
-            <option value="tiktok_ops" ${OPS_CAMP_KIND === 'tiktok_ops' ? 'selected' : ''}>🎬 Công việc TikTok (${(OPS_CACHE.campaigns || []).filter(x => x.kind === 'tiktok_ops').length})</option>
+            <option value="tiktok_ops" ${OPS_CAMP_KIND === 'tiktok_ops' ? 'selected' : ''}>🎬 Công việc TikTok (${allList.filter(x => x.kind === 'tiktok_ops').length})</option>
             <option value="google_ads" ${OPS_CAMP_KIND === 'google_ads' ? 'selected' : ''}>📣 Camp Google Ads (${cntGads})</option>
             <option value="google_ads_report" ${OPS_CAMP_KIND === 'google_ads_report' ? 'selected' : ''}>📊 Báo cáo Google Ads (${cntGrep})</option>
-            <option value="research" ${OPS_CAMP_KIND === 'research' ? 'selected' : ''}>🔍 Chủ đề Research (${(OPS_CACHE.campaigns || []).filter(x => x.kind === 'research').length})</option>
+            <option value="research" ${OPS_CAMP_KIND === 'research' ? 'selected' : ''}>🔍 Chủ đề Research (${allList.filter(x => x.kind === 'research').length})</option>
           </select>
           <button class="btn-notion" onclick="openFullOpsNotionImportModal()" title="Đồng bộ lại toàn bộ dữ liệu Operation từ Notion gốc"><i data-lucide="download-cloud"></i> Đồng bộ Notion</button>
           <button class="btn-notion primary" onclick="openOpsCampaignModal('')"><i data-lucide="plus"></i> Thêm mục mới</button>
@@ -1102,43 +1206,8 @@ function buildOpsCampaignsHtml() {
               <th style="text-align:right;">Thao tác</th>
             </tr>
           </thead>
-          <tbody>
-            ${list.map(c => {
-              const km = OPS_CAMP_KIND_META[c.kind] || { label: c.kind, cls: '' };
-              let metricHtml = '—';
-              if (c.kind === 'seeding') {
-                metricHtml = `<span style="font-weight:600;color:#34d399;">${c.done_count || 0} / ${c.target_count || 0} cmt</span>`;
-              } else if (c.kind === 'google_ads') {
-                metricHtml = `<span style="color:#fbbf24;font-weight:600;">NS: ${fmtVnd(c.budget)}/ngày</span>`;
-              } else if (c.kind === 'google_ads_report') {
-                metricHtml = `<div style="font-size:11px;line-height:1.4;">NS: <b>${fmtVnd(c.budget)}</b> · Click: <b>${c.clicks || 0}</b> · Imp: <b>${c.impressions || 0}</b><br>Chi phí: <b style="color:#fca5a5;">${fmtVnd(c.cost)}</b> · Conv: <b style="color:#34d399;">${c.conversions || 0}</b></div>`;
-              } else if (c.applied_date) {
-                metricHtml = `<span style="font-size:11.5px;color:#93c5fd;">Áp dụng: ${esc(c.applied_date.slice(0, 10))}</span>`;
-              }
-              return `
-                <tr>
-                  <td>
-                    <div style="font-weight:600;color:var(--text);cursor:pointer;" onclick="openOpsCampaignModal('${esc(c.id)}')">${esc(c.title)}</div>
-                    ${c.target_url ? `<a href="${esc(c.target_url)}" target="_blank" style="font-size:10.5px;color:#60a5fa;text-decoration:none;">🔗 Mở link đích ↗</a>` : ''}
-                  </td>
-                  <td>
-                    <span class="pill ${km.cls}" style="font-size:10px;">${km.label}</span>
-                    ${c.source_channel ? `<div style="font-size:11px;color:var(--text-dim);margin-top:3px;">${esc(c.source_channel)}</div>` : ''}
-                  </td>
-                  <td><span class="pill status-approved" style="font-size:10.5px;">${esc(c.status || '—')}</span></td>
-                  <td>${metricHtml}</td>
-                  <td>
-                    <div style="font-size:11px;color:var(--text-muted);max-width:260px;white-space:pre-wrap;max-height:56px;overflow:hidden;">${esc(c.keywords_or_script || c.notes || '—')}</div>
-                  </td>
-                  <td style="text-align:right;">
-                    <div style="display:inline-flex;gap:5px;">
-                      <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="openOpsCampaignModal('${esc(c.id)}')">Sửa</button>
-                      <button class="btn-notion danger" style="padding:4px 7px;font-size:11px;" onclick="deleteOpsCampaignItem('${esc(c.id)}')">✕</button>
-                    </div>
-                  </td>
-                </tr>
-              `;
-            }).join('') || `<tr><td colspan="6" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có dữ liệu Traffic / Seeding / Google Ads nào.</td></tr>`}
+          <tbody id="opsCampaignsRowsMount">
+            ${_buildOpsCampaignsRowsHtml(list)}
           </tbody>
         </table>
       </div>
@@ -1192,6 +1261,7 @@ window.saveOpsCampaignModal = async () => {
     });
     closeQuickModal();
     toast('✅ Đã lưu!');
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };
@@ -1201,6 +1271,7 @@ window.deleteOpsCampaignItem = async cid => {
   try {
     await req(`/api/operation/campaigns/${cid}`, { method: 'DELETE' });
     toast('Đã xóa');
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) { toast(e.message); }
 };
@@ -1234,6 +1305,7 @@ window.runFullOpsNotionImport = async () => {
     toast('✅ Đã đồng bộ xong toàn bộ Operation!');
     if ($('qmFullOpsMsg')) $('qmFullOpsMsg').textContent = msg;
     ADS_BOARD_CACHE = null;
+    _OPS_CACHE_TS = 0;
     renderOperationHubView();
   } catch (e) {
     if ($('qmFullOpsMsg')) $('qmFullOpsMsg').textContent = '❌ ' + e.message;

@@ -301,7 +301,8 @@ const $ = id => document.getElementById(id);
       es.addEventListener('message_created', () => scheduleSseReload(1200));
       es.addEventListener('dev_updated', () => scheduleSseReload(1200));
       es.addEventListener('operation_updated', () => {
-        if (CURRENT_USER && CURRENT_PAGE === 'operation') renderOperationHubView();
+        if (typeof invalidateOpsCache === 'function') invalidateOpsCache();
+        if (CURRENT_USER && CURRENT_PAGE === 'operation') renderOperationHubView(false);
         if (CURRENT_USER && CURRENT_PAGE === 'shopee' && typeof renderShopeeWorkspaceView === 'function') renderShopeeWorkspaceView();
       });
       es.addEventListener('devices_updated', () => {
@@ -840,22 +841,40 @@ const $ = id => document.getElementById(id);
         }).join('');
       }
 
-      // Render Operation Sidebar Channels (Web only — Shopee has its own unified tree)
+      // Render Operation Sidebar Channels & Live Badges (Web + Ads + Campaigns + Shopee)
+      window.syncOpsSidebarBadges = (stObj) => {
+        const st = stObj || (STATE && STATE.ops_stats) || {};
+        const setTxt = (id, val) => { const el = $(id); if (el && val != null) el.textContent = String(val); };
+        setTxt('countOpsPending', st.handoff_total != null ? st.handoff_total : ((st.handoff_pending || 0) + (st.products_waiting_it || 0)));
+        setTxt('countOpsAdsFb', st.ads_board_total != null ? st.ads_board_total : 0);
+        setTxt('countOpsCampaigns', st.campaigns_total != null ? st.campaigns_total : 0);
+        setTxt('countOpsWebAll', st.web_total != null ? st.web_total : 0);
+        setTxt('countOpsWebDermaSide', st.web_derma_total != null ? st.web_derma_total : 0);
+        setTxt('countOpsWebPharmaSide', st.web_pharma_total != null ? st.web_pharma_total : 0);
+        setTxt('countShopeeReturnsPending', st.shopee_returns_pending != null ? st.shopee_returns_pending : 0);
+        setTxt('countSpReturns', st.shopee_returns_pending != null ? st.shopee_returns_pending : 0);
+        setTxt('countSpProducts', st.shopee_products_total != null ? st.shopee_products_total : 0);
+        setTxt('countSpInsights', st.shopee_insights_total != null ? st.shopee_insights_total : 0);
+        setTxt('countSpInventory', st.shopee_inventory_total != null ? st.shopee_inventory_total : 0);
+        setTxt('countSpReplacements', st.shopee_replacements_queued != null ? st.shopee_replacements_queued : 0);
+      };
+
       if ($('sidebarOpsChannelsList') && typeof OPS_CHANNEL_META !== 'undefined') {
         const curSub = typeof OPS_SUBTAB !== 'undefined' ? OPS_SUBTAB : 'handoff';
         const curCh = typeof OPS_FILTERS !== 'undefined' ? OPS_FILTERS.channel : '';
+        const st = (STATE && STATE.ops_stats) || {};
         if ($('opsNavHandoffAll')) $('opsNavHandoffAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'handoff');
         if ($('opsNavAdsFb')) $('opsNavAdsFb').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'ads_fb');
         if ($('opsNavCampaigns')) $('opsNavCampaigns').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'campaigns');
         if ($('opsNavKeywordTool')) $('opsNavKeywordTool').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'keyword_tool');
-        if ($('opsNavProductsAll')) $('opsNavProductsAll').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'products' && !curCh);
-        if ($('countOpsShopeeBadge') && STATE.ops_stats) $('countOpsShopeeBadge').textContent = STATE.ops_stats.shopee_returns_pending || 0;
+        if ($('opsNavWebAllLeaf')) $('opsNavWebAllLeaf').classList.toggle('active', CURRENT_PAGE === 'operation' && curSub === 'products' && !curCh);
         const webChannels = Object.entries(OPS_CHANNEL_META).filter(([k]) => k.startsWith('web_'));
         $('sidebarOpsChannelsList').innerHTML = webChannels.map(([chKey, meta]) => {
           const act = CURRENT_PAGE === 'operation' && curSub === 'products' && curCh === chKey;
-          const cntBadge = (chKey === 'web_derma' && STATE.ops_stats && STATE.ops_stats.web_derma_total != null)
-            ? `<span class="count" id="countOpsWebDermaSide" style="color:#6ee7b7;">${STATE.ops_stats.web_derma_total}</span>`
-            : (chKey === 'web_derma' ? `<span class="count" id="countOpsWebDermaSide" style="color:#6ee7b7;"></span>` : '');
+          const cntVal = chKey === 'web_derma' ? st.web_derma_total : (chKey === 'web_pharma' ? st.web_pharma_total : null);
+          const cntId = chKey === 'web_derma' ? 'countOpsWebDermaSide' : (chKey === 'web_pharma' ? 'countOpsWebPharmaSide' : '');
+          const cntColor = chKey === 'web_derma' ? '#6ee7b7' : '#93c5fd';
+          const cntBadge = cntId ? `<span class="count" id="${cntId}" style="color:${cntColor};">${cntVal != null ? cntVal : ''}</span>` : '';
           return `
             <div class="nav-item ${act ? 'active' : ''}" style="padding:5px 8px;font-size:12px;" onclick="selectOpsNav('products', '', '${esc(chKey)}')">
               <i data-lucide="globe" style="width:13px;height:13px;"></i>
@@ -864,6 +883,7 @@ const $ = id => document.getElementById(id);
             </div>
           `;
         }).join('');
+        window.syncOpsSidebarBadges(st);
       }
 
       // Render Support Sidebar (Notes / Admin)

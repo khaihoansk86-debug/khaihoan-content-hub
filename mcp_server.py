@@ -3572,25 +3572,47 @@ async def api_operation_overview(request):
     products = hub.list_ops_products(slim=True)
     campaigns = ops_notion_bridge.list_ops_campaigns()
     last_web_sync = {}
+    last_pharma_sync = {}
+    pickable: list[dict[str, Any]] = []
     try:
         with hub.get_db() as db:
-            row = db.execute("SELECT value_json FROM remote_kv_config WHERE key='web_derma_last_sync'").fetchone()
-            if row and row["value_json"]:
-                last_web_sync = json.loads(row["value_json"])
+            for k_sync, target_d in (("web_derma_last_sync", "derma"), ("web_pharma_last_sync", "pharma")):
+                row = db.execute("SELECT value_json FROM remote_kv_config WHERE key=?", (k_sync,)).fetchone()
+                if row and row["value_json"]:
+                    if target_d == "derma":
+                        last_web_sync = json.loads(row["value_json"])
+                    else:
+                        last_pharma_sync = json.loads(row["value_json"])
+            pk_rows = db.execute(
+                """
+                SELECT id, ref_code, profile_id, platform, title, substr(caption, 1, 90) AS caption, post_url
+                FROM posts
+                WHERE COALESCE(deleted_at, '') = ''
+                  AND COALESCE(ops_handoff, '') = ''
+                  AND status IN ('approved', 'filled', 'posted')
+                ORDER BY updated_at DESC LIMIT 50
+                """
+            ).fetchall()
+            pickable = [dict(r) for r in pk_rows]
     except Exception:
-        last_web_sync = {}
-    # Also return approved/posted posts not yet handed off so team can pick them in 1 click
-    pickable = [
-        p for p in hub.list_posts()
-        if not (p.get("ops_handoff") or "") and p.get("status") in ("approved", "filled", "posted")
-    ]
+        pass
+    stats = hub.get_ops_summary_stats()
+    stats["web_derma_unposted"] = sum(
+        1 for pr in products
+        if pr.get("channel") == "web_derma" and pr.get("in_stock", True) and int(pr.get("social_post_count") or 0) == 0
+    )
+    stats["web_pharma_unposted"] = sum(
+        1 for pr in products
+        if pr.get("channel") == "web_pharma" and pr.get("in_stock", True) and int(pr.get("social_post_count") or 0) == 0
+    )
     return JSONResponse({
         "handoff_posts": handoff_posts,
         "products": products,
         "campaigns": campaigns,
-        "pickable_posts": pickable[:50],
-        "stats": hub.get_ops_summary_stats(),
+        "pickable_posts": pickable,
+        "stats": stats,
         "web_derma_sync": last_web_sync,
+        "web_pharma_sync": last_pharma_sync,
     })
 
 
@@ -3809,7 +3831,10 @@ async def api_operation_sync_web_derma(request):
         except Exception:
             body = {}
         base_u = str((body or {}).get("base_url") or "https://khaihoanderma.com").strip()
-        res = await asyncio.to_thread(hub.sync_khaihoanderma_catalog, base_u)
+        ch_u = str((body or {}).get("channel") or "").strip()
+        if ch_u == "web_pharma" and "khaihoanderma.com" in base_u:
+            base_u = "https://khaihoanpharma.com"
+        res = await asyncio.to_thread(hub.sync_khaihoanderma_catalog, base_u, 12, ch_u)
         hub.log_activity(
             user["display_name"],
             "ops_sync_web_derma",
@@ -7592,13 +7617,23 @@ async def api_proxy_ads_tool(request):
         ]))
         last_err = None
         for base in bases:
+            parsed_b = urllib.parse.urlparse(base)
+            b_host = parsed_b.hostname or ""
+            b_port = parsed_b.port or (443 if parsed_b.scheme == "https" else 80)
+            if b_host:
+                try:
+                    with socket.create_connection((b_host, b_port), timeout=1.2):
+                        pass
+                except Exception as probe_exc:
+                    last_err = probe_exc
+                    continue
             url = f"{base}{suffix}"
             headers = {"Accept": request.headers.get("accept", "*/*")}
             if req_ct:
                 headers["Content-Type"] = req_ct
             r = urllib.request.Request(url, data=req_body, headers=headers, method=method)
             try:
-                with urllib.request.urlopen(r, timeout=60) as resp:
+                with urllib.request.urlopen(r, timeout=18) as resp:
                     raw = resp.read()
                     ct = resp.headers.get("Content-Type", "application/octet-stream")
                     cd = resp.headers.get("Content-Disposition", "")
