@@ -19,6 +19,7 @@ import random
 import re
 import sqlite3
 import subprocess
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -614,10 +615,91 @@ def _init_db_schema_once(conn: sqlite3.Connection) -> None:
     _backfill_ops_product_codes(conn)
 
 
+_DB_INIT_LOCK = threading.Lock()
+_DB_TLS = threading.local()
+
+
 @contextlib.contextmanager
 def get_db(db_path: Path = DB_PATH):
     db_path.parent.mkdir(parents=True, exist_ok=True)
     db_key = str(db_path.resolve())
+    default_key = str(DB_PATH.resolve())
+
+    # Fast path: reuse thread-local persistent WAL connection + deferred transaction for production DB_PATH
+    # (Eliminates ~45ms/call connect+close & ~4.5ms/query autocommit lock RPCs on Docker Windows bind mounts)
+    if db_key == default_key:
+        conns: dict[str, sqlite3.Connection] = getattr(_DB_TLS, "conns", None)
+        depths: dict[str, int] = getattr(_DB_TLS, "depths", None)
+        if conns is None:
+            conns = {}
+            _DB_TLS.conns = conns
+        if depths is None:
+            depths = {}
+            _DB_TLS.depths = depths
+
+        with _DB_INIT_LOCK:
+            need_schema = (db_key not in _INITIALIZED_DB_PATHS) or (not db_path.exists()) or (db_path.stat().st_size == 0)
+            if need_schema:
+                init_conn = sqlite3.connect(str(db_path), timeout=30.0)
+                init_conn.row_factory = sqlite3.Row
+                try:
+                    init_conn.execute("PRAGMA busy_timeout=15000")
+                    init_conn.execute("PRAGMA journal_mode=WAL")
+                    init_conn.execute("PRAGMA synchronous=NORMAL")
+                    _init_db_schema_once(init_conn)
+                    init_conn.commit()
+                    _INITIALIZED_DB_PATHS.add(db_key)
+                finally:
+                    init_conn.close()
+                for stale_c in list(conns.values()):
+                    try:
+                        stale_c.close()
+                    except Exception:
+                        pass
+                conns.clear()
+                depths.clear()
+
+        conn = conns.get(db_key)
+        if conn is None:
+            conn = sqlite3.connect(str(db_path), timeout=30.0, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=15000")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute("PRAGMA cache_size=-16000")
+            conn.execute("PRAGMA temp_store=MEMORY")
+            conns[db_key] = conn
+
+        cur_depth = depths.get(db_key, 0)
+        depths[db_key] = cur_depth + 1
+        sp_name = f"sp_hub_{cur_depth}"
+        try:
+            if cur_depth == 0:
+                if not conn.in_transaction:
+                    conn.execute("BEGIN")
+            else:
+                conn.execute(f"SAVEPOINT {sp_name}")
+            yield conn
+            if cur_depth == 0:
+                if conn.in_transaction:
+                    conn.execute("COMMIT")
+            else:
+                if conn.in_transaction:
+                    conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+        except Exception:
+            try:
+                if cur_depth == 0:
+                    if conn.in_transaction:
+                        conn.execute("ROLLBACK")
+                elif conn.in_transaction:
+                    conn.execute(f"ROLLBACK TO SAVEPOINT {sp_name}")
+                    conn.execute(f"RELEASE SAVEPOINT {sp_name}")
+            except Exception:
+                pass
+            raise
+        finally:
+            depths[db_key] = cur_depth
+        return
+
     conn = sqlite3.connect(str(db_path), timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=15000")
@@ -2096,7 +2178,8 @@ def _build_product_social_coverage_index(db: sqlite3.Connection) -> tuple[dict[s
     try:
         rows = db.execute(
             "SELECT id, ref_code, platform, status, scheduled_date, caption, platform_meta_json "
-            "FROM posts WHERE (deleted_at IS NULL OR deleted_at = '')"
+            "FROM posts WHERE (deleted_at IS NULL OR deleted_at = '') "
+            "AND (caption LIKE '%khaihoan%' OR platform_meta_json LIKE '%web_product%' OR platform_meta_json LIKE '%khaihoan%')"
         ).fetchall()
     except Exception:
         return by_prod_id, by_url
@@ -2139,23 +2222,27 @@ def _hydrate_ops_product_row(
     slim: bool = False,
 ) -> dict[str, Any]:
     d = dict(row)
-    raw_imgs = d.pop("images_json", "[]") or "[]"
-    try:
-        imgs = json.loads(raw_imgs) if isinstance(raw_imgs, str) else (raw_imgs or [])
-    except Exception:
-        imgs = []
-    if not isinstance(imgs, list):
-        imgs = []
-    d["images"] = [] if slim else imgs
-    d["image_count"] = len(imgs)
+    pre_img_cnt = d.get("image_count")
+    raw_imgs = d.pop("images_json", None)
+    if raw_imgs is not None:
+        try:
+            imgs = json.loads(raw_imgs or "[]") if isinstance(raw_imgs, str) else (raw_imgs or [])
+        except Exception:
+            imgs = []
+        if not isinstance(imgs, list):
+            imgs = []
+        d["images"] = [] if slim else imgs
+        d["image_count"] = len(imgs)
+        if not d.get("thumb_url") and imgs and isinstance(imgs[0], dict):
+            d["thumb_url"] = str(imgs[0].get("thumb") or imgs[0].get("src") or "")
+    else:
+        d["image_count"] = int(pre_img_cnt or 0)
     d["in_stock"] = bool(int(d.get("in_stock", 1) if d.get("in_stock") is not None else 1))
     d["wc_id"] = int(d.get("wc_id") or 0)
     if not str(d.get("ref_code") or "").strip():
         d["ref_code"] = _compute_ops_product_code(str(d.get("channel") or "web_derma"), str(d.get("id") or ""), d["wc_id"], 1)
     d["price_vnd"] = int(d.get("price_vnd") or 0)
     d["regular_price_vnd"] = int(d.get("regular_price_vnd") or 0)
-    if not d.get("thumb_url") and imgs and isinstance(imgs[0], dict):
-        d["thumb_url"] = str(imgs[0].get("thumb") or imgs[0].get("src") or "")
 
     cov = None
     if by_prod_id and d.get("id") in by_prod_id:
@@ -2171,12 +2258,15 @@ def _hydrate_ops_product_row(
     if slim:
         for drop_k in ("notes", "created_by", "synced_at", "assignee", "regular_price_vnd"):
             d.pop(drop_k, None)
-        raw_body = str(d.get("content_body") or "")
-        d["content_body_len"] = len(raw_body)
-        if not d.get("short_desc") and raw_body:
-            d["short_desc"] = re.sub(r"\s+", " ", raw_body).strip()[:140]
-        elif isinstance(d.get("short_desc"), str) and len(d["short_desc"]) > 150:
-            d["short_desc"] = d["short_desc"][:150] + "…"
+        if "content_body_len" not in d:
+            raw_body = str(d.get("content_body") or "")
+            d["content_body_len"] = len(raw_body)
+            if not d.get("short_desc") and raw_body:
+                d["short_desc"] = re.sub(r"\s+", " ", raw_body).strip()[:140]
+        if isinstance(d.get("short_desc"), str):
+            d["short_desc"] = re.sub(r"\s+", " ", d["short_desc"]).strip()
+            if len(d["short_desc"]) > 150:
+                d["short_desc"] = d["short_desc"][:150] + "…"
         if isinstance(d.get("insight_hook"), str) and len(d["insight_hook"]) > 140:
             d["insight_hook"] = d["insight_hook"][:140] + "…"
         d.pop("content_body", None)
@@ -2203,8 +2293,18 @@ def list_ops_products(
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     with get_db(db_path) as db:
         by_pid, by_url = _build_product_social_coverage_index(db)
+        cols_sql = (
+            "id, ref_code, name, channel, sku_or_price, substr(COALESCE(insight_hook, ''), 1, 150) AS insight_hook, "
+            "media_link, live_url, status, updated_at, wc_id, category, price_vnd, in_stock, "
+            "COALESCE(NULLIF(thumb_url, ''), json_extract(COALESCE(NULLIF(images_json, ''), '[]'), '$[0].thumb'), '') AS thumb_url, "
+            "json_array_length(COALESCE(NULLIF(images_json, ''), '[]')) AS image_count, "
+            "LENGTH(COALESCE(content_body, '')) AS content_body_len, "
+            "CASE WHEN COALESCE(short_desc, '') != '' THEN substr(short_desc, 1, 160) ELSE substr(COALESCE(content_body, ''), 1, 160) END AS short_desc"
+            if slim
+            else "*"
+        )
         rows = db.execute(
-            f"SELECT * FROM ops_products {where} "
+            f"SELECT {cols_sql} FROM ops_products {where} "
             "ORDER BY in_stock DESC, CASE WHEN wc_id > 0 AND id NOT LIKE 'wp_blog_%' THEN 0 WHEN id NOT LIKE 'wp_blog_%' THEN 1 ELSE 2 END, wc_id DESC, updated_at DESC",
             params,
         ).fetchall()
