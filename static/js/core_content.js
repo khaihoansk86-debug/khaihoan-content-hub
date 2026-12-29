@@ -311,7 +311,12 @@ const $ = id => document.getElementById(id);
       es.addEventListener('posts_updated', () => scheduleSseReload(1000));
       es.addEventListener('profiles_updated', () => scheduleSseReload(1200));
       es.addEventListener('message_created', () => scheduleSseReload(1200));
-      es.addEventListener('dev_updated', () => scheduleSseReload(1200));
+      es.addEventListener('dev_updated', () => {
+        const peekOpen = ($('devPeekPanel') && $('devPeekPanel').classList.contains('open'))
+          || ($('devUpdatePeekPanel') && $('devUpdatePeekPanel').classList.contains('open'));
+        if (peekOpen) return;
+        scheduleSseReload(900);
+      });
       es.addEventListener('operation_updated', () => {
         if (typeof invalidateOpsCache === 'function') invalidateOpsCache();
         if (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN) return;
@@ -444,8 +449,12 @@ const $ = id => document.getElementById(id);
         selectWorkspaceView('it_home');
         return;
       }
-      if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = mode === 'repos' ? 'repos' : 'tasks';
+      if (typeof DEV_MAIN_TAB !== 'undefined') {
+        DEV_MAIN_TAB = (mode === 'repos' || mode === 'updates') ? mode : 'tasks';
+      }
       if (typeof DEV_FILTER_MODULE !== 'undefined') DEV_FILTER_MODULE = modFilter || '';
+      if (typeof DEV_REPO_FILTER_GROUP !== 'undefined' && mode === 'repos') DEV_REPO_FILTER_GROUP = modFilter || '';
+      if (typeof DEV_UPDATE_FILTER_GROUP !== 'undefined' && mode === 'updates') DEV_UPDATE_FILTER_GROUP = modFilter || '';
       selectWorkspaceView('dev', true);
     };
 
@@ -776,10 +785,14 @@ const $ = id => document.getElementById(id);
       $('countReviewPosts').textContent = reviewCount;
       $('countApprovedPosts').textContent = all.filter(p => p.status === 'approved').length;
       $('countTrashPosts').textContent = STATE.trash_count || 0;
+      const devReposList = STATE.dev_repos || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.repos : []) || [];
+      const devUpdatesList = STATE.dev_updates || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.updates : []) || [];
+      const pendingUpdCnt = devUpdatesList.filter(u => ['planned', 'deploying', 'verifying'].includes(u.status)).length
+        + devReposList.filter(r => r.needs_update).length;
+
       $('countDevTasks').textContent = openDevCnt;
-      if ($('countDevRepos') && typeof DEV_GIT_CACHE !== 'undefined') {
-        $('countDevRepos').textContent = (DEV_GIT_CACHE.repos || []).length;
-      }
+      if ($('countDevUpdates')) $('countDevUpdates').textContent = pendingUpdCnt;
+      if ($('countDevRepos')) $('countDevRepos').textContent = devReposList.length;
       if ($('countOpsPending')) $('countOpsPending').textContent = opsPending;
       if ($('countPersonalNotes')) $('countPersonalNotes').textContent = STATE.personal_notes_count || 0;
       if ($('countPersonalNotesSb')) $('countPersonalNotesSb').textContent = STATE.personal_notes_count || 0;
@@ -789,7 +802,10 @@ const $ = id => document.getElementById(id);
       if (pillar === 'content') LAST_CONTENT_PAGE = CURRENT_PAGE;
 
       if ($('pillarCount_content')) $('pillarCount_content').textContent = reviewCount > 0 ? `${reviewCount} duyệt` : all.length;
-      if ($('pillarCount_it')) $('pillarCount_it').textContent = openDevCnt;
+      if ($('pillarCount_it')) {
+        const activeUpdOnly = (STATE.dev_updates || []).filter(u => ['planned', 'deploying', 'verifying'].includes(u.status)).length;
+        $('pillarCount_it').textContent = activeUpdOnly > 0 ? `${openDevCnt + activeUpdOnly}` : openDevCnt;
+      }
       if ($('pillarCount_shopee') && STATE.ops_stats) {
         const spRet = STATE.ops_stats.shopee_returns_pending || 0;
         const spIns = STATE.ops_stats.shopee_insights_total || 0;
@@ -828,6 +844,7 @@ const $ = id => document.getElementById(id);
       if ($('btnBatchApproveTop')) $('btnBatchApproveTop').style.display = (pillar === 'content' && canApprove && reviewCount > 0) ? 'inline-flex' : 'none';
       if ($('btnNewDocTop')) $('btnNewDocTop').style.display = (pillar === 'content' && canContent && isInActiveProject) ? 'inline-flex' : 'none';
       if ($('btnNewItTaskTop')) $('btnNewItTaskTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
+      if ($('btnNewItUpdateTop')) $('btnNewItUpdateTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
       if ($('btnConnectGitTop')) $('btnConnectGitTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
       if ($('btnNewOpsProdTop')) $('btnNewOpsProdTop').style.display = 'none';
       if ($('btnNewShopTop')) $('btnNewShopTop').style.display = (pillar === 'fleet' && isMgr) ? 'inline-flex' : 'none';
@@ -836,23 +853,34 @@ const $ = id => document.getElementById(id);
         el.classList.toggle('active', el.dataset.nav === CURRENT_PAGE);
       });
 
-      // Render IT Sidebar Module Tree (only when IT pillar is visible)
+      // Render IT Sidebar Dynamic Project Groups Tree (only when IT pillar is visible)
       if (pillar === 'it' && canDev && $('sidebarItModulesList')) {
         const curMod = typeof DEV_FILTER_MODULE !== 'undefined' ? DEV_FILTER_MODULE : '';
+        const curRepoGrp = typeof DEV_REPO_FILTER_GROUP !== 'undefined' ? DEV_REPO_FILTER_GROUP : '';
         const curTab = typeof DEV_MAIN_TAB !== 'undefined' ? DEV_MAIN_TAB : 'tasks';
         if ($('itNavOverview')) $('itNavOverview').classList.toggle('active', CURRENT_PAGE === 'it_home');
         if ($('itNavTasks')) $('itNavTasks').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'tasks' && !curMod);
-        if ($('itNavRepos')) $('itNavRepos').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'repos');
-        const mods = ['POS', 'Web', 'Shopee Tool', 'Automation', 'Content Hub'];
+        if ($('itNavUpdates')) $('itNavUpdates').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'updates');
+        if ($('itNavRepos')) $('itNavRepos').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'repos' && !curRepoGrp);
+
+        const groupSet = new Set();
+        devReposList.forEach(r => { if (r.project_group) groupSet.add(r.project_group); });
+        devTasks.forEach(t => { if (t.module) groupSet.add(t.module); });
+        if (!groupSet.size) {
+          ['Content Hub', 'POS & Cửa Hàng', 'Web Derma/Pharma', 'Shopee & E-com', 'Ads & Marketing', 'Zalo & Automation'].forEach(g => groupSet.add(g));
+        }
+        const mods = Array.from(groupSet).sort((a, b) => a.localeCompare(b, 'vi'));
         $('sidebarItModulesList').innerHTML = mods.map(m => {
-          const cnt = devTasks.filter(t => t.module === m && t.status !== 'done').length;
-          const act = CURRENT_PAGE === 'dev' && curTab === 'tasks' && curMod === m;
+          const tCnt = devTasks.filter(t => t.module === m && t.status !== 'done').length;
+          const rCnt = devReposList.filter(r => (r.project_group || 'Chung') === m).length;
+          const act = CURRENT_PAGE === 'dev' && ((curTab === 'tasks' && curMod === m) || (curTab === 'repos' && curRepoGrp === m));
+          const targetTab = (curTab === 'repos' || (tCnt === 0 && rCnt > 0 && curTab !== 'tasks')) ? 'repos' : 'tasks';
           return `
-            <div class="sb-tree-item ${act ? 'active' : ''}" onclick="selectItNav('tasks', '${esc(m)}')">
+            <div class="sb-tree-item ${act ? 'active' : ''}" onclick="selectItNav('${targetTab}', '${esc(m)}')" title="${rCnt} repo · ${tCnt} việc mở">
               <span class="sb-tree-caret">·</span>
-              <span>📦</span>
-              <span style="flex:1;">${esc(m)}</span>
-              ${cnt ? `<span class="sb-cnt-badge">${cnt}</span>` : ''}
+              <i data-lucide="layers" style="width:13px;height:13px;color:var(--text-dim);flex-shrink:0;"></i>
+              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m)}</span>
+              ${tCnt ? `<span class="sb-cnt-badge">${tCnt}</span>` : (rCnt ? `<span style="font-size:10.5px;color:var(--text-dim);">${rCnt}r</span>` : '')}
             </div>
           `;
         }).join('');
@@ -1182,11 +1210,12 @@ const $ = id => document.getElementById(id);
         return;
       } else if (CURRENT_PAGE === 'it_home') {
         $('breadcrumbCurrent').textContent = 'Tổng quan IT & Hệ thống';
-        $('pageHeaderIcon').innerHTML = '🛠️';
-        $('pageHeaderTitle').textContent = 'Trung Tâm Kỹ Thuật, Phần Mềm & Hạ Tầng IT';
-        $('pageHeaderDesc').textContent = 'Điều phối công việc kỹ thuật hằng ngày, quản lý Kho Git đa dự án, theo dõi đội máy trạm và dịch vụ MCP.';
+        $('pageHeaderIcon').innerHTML = '<i data-lucide="cpu" style="width:18px;height:18px;color:#34d399;"></i>';
+        $('pageHeaderTitle').textContent = 'Trung Tâm Điều Hành Kỹ Thuật, Kho Git & Update Dự Án';
+        $('pageHeaderDesc').textContent = 'Kết nối toàn bộ Repo rải rác ở các tài khoản Git, giao đầu việc có bước thực hiện rõ ràng và kiểm soát lịch sử Update / Deploy từng dự án.';
         $('planControlsMount').style.display = 'none';
-        renderItOverviewView();
+        if (typeof renderDevOverviewDashboard === 'function') renderDevOverviewDashboard();
+        else renderItOverviewView();
         return;
       } else if (CURRENT_PAGE === 'fleet') {
         $('breadcrumbCurrent').textContent = 'Máy & Chrome Profiles';
@@ -1229,10 +1258,36 @@ const $ = id => document.getElementById(id);
         renderOperationHubView(true);
         return;
       } else if (CURRENT_PAGE === 'dev') {
-        $('breadcrumbCurrent').textContent = 'Dev & IT Hub';
-        $('pageHeaderIcon').innerHTML = '🛠️';
-        $('pageHeaderTitle').textContent = 'Dev & IT Hub';
-        $('pageHeaderDesc').textContent = 'Quản lý phần mềm nội bộ, web, POS, Shopee Tool, Automation, sửa lỗi (Bug) và phát triển tính năng mới.';
+        const curItTab = typeof DEV_MAIN_TAB !== 'undefined' ? DEV_MAIN_TAB : 'tasks';
+        const tabMeta = {
+          tasks: {
+            bc: 'Đầu việc IT hằng ngày',
+            ico: '<i data-lucide="list-checks" style="width:18px;height:18px;color:#22d3ee;"></i>',
+            h1: 'Đầu Việc IT & Quy Trình Thực Thi (Runbook)',
+            desc: 'IT nhìn rõ từng đầu việc (#IT-xxx), repo liên quan, bước thực hiện từng bước, lệnh chạy/test và báo cáo bàn giao.',
+          },
+          updates: {
+            bc: 'Update & Deploy Dự án',
+            ico: '<i data-lucide="rocket" style="width:18px;height:18px;color:#34d399;"></i>',
+            h1: 'Quản Lý Update, Deploy & Phiên Bản Dự Án',
+            desc: 'Phát hiện Repo vừa có code mới trên Git, chạy lệnh Update chuẩn từng bước và đối soát trạng thái Live Health.',
+          },
+          repos: {
+            bc: 'Kho Git Đa Nguồn',
+            ico: '<i data-lucide="folder-git-2" style="width:18px;height:18px;color:#60a5fa;"></i>',
+            h1: 'Kho Git Đa Nguồn & Bản Đồ Liên Thông Dự Án',
+            desc: 'Gom toàn bộ Repo nằm rải rác trên nhiều tài khoản GitHub / GitLab / Gitea kèm đường dẫn Server, lệnh Update và Live Health.',
+          },
+        }[curItTab] || {
+          bc: 'Dev & IT Hub',
+          ico: '<i data-lucide="cpu" style="width:18px;height:18px;color:#34d399;"></i>',
+          h1: 'Dev & IT Hub',
+          desc: 'Quản lý phần mềm nội bộ, Kho Git đa nguồn và Update dự án.',
+        };
+        $('breadcrumbCurrent').textContent = tabMeta.bc;
+        $('pageHeaderIcon').innerHTML = tabMeta.ico;
+        $('pageHeaderTitle').textContent = tabMeta.h1;
+        $('pageHeaderDesc').textContent = tabMeta.desc;
         $('planControlsMount').style.display = 'none';
         renderDevHubView();
         return;
@@ -11243,8 +11298,9 @@ ${mcpJson}
         canTab('content') && { icon: '⏳', cat: 'Điều hướng', title: 'Hàng đợi chờ duyệt (Review)', sub: 'Kiểm tra & duyệt bài', run: () => selectWorkspaceView('review') },
         canTab('operation') && { icon: '🛒', cat: 'Điều hướng', title: 'Shopee Hub (Sản phẩm · Insight · Hoàn huỷ · Từ khóa)', sub: 'Nằm trong Operation Hub', run: () => selectShopeeNav('products', '') },
         canTab('operation') && { icon: '⚡', cat: 'Điều hướng', title: 'Khu Vận Hành (Operation Hub)', sub: 'Ads Facebook, Lên SP Web, Traffic & Seeding', run: () => selectWorkspaceView('operation') },
-        canTab('dev') && { icon: '🛠️', cat: 'Điều hướng', title: 'Dev & IT Hub (Công việc hằng ngày)', sub: 'Kanban & Bảng Notion kỹ thuật', run: () => { if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = 'tasks'; selectWorkspaceView('dev'); } },
-        canTab('dev') && { icon: '🔀', cat: 'Điều hướng', title: 'Kho Git & Dự Án (GitHub Repos)', sub: 'Danh sách repo liên thông', run: () => { if (typeof DEV_MAIN_TAB !== 'undefined') DEV_MAIN_TAB = 'repos'; selectWorkspaceView('dev'); } },
+        canTab('dev') && { icon: '🛠️', cat: 'Điều hướng', title: 'Đầu việc IT hằng ngày (Runbook & Kanban)', sub: 'Nhìn đầu việc #IT-xxx và làm theo từng bước', run: () => selectItNav('tasks', '') },
+        canTab('dev') && { icon: '🚀', cat: 'Điều hướng', title: 'Update & Deploy Dự án (#UP-xxx)', sub: 'Kiểm tra code mới trên Git & chạy lệnh Update lên Server', run: () => selectItNav('updates', '') },
+        canTab('dev') && { icon: '🔀', cat: 'Điều hướng', title: 'Kho Git Đa Nguồn (#RP-xx)', sub: 'Kết nối các Repo rải rác từ GitHub / GitLab / Gitea', run: () => selectItNav('repos', '') },
         canTab('private_notes') && { icon: '🔒', cat: 'Điều hướng', title: 'Góc riêng của tôi', sub: 'Ghi chú cá nhân', run: () => selectWorkspaceView('private_notes') },
         canTab('admin') && { icon: '👥', cat: 'Điều hướng', title: 'Quản trị nhân sự & Phân quyền', sub: 'Tài khoản, Tab & SĐT Zalo', run: () => selectWorkspaceView('admin_users') },
       ].filter(Boolean);
@@ -11284,32 +11340,43 @@ ${mcpJson}
         });
       }
 
-      // 4. Dev Tasks & Repos
+      // 4. Dev Tasks, Updates & Repos
       if (canTab('dev') && q) {
         (STATE.dev_tasks || []).filter(t =>
-          (t.title || '').toLowerCase().includes(q) || (t.module || '').toLowerCase().includes(q) || (t.branch_name || '').toLowerCase().includes(q)
+          (t.ref_code || '').toLowerCase().includes(qClean) || (t.title || '').toLowerCase().includes(q) || (t.module || '').toLowerCase().includes(q) || (t.branch_name || '').toLowerCase().includes(q)
         ).slice(0, 6).forEach(t => {
           items.push({
             icon: '🛠️',
-            cat: `Task Dev · ${t.module}`,
-            title: t.title,
-            sub: `${t.status} · ${t.branch_name || t.priority}`,
-            run: () => { selectWorkspaceView('dev'); setTimeout(() => openDevTaskSidePeek(t.id), 120); },
+            cat: `Đầu việc IT · #${t.ref_code || t.module}`,
+            title: `${t.ref_code ? '[' + t.ref_code + '] ' : ''}${t.title}`,
+            sub: `${t.status} · ${t.module} · ${t.branch_name || t.priority}`,
+            run: () => { selectItNav('tasks', ''); setTimeout(() => openDevTaskSidePeek(t.id), 120); },
           });
         });
-        if (typeof DEV_GIT_CACHE !== 'undefined') {
-          (DEV_GIT_CACHE.repos || []).filter(r =>
-            (r.name || '').toLowerCase().includes(q) || (r.project_group || '').toLowerCase().includes(q)
-          ).slice(0, 5).forEach(r => {
-            items.push({
-              icon: '🔀',
-              cat: `Git Repo · ${r.project_group}`,
-              title: r.name,
-              sub: r.description || r.html_url || '',
-              run: () => { DEV_MAIN_TAB = 'repos'; selectWorkspaceView('dev'); },
-            });
+        const allReposSearch = STATE.dev_repos || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.repos : []) || [];
+        allReposSearch.filter(r =>
+          (r.ref_code || '').toLowerCase().includes(qClean) || (r.name || '').toLowerCase().includes(q) || (r.full_name || '').toLowerCase().includes(q) || (r.project_group || '').toLowerCase().includes(q) || (r.account_label || '').toLowerCase().includes(q)
+        ).slice(0, 6).forEach(r => {
+          items.push({
+            icon: '🔀',
+            cat: `Git Repo · ${r.ref_code ? '#' + r.ref_code + ' · ' : ''}${r.project_group}`,
+            title: `${r.account_label ? r.account_label + '/' : ''}${r.name}`,
+            sub: `${r.deploy_target || r.html_url || ''} ${r.last_commit_sha ? '· ' + r.last_commit_sha.slice(0, 7) : ''}`,
+            run: () => { selectItNav('repos', ''); setTimeout(() => openDevRepoModal(r.id), 120); },
           });
-        }
+        });
+        const allUpdSearch = STATE.dev_updates || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.updates : []) || [];
+        allUpdSearch.filter(u =>
+          (u.ref_code || '').toLowerCase().includes(qClean) || (u.title || '').toLowerCase().includes(q) || (u.version_tag || '').toLowerCase().includes(q)
+        ).slice(0, 5).forEach(u => {
+          items.push({
+            icon: '🚀',
+            cat: `Update · #${u.ref_code || u.status}`,
+            title: `${u.ref_code ? '[' + u.ref_code + '] ' : ''}${u.title}`,
+            sub: `${u.project_group} · ${u.version_tag || u.environment} · ${u.status}`,
+            run: () => { selectItNav('updates', ''); setTimeout(() => openProjectUpdateSidePeek(u.id), 120); },
+          });
+        });
       }
 
       CMD_RESULTS = items.slice(0, 18);

@@ -354,33 +354,132 @@ TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="hub_list_dev_tasks",
-        description="Liệt kê các task kỹ thuật trong Dev & IT Hub (lọc theo status, module, task_type).",
+        description="Liệt kê các đầu việc kỹ thuật trong Tab IT (lọc theo status, module, task_type, repo_id/RP-xx, assignee_id).",
         input_schema={
             "type": "object",
             "properties": {
                 "status": {"type": "string", "enum": ["backlog", "in_progress", "testing", "done"]},
                 "module": {"type": "string"},
-                "task_type": {"type": "string", "enum": ["feature", "bug", "automation", "infra"]},
+                "task_type": {"type": "string", "enum": ["feature", "bug", "update", "hotfix", "automation", "infra"]},
+                "repo_id": {"type": "string", "description": "ID hoặc mã RP-xx của Repo"},
+                "assignee_id": {"type": "string"},
             },
             "additionalProperties": False,
         },
     ),
     types.Tool(
         name="hub_upsert_dev_task",
-        description="Tạo hoặc cập nhật 1 task trong Dev & IT Hub (Bug, Feature, Automation, Infra).",
+        description="Tạo hoặc cập nhật 1 đầu việc trong Tab IT (hỗ trợ gắn Repo RP-xx, checklist từng bước, lệnh chạy/deploy, kết quả nghiệm thu).",
         input_schema={
             "type": "object",
             "properties": {
-                "task_id": {"type": "string"},
+                "task_id": {"type": "string", "description": "ID hoặc mã IT-xxx nếu cập nhật task cũ"},
                 "title": {"type": "string"},
                 "module": {"type": "string"},
-                "task_type": {"type": "string", "enum": ["feature", "bug", "automation", "infra"]},
+                "repo_id": {"type": "string", "description": "ID hoặc mã RP-xx của Repo chính"},
+                "related_repos": {"type": "array", "items": {"type": "string"}, "description": "Danh sách mã RP-xx liên quan"},
+                "branch_name": {"type": "string"},
+                "target_env": {"type": "string", "description": "VD: xeon, production, staging, local, extension"},
+                "task_type": {"type": "string", "enum": ["feature", "bug", "update", "hotfix", "automation", "infra"]},
                 "priority": {"type": "string", "enum": ["high", "medium", "low"]},
                 "status": {"type": "string", "enum": ["backlog", "in_progress", "testing", "done"]},
                 "due_date": {"type": "string"},
                 "git_link": {"type": "string"},
                 "description": {"type": "string"},
+                "checklist": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"text": {"type": "string"}, "done": {"type": "boolean"}},
+                        "required": ["text"],
+                    },
+                },
+                "env_commands": {"type": "string", "description": "Các lệnh chạy / test / deploy cho IT copy thực thi"},
                 "test_notes": {"type": "string"},
+                "result_summary": {"type": "string", "description": "Tóm tắt kết quả / commit SHA đã xong"},
+            },
+            "required": ["title"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_dev_repos",
+        description="Liệt kê toàn bộ Kho Git đa nguồn đã kết nối vào Tab IT (kèm trạng thái commit mới nhất, đường dẫn server, lệnh update, health check).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "project_group": {"type": "string"},
+                "needs_update_only": {"type": "boolean", "description": "Chỉ lọc các Repo có commit mới trên Git chưa chạy Update lên Server"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_upsert_dev_repo",
+        description="Đăng ký hoặc cập nhật thông tin 1 Git Repo trong Tab IT (hỗ trợ GitHub, GitLab, Gitea, đường dẫn server, lệnh update chuẩn, health URL).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "repo_id": {"type": "string", "description": "ID hoặc mã RP-xx nếu cập nhật"},
+                "name": {"type": "string"},
+                "full_name": {"type": "string"},
+                "project_group": {"type": "string"},
+                "provider": {"type": "string", "enum": ["github", "gitlab", "gitea", "custom"]},
+                "account_label": {"type": "string"},
+                "html_url": {"type": "string"},
+                "clone_url": {"type": "string"},
+                "default_branch": {"type": "string"},
+                "language": {"type": "string"},
+                "is_private": {"type": "boolean"},
+                "description": {"type": "string"},
+                "deploy_url": {"type": "string"},
+                "deploy_target": {"type": "string"},
+                "server_path": {"type": "string"},
+                "update_commands": {"type": "string"},
+                "health_url": {"type": "string"},
+                "current_version": {"type": "string"},
+                "linked_repos": {"type": "array", "items": {"type": "string"}},
+                "architecture_doc": {"type": "string"},
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_project_updates",
+        description="Liệt kê các đợt Update & Deploy Dự án trong Tab IT (chờ update, đang triển khai, đã lên live, rollback).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "repo_id": {"type": "string", "description": "ID hoặc mã RP-xx"},
+                "project_group": {"type": "string"},
+                "status": {"type": "string", "enum": ["planned", "deploying", "verifying", "deployed", "rolled_back"]},
+                "limit": {"type": "integer"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_upsert_project_update",
+        description="Tạo kế hoạch Update hoặc ghi nhận đã Deploy bản cập nhật cho 1 Dự án / Repo (tự đồng bộ deployed_commit_sha & version lên Repo khi status='deployed').",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "update_id": {"type": "string", "description": "ID hoặc mã UP-xxx nếu cập nhật"},
+                "title": {"type": "string"},
+                "repo_id": {"type": "string", "description": "ID hoặc mã RP-xx của Repo được update"},
+                "project_group": {"type": "string"},
+                "version_tag": {"type": "string", "description": "VD: v17.0"},
+                "commit_sha": {"type": "string"},
+                "branch_name": {"type": "string"},
+                "environment": {"type": "string", "description": "production, xeon, staging, web_hosting, extension"},
+                "update_type": {"type": "string", "enum": ["release", "hotfix", "config_env", "db_migration", "sync_pull"]},
+                "status": {"type": "string", "enum": ["planned", "deploying", "verifying", "deployed", "rolled_back"]},
+                "changelog": {"type": "string"},
+                "run_commands": {"type": "string"},
+                "rollback_plan": {"type": "string"},
+                "verify_url": {"type": "string"},
+                "linked_task_ids": {"type": "array", "items": {"type": "string"}, "description": "Danh sách mã IT-xxx hoàn thành trong đợt update này"},
             },
             "required": ["title"],
             "additionalProperties": False,
@@ -1286,6 +1385,8 @@ _READ_ONLY_MCP_TOOLS = {
     "hub_eagle_fetch_images",
     "hub_list_posts",
     "hub_list_dev_tasks",
+    "hub_list_dev_repos",
+    "hub_list_project_updates",
     "hub_list_shop_notes",
     "hub_list_devices",
     "hub_list_skills",
@@ -1446,11 +1547,13 @@ async def _dispatch_async(name: str, args: dict) -> object:
             status=args.get("status", ""),
             module=args.get("module", ""),
             task_type=args.get("task_type", ""),
+            repo_id=args.get("repo_id", ""),
+            assignee_id=args.get("assignee_id", ""),
         )
     if name == "hub_upsert_dev_task":
         res = hub.upsert_dev_task(
             title=args["title"],
-            module=args.get("module", "Content Hub"),
+            module=args.get("module", ""),
             task_type=args.get("task_type", "feature"),
             priority=args.get("priority", "medium"),
             status=args.get("status", "backlog"),
@@ -1460,6 +1563,72 @@ async def _dispatch_async(name: str, args: dict) -> object:
             test_notes=args.get("test_notes", ""),
             created_by="mcp_agent",
             task_id=args.get("task_id", ""),
+            repo_id=args.get("repo_id", ""),
+            related_repos=args.get("related_repos"),
+            branch_name=args.get("branch_name", ""),
+            target_env=args.get("target_env", ""),
+            checklist=args.get("checklist"),
+            env_commands=args.get("env_commands", ""),
+            result_summary=args.get("result_summary", ""),
+        )
+        await broadcast_event("dev_updated", res)
+        return res
+    if name == "hub_list_dev_repos":
+        return hub.list_dev_repos(
+            project_group=args.get("project_group", ""),
+            needs_update_only=bool(args.get("needs_update_only", False)),
+        )
+    if name == "hub_upsert_dev_repo":
+        res = hub.upsert_dev_repo(
+            repo_id=args.get("repo_id", ""),
+            name=args["name"],
+            full_name=args.get("full_name", ""),
+            project_group=args.get("project_group", ""),
+            provider=args.get("provider", ""),
+            account_label=args.get("account_label", ""),
+            html_url=args.get("html_url", ""),
+            clone_url=args.get("clone_url", ""),
+            default_branch=args.get("default_branch", "main"),
+            language=args.get("language", ""),
+            is_private=bool(args.get("is_private", False)),
+            description=args.get("description", ""),
+            deploy_url=args.get("deploy_url", ""),
+            deploy_target=args.get("deploy_target", ""),
+            server_path=args.get("server_path", ""),
+            update_commands=args.get("update_commands", ""),
+            health_url=args.get("health_url", ""),
+            current_version=args.get("current_version", ""),
+            linked_repos=args.get("linked_repos"),
+            architecture_doc=args.get("architecture_doc", ""),
+        )
+        await broadcast_event("dev_updated", res)
+        return res
+    if name == "hub_list_project_updates":
+        return hub.list_project_updates(
+            repo_id=args.get("repo_id", ""),
+            project_group=args.get("project_group", ""),
+            status=args.get("status", ""),
+            limit=int(args.get("limit", 100)),
+        )
+    if name == "hub_upsert_project_update":
+        res = hub.upsert_project_update(
+            update_id=args.get("update_id", ""),
+            title=args["title"],
+            repo_id=args.get("repo_id", ""),
+            project_group=args.get("project_group", ""),
+            version_tag=args.get("version_tag", ""),
+            commit_sha=args.get("commit_sha", ""),
+            branch_name=args.get("branch_name", ""),
+            environment=args.get("environment", "production"),
+            update_type=args.get("update_type", "release"),
+            status=args.get("status", "planned"),
+            changelog=args.get("changelog", ""),
+            run_commands=args.get("run_commands", ""),
+            rollback_plan=args.get("rollback_plan", ""),
+            verify_url=args.get("verify_url", ""),
+            linked_task_ids=args.get("linked_task_ids"),
+            created_by="mcp_agent",
+            deployed_by="Anti Agent" if args.get("status") == "deployed" else "",
         )
         await broadcast_event("dev_updated", res)
         return res
@@ -2517,7 +2686,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "16.9"
+UI_BUILD_VERSION = "17.0"
 
 
 async def api_auth_login(request):
@@ -2742,7 +2911,8 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
         p for p in hub.list_trashed_posts()
         if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)
     ] if has_content else []
-    dev_tasks = hub.list_dev_tasks() if has_dev else []
+    dev_ov = hub.get_dev_it_overview() if has_dev else {"tasks": [], "repos": [], "updates": [], "connections": [], "summary": {}}
+    dev_tasks = dev_ov["tasks"]
     personal_notes = hub.list_notes(scope="personal", owner_user_id=user["id"]) if has_private else []
     devices = (
         [d for d in hub.list_device_bindings() if (not d["profile_id"] or auth.can_access_profile(user, d["profile_id"]))]
@@ -2790,6 +2960,10 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
         "all_posts": all_posts,
         "trash_count": len(trashed),
         "dev_tasks": dev_tasks,
+        "dev_repos": dev_ov["repos"],
+        "dev_connections": dev_ov["connections"],
+        "dev_updates": dev_ov["updates"],
+        "dev_summary": dev_ov["summary"],
         "ops_stats": hub.get_ops_summary_stats() if auth.can_access_tab(user, "operation") else {},
         "personal_notes_count": len(personal_notes),
         "messages": hub.read_agent_messages(limit=50) if user["role"] in ("admin", "manager") else [],
@@ -4435,6 +4609,16 @@ async def api_shopee_import_notion(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_dev_overview(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền truy cập Tab Dev & IT."}, status_code=403)
+    data = await asyncio.to_thread(hub.get_dev_it_overview)
+    return JSONResponse(data)
+
+
 async def api_dev_tasks_list(request):
     user, err = _require_user(request)
     if err:
@@ -4445,7 +4629,8 @@ async def api_dev_tasks_list(request):
     module = request.query_params.get("module", "")
     task_type = request.query_params.get("task_type", "")
     repo_id = request.query_params.get("repo_id", "")
-    return JSONResponse({"tasks": hub.list_dev_tasks(status=status, module=module, task_type=task_type, repo_id=repo_id)})
+    assignee_id = request.query_params.get("assignee_id", "")
+    return JSONResponse({"tasks": hub.list_dev_tasks(status=status, module=module, task_type=task_type, repo_id=repo_id, assignee_id=assignee_id)})
 
 
 async def api_dev_tasks_create(request):
@@ -4458,7 +4643,7 @@ async def api_dev_tasks_create(request):
         body = await request.json()
         res = hub.upsert_dev_task(
             title=body.get("title", "Task mới"),
-            module=body.get("module", "Content Hub"),
+            module=body.get("module", ""),
             task_type=body.get("task_type", "feature"),
             priority=body.get("priority", "medium"),
             status=body.get("status", "backlog"),
@@ -4470,15 +4655,18 @@ async def api_dev_tasks_create(request):
             created_by=user["id"],
             task_id=body.get("id", ""),
             repo_id=body.get("repo_id", ""),
+            related_repos=body.get("related_repos"),
             branch_name=body.get("branch_name", ""),
+            target_env=body.get("target_env", ""),
             checklist=body.get("checklist"),
             env_commands=body.get("env_commands", ""),
+            result_summary=body.get("result_summary", ""),
         )
-        hub.log_activity(user["display_name"], "upsert_dev_task", "dev_task", res["id"], f"[{res['module']}] {res['title']}", user_id=user["id"])
+        hub.log_activity(user["display_name"], "upsert_dev_task", "dev_task", res["id"], f"[{res.get('ref_code') or res['module']}] {res['title']}", user_id=user["id"])
         try:
             if res.get("assignee_id"):
                 with hub.get_db() as db:
-                    zalo_notify.notify_on_assignment(db, user["id"], user["display_name"], res["assignee_id"], res["title"], "Task Dev & IT")
+                    zalo_notify.notify_on_assignment(db, user["id"], user["display_name"], res["assignee_id"], f"#{res.get('ref_code','')} {res['title']}", "Đầu việc IT")
         except Exception:
             pass
         await broadcast_event("dev_updated", res)
@@ -4497,7 +4685,7 @@ async def api_dev_tasks_patch(request):
         tid = request.path_params["tid"]
         body = await request.json()
         res = hub.update_dev_task(tid, body)
-        hub.log_activity(user["display_name"], "update_dev_task", "dev_task", tid, f"Cập nhật: {res['title']} ({res['status']})", user_id=user["id"])
+        hub.log_activity(user["display_name"], "update_dev_task", "dev_task", res["id"], f"Cập nhật #{res.get('ref_code','')}: {res['title']} ({res['status']})", user_id=user["id"])
         await broadcast_event("dev_updated", res)
         return JSONResponse(res)
     except Exception as exc:
@@ -4521,7 +4709,7 @@ async def api_dev_tasks_delete(request):
 
 
 # ---------------------------------------------------------------------------
-# Git Connections & Dev Repositories API
+# Git Connections, Multi-Provider Repositories & Project Updates API
 # ---------------------------------------------------------------------------
 
 async def api_dev_git_connections_list(request):
@@ -4530,7 +4718,8 @@ async def api_dev_git_connections_list(request):
         return err
     if not auth.can_access_tab(user, "dev"):
         return JSONResponse({"error": "Bạn không có quyền truy cập Kho Git."}, status_code=403)
-    return JSONResponse({"connections": hub.list_git_connections(), "repos": hub.list_dev_repos()})
+    ov = await asyncio.to_thread(hub.get_dev_it_overview)
+    return JSONResponse(ov)
 
 
 async def api_dev_git_connections_create(request):
@@ -4546,15 +4735,17 @@ async def api_dev_git_connections_create(request):
             provider=body.get("provider", "github"),
             username_or_org=body.get("username_or_org", ""),
             token=body.get("token", ""),
+            base_url=body.get("base_url", ""),
+            default_group=body.get("default_group", ""),
             connection_id=body.get("id", ""),
         )
         sync_res = None
-        if body.get("sync_now", True):
+        if body.get("sync_now", True) and conn_obj.get("provider") != "custom":
             try:
                 sync_res = await asyncio.to_thread(hub.sync_git_connection, conn_obj["id"])
             except Exception as se:
                 sync_res = {"error": str(se)}
-        hub.log_activity(user["display_name"], "connect_git", "git_connection", conn_obj["id"], f"Nối nguồn Git '{conn_obj['label']}'", user_id=user["id"])
+        hub.log_activity(user["display_name"], "connect_git", "git_connection", conn_obj["id"], f"Nối nguồn Git '{conn_obj['label']}' ({conn_obj['provider']})", user_id=user["id"])
         await broadcast_event("dev_updated", {"git_connection": conn_obj["id"]})
         return JSONResponse({"connection": conn_obj, "sync": sync_res})
     except Exception as exc:
@@ -4570,7 +4761,7 @@ async def api_dev_git_connections_sync(request):
     try:
         cid = request.path_params["cid"]
         res = await asyncio.to_thread(hub.sync_git_connection, cid)
-        hub.log_activity(user["display_name"], "sync_git", "git_connection", cid, f"Đồng bộ {res['synced']} repo từ GitHub", user_id=user["id"])
+        hub.log_activity(user["display_name"], "sync_git", "git_connection", cid, f"Đồng bộ {res['synced']} repo", user_id=user["id"])
         await broadcast_event("dev_updated", res)
         return JSONResponse(res)
     except Exception as exc:
@@ -4605,7 +4796,7 @@ async def api_dev_repos_upsert(request):
             repo_id=rid,
             name=body.get("name", ""),
             full_name=body.get("full_name", ""),
-            project_group=body.get("project_group", "Chung"),
+            project_group=body.get("project_group", ""),
             html_url=body.get("html_url", ""),
             clone_url=body.get("clone_url", ""),
             default_branch=body.get("default_branch", "main"),
@@ -4613,11 +4804,19 @@ async def api_dev_repos_upsert(request):
             is_private=bool(body.get("is_private", False)),
             description=body.get("description", ""),
             deploy_url=body.get("deploy_url", ""),
+            deploy_target=body.get("deploy_target", ""),
+            server_path=body.get("server_path", ""),
+            update_commands=body.get("update_commands", ""),
+            health_url=body.get("health_url", ""),
+            provider=body.get("provider", ""),
+            account_label=body.get("account_label", ""),
+            current_version=body.get("current_version", ""),
+            deployed_commit_sha=body.get("deployed_commit_sha", ""),
             linked_repos=body.get("linked_repos"),
             architecture_doc=body.get("architecture_doc", ""),
             connection_id=body.get("connection_id", ""),
         )
-        hub.log_activity(user["display_name"], "save_dev_repo", "dev_repo", res["id"], f"Repo '{res['name']}' (Dự án: {res['project_group']})", user_id=user["id"])
+        hub.log_activity(user["display_name"], "save_dev_repo", "dev_repo", res["id"], f"Repo #{res.get('ref_code','')} '{res['name']}' ({res['project_group']})", user_id=user["id"])
         await broadcast_event("dev_updated", res)
         return JSONResponse(res)
     except Exception as exc:
@@ -4633,6 +4832,163 @@ async def api_dev_repos_delete(request):
     try:
         rid = request.path_params["rid"]
         res = hub.delete_dev_repo(rid)
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_repos_bulk_import(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền nhập Repo."}, status_code=403)
+    try:
+        body = await request.json()
+        res = await asyncio.to_thread(
+            hub.bulk_import_git_urls,
+            body.get("urls", ""),
+            body.get("project_group", ""),
+            body.get("deploy_target", ""),
+            bool(body.get("sync_commits", True)),
+        )
+        hub.log_activity(user["display_name"], "bulk_import_git", "dev_repo", "bulk", f"Nhập nhanh {res['imported_count']} Git URLs", user_id=user["id"])
+        await broadcast_event("dev_updated", {"bulk_imported": res["imported_count"]})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_repos_seed_khaihoan(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền đồng bộ hệ sinh thái."}, status_code=403)
+    try:
+        res = await asyncio.to_thread(hub.seed_khaihoan_ecosystem_repos, True)
+        hub.log_activity(user["display_name"], "seed_khaihoan_repos", "dev_repo", "ecosystem", f"Đồng bộ hệ sinh thái Khải Hoàn ({res['total_repos']} repos)", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_repos_refresh_git(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền làm mới Git."}, status_code=403)
+    try:
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        res = await asyncio.to_thread(hub.refresh_dev_repos_git_commits, body.get("repo_id", ""))
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_repos_check_health(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền kiểm tra Health."}, status_code=403)
+    try:
+        body = await request.json() if request.headers.get("content-length") not in (None, "0") else {}
+        res = await asyncio.to_thread(hub.probe_dev_repos_health, body.get("repo_id", ""))
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_updates_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền truy cập Update Dự án."}, status_code=403)
+    repo_id = request.query_params.get("repo_id", "")
+    project_group = request.query_params.get("project_group", "")
+    status = request.query_params.get("status", "")
+    return JSONResponse({"updates": hub.list_project_updates(repo_id=repo_id, project_group=project_group, status=status)})
+
+
+async def api_dev_updates_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền tạo Update Dự án."}, status_code=403)
+    try:
+        body = await request.json()
+        uid = request.path_params.get("uid") or body.get("id", "")
+        res = await asyncio.to_thread(
+            hub.upsert_project_update,
+            title=body.get("title", "Đợt cập nhật dự án"),
+            repo_id=body.get("repo_id", ""),
+            project_group=body.get("project_group", ""),
+            version_tag=body.get("version_tag", ""),
+            commit_sha=body.get("commit_sha", ""),
+            branch_name=body.get("branch_name", ""),
+            environment=body.get("environment", "production"),
+            update_type=body.get("update_type", "release"),
+            status=body.get("status", "planned"),
+            changelog=body.get("changelog", ""),
+            run_commands=body.get("run_commands", ""),
+            rollback_plan=body.get("rollback_plan", ""),
+            steps=body.get("steps"),
+            verify_url=body.get("verify_url", ""),
+            assignee_id=body.get("assignee_id", user["id"]),
+            deployed_by=user["display_name"] if body.get("status") == "deployed" else body.get("deployed_by", ""),
+            scheduled_at=body.get("scheduled_at", ""),
+            linked_task_ids=body.get("linked_task_ids"),
+            created_by=user["id"],
+            update_id=uid,
+            close_linked_tasks=bool(body.get("close_linked_tasks", True)),
+        )
+        hub.log_activity(user["display_name"], "upsert_project_update", "project_update", res["id"], f"[#{res.get('ref_code','')}] {res['title']} ({res['status']})", user_id=user["id"])
+        try:
+            if res.get("assignee_id") and res["assignee_id"] != user["id"]:
+                with hub.get_db() as db:
+                    zalo_notify.notify_on_assignment(db, user["id"], user["display_name"], res["assignee_id"], f"#{res.get('ref_code','')} {res['title']}", "Đợt Update Dự Án")
+        except Exception:
+            pass
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_updates_patch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền cập nhật đợt Update."}, status_code=403)
+    try:
+        uid = request.path_params["uid"]
+        body = await request.json()
+        res = await asyncio.to_thread(hub.update_project_update, uid, body, user["display_name"])
+        hub.log_activity(user["display_name"], "patch_project_update", "project_update", res["id"], f"Update #{res.get('ref_code','')}: {res['title']} -> {res['status']}", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_updates_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền xóa đợt Update."}, status_code=403)
+    try:
+        uid = request.path_params["uid"]
+        res = hub.delete_project_update(uid)
         await broadcast_event("dev_updated", res)
         return JSONResponse(res)
     except Exception as exc:
@@ -8592,6 +8948,7 @@ routes = [
     Route("/api/shopee/master-products/{mp_id}/distribute", api_shopee_master_products_distribute, methods=["POST"]),
     Route("/api/shopee/listing-pack", api_shopee_listing_pack, methods=["GET"]),
     Route("/api/shopee/import-notion", api_shopee_import_notion, methods=["POST"]),
+    Route("/api/dev/overview", api_dev_overview, methods=["GET"]),
     Route("/api/dev/tasks", api_dev_tasks_list, methods=["GET"]),
     Route("/api/dev/tasks", api_dev_tasks_create, methods=["POST"]),
     Route("/api/dev/tasks/{tid}", api_dev_tasks_patch, methods=["PATCH"]),
@@ -8600,9 +8957,17 @@ routes = [
     Route("/api/dev/git/connections", api_dev_git_connections_create, methods=["POST"]),
     Route("/api/dev/git/connections/{cid}/sync", api_dev_git_connections_sync, methods=["POST"]),
     Route("/api/dev/git/connections/{cid}", api_dev_git_connections_delete, methods=["DELETE"]),
+    Route("/api/dev/repos/bulk-import", api_dev_repos_bulk_import, methods=["POST"]),
+    Route("/api/dev/repos/seed-khaihoan", api_dev_repos_seed_khaihoan, methods=["POST"]),
+    Route("/api/dev/repos/refresh-git", api_dev_repos_refresh_git, methods=["POST"]),
+    Route("/api/dev/repos/check-health", api_dev_repos_check_health, methods=["POST"]),
     Route("/api/dev/repos", api_dev_repos_upsert, methods=["POST"]),
     Route("/api/dev/repos/{rid}", api_dev_repos_upsert, methods=["PATCH"]),
     Route("/api/dev/repos/{rid}", api_dev_repos_delete, methods=["DELETE"]),
+    Route("/api/dev/updates", api_dev_updates_list, methods=["GET"]),
+    Route("/api/dev/updates", api_dev_updates_upsert, methods=["POST"]),
+    Route("/api/dev/updates/{uid}", api_dev_updates_patch, methods=["PATCH"]),
+    Route("/api/dev/updates/{uid}", api_dev_updates_delete, methods=["DELETE"]),
     Route("/api/notes", api_notes_list, methods=["GET"]),
     Route("/api/notes", api_notes_upsert, methods=["POST"]),
     Route("/api/notes/{nid}", api_notes_delete, methods=["DELETE"]),

@@ -13,7 +13,7 @@
   <!-- Lucide Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
 
-  <link rel="stylesheet" href="/static/styles.css?v=9.4">
+  <link rel="stylesheet" href="/static/styles.css?v=17.0">
 </head>
 <body>
 
@@ -137,19 +137,24 @@
               <span>Tổng quan IT &amp; Hệ thống</span>
             </div>
             <div class="nav-item" id="itNavTasks" onclick="selectItNav('tasks', '')">
-              <i data-lucide="kanban"></i>
-              <span>Công việc IT hằng ngày</span>
+              <i data-lucide="list-checks"></i>
+              <span>Đầu việc IT hằng ngày</span>
               <span class="count" id="countDevTasks">0</span>
             </div>
+            <div class="nav-item" id="itNavUpdates" onclick="selectItNav('updates', '')">
+              <i data-lucide="rocket"></i>
+              <span>Update &amp; Deploy Dự án</span>
+              <span class="count" id="countDevUpdates" style="color:#fcd34d;">0</span>
+            </div>
             <div class="nav-item" id="itNavRepos" onclick="selectItNav('repos', '')">
-              <i data-lucide="git-branch"></i>
-              <span>Kho Git &amp; Dự án</span>
+              <i data-lucide="folder-git-2"></i>
+              <span>Kho Git Đa Nguồn</span>
               <span class="count" id="countDevRepos">0</span>
             </div>
           </div>
         </div>
         <div>
-          <div class="sidebar-section-label"><span>PHÂN HỆ KỸ THUẬT</span></div>
+          <div class="sidebar-section-label"><span>DỰ ÁN &amp; PHÂN HỆ</span></div>
           <div id="sidebarItModulesList" style="display:flex;flex-direction:column;gap:2px;"></div>
         </div>
         <div>
@@ -383,7 +388,10 @@
           <i data-lucide="plus"></i> Bài mới
         </button>
         <button id="btnConnectGitTop" class="btn-notion" style="display:none;" onclick="if(typeof openConnectGitModal==='function') openConnectGitModal()">
-          <i data-lucide="git-branch"></i> Nối GitHub
+          <i data-lucide="git-branch"></i> Nối Nguồn Git
+        </button>
+        <button id="btnNewItUpdateTop" class="btn-notion" style="display:none;color:#6ee7b7;border-color:rgba(16,185,129,0.35);" onclick="if(typeof openProjectUpdateSidePeek==='function') openProjectUpdateSidePeek('')">
+          <i data-lucide="rocket"></i> Tạo Update Dự án
         </button>
         <button id="btnNewItTaskTop" class="btn-notion primary" style="display:none;" onclick="if(typeof openDevTaskSidePeek==='function') openDevTaskSidePeek('')">
           <i data-lucide="plus"></i> Giao việc IT
@@ -1206,23 +1214,27 @@
     </div>
   </div>
 
-  <!-- 10B. NOTION-STYLE DEV TASK SUB-PAGE (SIDE PEEK CANVAS CHO DEV) -->
+  <!-- 10B. NOTION-STYLE DEV TASK SUB-PAGE (SIDE PEEK RUNBOOK CHO IT) -->
   <div id="devPeekBackdrop" class="side-peek-backdrop" onclick="closeDevTaskSidePeek()"></div>
-  <aside id="devPeekPanel" class="side-peek-panel" style="width:760px;">
+  <aside id="devPeekPanel" class="side-peek-panel" style="width:780px;">
     <div class="peek-header">
       <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
-        <i data-lucide="code-2" style="width:16px;height:16px;color:#22d3ee;"></i>
-        <span id="devPeekHeaderLabel">Trang Công Việc Dev</span>
+        <i data-lucide="terminal-square" style="width:16px;height:16px;color:#22d3ee;"></i>
+        <span id="devPeekHeaderLabel">Đầu Việc Kỹ Thuật IT</span>
+        <span id="devPeekRefBadge" class="it-ref-code" style="display:none;" onclick="copyRawText(this.textContent, 'Đã copy mã đầu việc')"></span>
       </div>
-      <div style="display:flex;gap:8px;">
-        <button class="btn-notion" onclick="copyDevAiPrompt()" title="Copy toàn bộ Spec + Repo + Checklist thành Prompt giao cho AI Code (Anti / Cursor)">
-          <i data-lucide="sparkles" style="color:#c084fc;"></i> Copy Prompt AI
+      <div style="display:flex;gap:7px;flex-wrap:wrap;">
+        <button class="btn-notion" onclick="copyDevAiPrompt()" title="Copy toàn bộ Spec + Repo + Checklist thành Prompt chuẩn cho Anti / Cursor">
+          <i data-lucide="cpu" style="color:#38bdf8;"></i> Copy Prompt AI
+        </button>
+        <button id="btnSpawnUpdateFromTask" class="btn-notion" style="display:none;color:#6ee7b7;" onclick="spawnUpdateFromCurrentTask()" title="Tạo đợt Update &amp; Deploy dự án từ đầu việc này">
+          <i data-lucide="rocket"></i> Chuyển sang Update
         </button>
         <button id="btnDeleteDevPeek" class="btn-notion danger" onclick="deleteCurrentDevTask()" style="display:none;">
           <i data-lucide="trash-2"></i> Xóa
         </button>
         <button class="btn-notion primary" onclick="saveDevTaskSidePeek()">
-          <i data-lucide="save"></i> Lưu Task
+          <i data-lucide="save"></i> Lưu Việc
         </button>
         <button class="btn-notion" onclick="closeDevTaskSidePeek()">Đóng</button>
       </div>
@@ -1230,67 +1242,86 @@
 
     <div class="peek-body">
       <input id="devPeekId" type="hidden">
-      <input id="devPeekTitle" class="doc-title-input" placeholder="Tên công việc kỹ thuật / tính năng / bug cần xử lý...">
+      <input id="devPeekTitle" class="doc-title-input" placeholder="Tên đầu việc IT rõ ràng (vd: Cập nhật webhook tồn kho Shopee -> Hub)...">
 
       <!-- LINKED REPO QUICK CARD -->
-      <div id="devPeekRepoCard" style="display:none;background:#171922;border:1px solid rgba(6,182,212,0.3);border-radius:var(--radius-lg);padding:12px 14px;flex-direction:column;gap:8px;"></div>
+      <div id="devPeekRepoCard" style="display:none;background:#131722;border:1px solid rgba(34,211,238,0.28);border-radius:var(--radius-lg);padding:12px 14px;flex-direction:column;gap:8px;"></div>
 
       <!-- DEV PROPERTIES -->
       <div class="props-block">
         <div class="prop-row">
-          <div class="prop-name"><i data-lucide="git-branch"></i> Repo gắn kèm</div>
+          <div class="prop-name"><i data-lucide="folder-git-2"></i> Repo chính</div>
           <div class="prop-field">
             <select id="devPeekRepoId" onchange="onDevPeekRepoChange()" style="width:100%;"></select>
           </div>
         </div>
+        <div class="prop-row" id="devPeekRelatedRow" style="display:none;">
+          <div class="prop-name"><i data-lucide="git-merge"></i> Repo phối hợp</div>
+          <div class="prop-field">
+            <div id="devPeekRelatedReposBox" style="display:flex;gap:5px;flex-wrap:wrap;max-height:84px;overflow-y:auto;"></div>
+          </div>
+        </div>
         <div class="prop-row">
-          <div class="prop-name"><i data-lucide="git-pull-request"></i> Branch / PR</div>
-          <div class="prop-field" style="display:flex;gap:6px;align-items:center;">
-            <input id="devPeekBranch" placeholder="feat/ten-tinh-nang" style="flex:1;font-family:ui-monospace,monospace;">
+          <div class="prop-name"><i data-lucide="git-branch"></i> Branch &amp; Môi trường</div>
+          <div class="prop-field" style="display:grid;grid-template-columns:1fr auto 150px;gap:6px;align-items:center;">
+            <input id="devPeekBranch" placeholder="feat/ten-dau-viec" style="font-family:ui-monospace,monospace;">
             <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11px;" onclick="copyDevCheckoutCmd()" title="Copy lệnh git checkout -b">
-              <i data-lucide="terminal" style="width:12px;height:12px;"></i> Copy checkout
+              <i data-lucide="terminal" style="width:12px;height:12px;"></i> Checkout
             </button>
+            <select id="devPeekTargetEnv">
+              <option value="">Môi trường đích</option>
+              <option value="xeon">Xeon Server (192.168.1.140)</option>
+              <option value="production">Production Live</option>
+              <option value="staging">Staging / Test</option>
+              <option value="extension">Chrome Extension NV</option>
+              <option value="local">Máy trạm Local</option>
+            </select>
           </div>
         </div>
         <div class="prop-row">
           <div class="prop-name"><i data-lucide="link"></i> Link PR / Commit</div>
           <div class="prop-field" style="display:flex;gap:6px;">
-            <input id="devPeekGitLink" placeholder="https://github.com/.../pull/12" style="flex:1;">
+            <input id="devPeekGitLink" placeholder="https://github.com/.../commit/..." style="flex:1;">
             <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11px;" onclick="const u=$('devPeekGitLink').value.trim(); if(u) window.open(u,'_blank');">Mở ↗</button>
           </div>
         </div>
         <div class="prop-row">
-          <div class="prop-name"><i data-lucide="box"></i> Dự án / Module</div>
+          <div class="prop-name"><i data-lucide="layers"></i> Dự án / Phân loại</div>
           <div class="prop-field" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
-            <select id="devPeekModule">
-              <option value="Content Hub">Content Hub</option>
-              <option value="POS">POS</option>
-              <option value="Web">Web Derma/Pharma</option>
-              <option value="Shopee Tool">Shopee Tool</option>
-              <option value="Automation">Automation / n8n</option>
-              <option value="Khác">Khác</option>
-            </select>
+            <input id="devPeekModule" list="devModuleDatalist" class="brand-input" style="padding:5px 8px;font-size:12.5px;" placeholder="Nhóm dự án (vd: Content Hub)">
+            <datalist id="devModuleDatalist">
+              <option value="Content Hub"></option>
+              <option value="POS & Cửa Hàng"></option>
+              <option value="Web Derma/Pharma"></option>
+              <option value="Shopee & E-com"></option>
+              <option value="Ads & Marketing"></option>
+              <option value="Zalo & Automation"></option>
+              <option value="AI & Media Studio"></option>
+              <option value="Hạ Tầng & Proxy"></option>
+            </datalist>
             <select id="devPeekType">
-              <option value="feature">✨ Feature</option>
-              <option value="bug">🐛 Bug</option>
-              <option value="automation">🤖 Automation</option>
-              <option value="infra">⚙️ Infra / DevOps</option>
+              <option value="feature">Feature (Tính năng mới)</option>
+              <option value="update">Update / Nâng cấp dự án</option>
+              <option value="bug">Bug (Sửa lỗi)</option>
+              <option value="hotfix">Hotfix (Khẩn cấp Live)</option>
+              <option value="automation">Automation / Bot</option>
+              <option value="infra">Infra / Server / Docker</option>
             </select>
             <select id="devPeekPriority">
-              <option value="high">🔴 Cao</option>
-              <option value="medium">🟡 Trung bình</option>
-              <option value="low">⚪ Thấp</option>
+              <option value="high">Ưu tiên Cao</option>
+              <option value="medium">Trung bình</option>
+              <option value="low">Thấp</option>
             </select>
           </div>
         </div>
         <div class="prop-row">
-          <div class="prop-name"><i data-lucide="activity"></i> Tiến độ &amp; Giao việc</div>
+          <div class="prop-name"><i data-lucide="user-check"></i> Trạng thái &amp; Người làm</div>
           <div class="prop-field" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
             <select id="devPeekStatus">
-              <option value="backlog">📋 Backlog</option>
-              <option value="in_progress">🔨 Đang làm</option>
-              <option value="testing">🧪 Testing / QA</option>
-              <option value="done">✅ Hoàn thành</option>
+              <option value="backlog">Backlog (Chờ nhận)</option>
+              <option value="in_progress">Đang thực hiện</option>
+              <option value="testing">Testing / Nghiệm thu</option>
+              <option value="done">Hoàn thành</option>
             </select>
             <select id="devPeekAssignee"></select>
             <input id="devPeekDue" type="date">
@@ -1298,44 +1329,168 @@
         </div>
       </div>
 
-      <!-- DEV SUBTASKS CHECKLIST -->
-      <div style="background:#14161f;border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;display:flex;flex-direction:column;gap:10px;">
-        <div style="display:flex;align-items:center;justify-content:space-between;">
-          <strong style="font-size:12px;color:var(--text-muted);display:flex;align-items:center;gap:6px;">
-            <i data-lucide="list-checks" style="width:14px;height:14px;color:#34d399;"></i> CHECKLIST ĐẦU VIỆC / TIÊU CHÍ NGHIỆM THU
+      <!-- DEV SUBTASKS CHECKLIST (SOP TỪNG BƯỚC CHO IT LÀM THEO) -->
+      <div style="background:#131622;border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <strong style="font-size:12px;color:var(--text);display:flex;align-items:center;gap:6px;">
+            <i data-lucide="list-checks" style="width:14px;height:14px;color:#34d399;"></i> CÁC BƯỚC THỰC HIỆN (IT LÀM THEO TỪNG BƯỚC)
           </strong>
-          <span id="devChecklistProgress" style="font-size:11.5px;font-weight:700;color:#34d399;">0/0</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="applyDevChecklistPreset('feature')">+ Mẫu Feature</button>
+            <button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="applyDevChecklistPreset('bug')">+ Mẫu Sửa Bug</button>
+            <button type="button" class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="applyDevChecklistPreset('update')">+ Mẫu Update Server</button>
+            <span id="devChecklistProgress" style="font-size:11.5px;font-weight:700;color:#34d399;margin-left:4px;">0/0</span>
+          </div>
         </div>
         <div id="devChecklistItems" style="display:flex;flex-direction:column;gap:6px;"></div>
         <div style="display:flex;gap:6px;">
-          <input id="devNewCheckItem" class="brand-input" style="flex:1;font-size:12px;" placeholder="Thêm đầu việc nhỏ (Enter để thêm)..." onkeydown="if(event.key==='Enter'){event.preventDefault();addDevCheckItem();}">
-          <button type="button" class="btn-notion" onclick="addDevCheckItem()"><i data-lucide="plus"></i> Thêm</button>
+          <input id="devNewCheckItem" class="brand-input" style="flex:1;font-size:12px;" placeholder="Thêm bước thực hiện cụ thể (Enter để thêm)..." onkeydown="if(event.key==='Enter'){event.preventDefault();addDevCheckItem();}">
+          <button type="button" class="btn-notion" onclick="addDevCheckItem()"><i data-lucide="plus"></i> Thêm bước</button>
         </div>
       </div>
 
       <!-- TECHNICAL SPEC -->
       <div class="editor-section">
         <div class="editor-toolbar">
-          <span>📐 ĐẶC TẢ KỸ THUẬT &amp; MÔ TẢ CHI TIẾT (SPEC)</span>
+          <span>ĐẶC TẢ KỸ THUẬT &amp; YÊU CẦU ĐẦU RA</span>
         </div>
-        <textarea id="devPeekDesc" class="notion-textarea-canvas" style="min-height:170px;" placeholder="Mô tả luồng dữ liệu, API cần sửa, input/output, edge-case cần xử lý..."></textarea>
+        <textarea id="devPeekDesc" class="notion-textarea-canvas" style="min-height:145px;" placeholder="Mô tả rõ bài toán, file/API cần chạm tới, input/output và điều kiện hoàn thành..."></textarea>
       </div>
 
       <!-- RUN / TEST / DEPLOY COMMANDS -->
       <div style="display:flex;flex-direction:column;gap:6px;">
         <div style="display:flex;align-items:center;justify-content:space-between;">
-          <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">💻 LỆNH CHẠY LOCAL / TEST / DEPLOY</span>
+          <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">LỆNH CHẠY LOCAL / TEST / DEPLOY CHUẨN</span>
           <button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;" onclick="copyDevEnvCommands()">
             <i data-lucide="copy" style="width:11px;height:11px;"></i> Copy lệnh
           </button>
         </div>
-        <textarea id="devPeekCommands" class="notion-textarea-canvas" style="min-height:80px;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#93c5fd;" placeholder="npm run dev&#10;pytest tests/&#10;git push origin feat/..."></textarea>
+        <textarea id="devPeekCommands" class="notion-textarea-canvas" style="min-height:76px;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#bae6fd;" placeholder="git pull origin main&#10;pytest&#10;docker compose restart content-hub"></textarea>
       </div>
 
-      <!-- QA / TEST NOTES -->
+      <!-- QA & RESULT HANDOVER -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">GHI CHÚ QA / KIỂM THỬ</span>
+          <textarea id="devPeekTestNotes" class="notion-textarea-canvas" style="min-height:72px;font-size:12.5px;" placeholder="Các kịch bản đã test, log kiểm tra..."></textarea>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <span style="font-size:11.5px;font-weight:700;color:#6ee7b7;">BÁO CÁO BÀN GIAO (KẾT QUẢ &amp; COMMIT)</span>
+          <textarea id="devPeekResultSummary" class="notion-textarea-canvas" style="min-height:72px;font-size:12.5px;" placeholder="IT điền sau khi làm xong: Mã commit, link live đã kiểm tra, lưu ý vận hành..."></textarea>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 10C. PROJECT UPDATE & DEPLOY RUNBOOK SIDE PEEK (#UP-XXX) -->
+  <div id="devUpdatePeekBackdrop" class="side-peek-backdrop" onclick="closeProjectUpdateSidePeek()"></div>
+  <aside id="devUpdatePeekPanel" class="side-peek-panel" style="width:760px;">
+    <div class="peek-header">
+      <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
+        <i data-lucide="rocket" style="width:16px;height:16px;color:#34d399;"></i>
+        <span id="updPeekHeaderLabel">Đợt Update &amp; Deploy Dự Án</span>
+        <span id="updPeekRefBadge" class="it-ref-code upd" style="display:none;" onclick="copyRawText(this.textContent, 'Đã copy mã Update')"></span>
+      </div>
+      <div style="display:flex;gap:7px;flex-wrap:wrap;">
+        <button id="btnDeleteUpdPeek" class="btn-notion danger" onclick="deleteCurrentProjectUpdate()" style="display:none;">
+          <i data-lucide="trash-2"></i> Xóa
+        </button>
+        <button class="btn-notion" style="color:#6ee7b7;border-color:rgba(16,185,129,0.35);" onclick="saveProjectUpdateSidePeek('deployed')">
+          <i data-lucide="check-circle-2"></i> Lưu &amp; Chốt Đã Live
+        </button>
+        <button class="btn-notion primary" onclick="saveProjectUpdateSidePeek('')">
+          <i data-lucide="save"></i> Lưu Đợt Update
+        </button>
+        <button class="btn-notion" onclick="closeProjectUpdateSidePeek()">Đóng</button>
+      </div>
+    </div>
+
+    <div class="peek-body">
+      <input id="updPeekId" type="hidden">
+      <input id="updPeekTitle" class="doc-title-input" placeholder="Tiêu đề đợt Update (vd: Deploy Content Hub v17.0 lên Xeon)...">
+
+      <div class="props-block">
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="folder-git-2"></i> Repo &amp; Nhánh</div>
+          <div class="prop-field" style="display:grid;grid-template-columns:1.6fr 0.8fr 0.9fr;gap:6px;">
+            <select id="updPeekRepoId" onchange="onUpdPeekRepoChange()"></select>
+            <input id="updPeekBranch" placeholder="main" style="font-family:ui-monospace,monospace;">
+            <input id="updPeekCommit" placeholder="Commit SHA" style="font-family:ui-monospace,monospace;">
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="tag"></i> Phiên bản &amp; Môi trường</div>
+          <div class="prop-field" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <input id="updPeekVersion" placeholder="Version (vd: v17.0)">
+            <select id="updPeekEnv">
+              <option value="production">Production Live</option>
+              <option value="xeon">Xeon Server (192.168.1.140)</option>
+              <option value="web_hosting">Web Hosting (Derma/Pharma)</option>
+              <option value="extension">Chrome Extension Nhân viên</option>
+              <option value="staging">Staging / Test</option>
+            </select>
+            <select id="updPeekType">
+              <option value="release">Release / Tính năng</option>
+              <option value="hotfix">Hotfix Khẩn</option>
+              <option value="db_migration">DB Migration / Schema</option>
+              <option value="config_env">Cấu hình .env / Infra</option>
+              <option value="sync_pull">Git Pull / Đồng bộ</option>
+            </select>
+          </div>
+        </div>
+        <div class="prop-row">
+          <div class="prop-name"><i data-lucide="activity"></i> Tiến độ &amp; Phụ trách</div>
+          <div class="prop-field" style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <select id="updPeekStatus">
+              <option value="planned">Chờ Update (Planned)</option>
+              <option value="deploying">Đang chạy Deploy</option>
+              <option value="verifying">Đang kiểm tra Live</option>
+              <option value="deployed">Đã lên Live (Deployed)</option>
+              <option value="rolled_back">Đã Rollback</option>
+            </select>
+            <select id="updPeekAssignee"></select>
+            <input id="updPeekVerifyUrl" placeholder="URL Health Check (https://...)">
+          </div>
+        </div>
+      </div>
+
+      <!-- UPDATE STEP-BY-STEP CHECKLIST -->
+      <div style="background:#131622;border:1px solid var(--border);border-radius:var(--radius-lg);padding:14px;display:flex;flex-direction:column;gap:10px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <strong style="font-size:12px;color:var(--text);display:flex;align-items:center;gap:6px;">
+            <i data-lucide="shield-check" style="width:14px;height:14px;color:#34d399;"></i> QUY TRÌNH DEPLOY &amp; NGHIỆM THU TỪNG BƯỚC
+          </strong>
+          <span id="updStepsProgress" style="font-size:11.5px;font-weight:700;color:#34d399;">0/0</span>
+        </div>
+        <div id="updStepsList" style="display:flex;flex-direction:column;gap:6px;"></div>
+        <div style="display:flex;gap:6px;">
+          <input id="updNewStepInput" class="brand-input" style="flex:1;font-size:12px;" placeholder="Thêm bước kiểm tra deploy (Enter để thêm)..." onkeydown="if(event.key==='Enter'){event.preventDefault();addUpdStepItem();}">
+          <button type="button" class="btn-notion" onclick="addUpdStepItem()"><i data-lucide="plus"></i> Thêm</button>
+        </div>
+      </div>
+
+      <!-- CHANGELOG -->
+      <div class="editor-section">
+        <div class="editor-toolbar">
+          <span>NỘI DUNG THAY ĐỔI (CHANGELOG &amp; LƯU Ý CHO TEAM)</span>
+        </div>
+        <textarea id="updPeekChangelog" class="notion-textarea-canvas" style="min-height:115px;" placeholder="- Những tính năng / bản vá có trong đợt update này&#10;- Nhân sự Content / Sale / Thu ngân có cần F5 hoặc reload Extension không?"></textarea>
+      </div>
+
+      <!-- DEPLOY & ROLLBACK COMMANDS -->
       <div style="display:flex;flex-direction:column;gap:6px;">
-        <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">🧪 GHI CHÚ QA / KẾT QUẢ TEST</span>
-        <textarea id="devPeekTestNotes" class="notion-textarea-canvas" style="min-height:70px;font-size:13px;" placeholder="Kết quả test trên staging/production, bug còn tồn đọng..."></textarea>
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">LỆNH CHẠY UPDATE TRÊN SERVER (1-CLICK COPY)</span>
+          <button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;" onclick="copyRawText($('updPeekCommands').value, 'Đã copy lệnh Update!')">
+            <i data-lucide="copy" style="width:11px;height:11px;"></i> Copy lệnh Update
+          </button>
+        </div>
+        <textarea id="updPeekCommands" class="notion-textarea-canvas" style="min-height:76px;font-family:ui-monospace,Consolas,monospace;font-size:12px;color:#bae6fd;" placeholder="ssh xeon &quot;cd C:\khaihoan-content-hub &amp;&amp; git pull origin main &amp;&amp; docker compose restart content-hub&quot;"></textarea>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:6px;">
+        <span style="font-size:11.5px;font-weight:700;color:var(--text-muted);">PHƯƠNG ÁN ROLLBACK KHI SỰ CỐ</span>
+        <textarea id="updPeekRollback" class="notion-textarea-canvas" style="min-height:56px;font-family:ui-monospace,Consolas,monospace;font-size:12px;" placeholder="git checkout HEAD~1 &amp;&amp; docker compose restart ..."></textarea>
       </div>
     </div>
   </aside>
@@ -2524,12 +2679,12 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=17.0"></script>
+  <script src="/static/js/core_content.js?v=17.1"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=11.5"></script>
   <script src="/static/js/operation.js?v=14.6"></script>
   <script src="/static/js/shopee_hub.js?v=3.6"></script>
-  <script src="/static/js/dev.js?v=8.0"></script>
+  <script src="/static/js/dev.js?v=17.1"></script>
   <script src="/static/js/admin.js?v=11.3"></script>
   <script src="/static/js/notes.js?v=11.2"></script>
   <script id="phase1bOpsScript">

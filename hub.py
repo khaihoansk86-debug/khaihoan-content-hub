@@ -96,8 +96,11 @@ VALID_FORMATS = ("single_image", "carousel", "video_reels", "text_only", "seo_ar
 VALID_NEXT_ACTORS = ("human", "anti", "gpt", "done")
 KNOWLEDGE_CATEGORIES = ("eeat", "planning", "voice", "sop")
 VALID_DEV_STATUSES = ("backlog", "in_progress", "testing", "done")
-VALID_DEV_TYPES = ("feature", "bug", "automation", "infra")
+VALID_DEV_TYPES = ("feature", "bug", "update", "hotfix", "automation", "infra")
 VALID_DEV_PRIORITIES = ("high", "medium", "low")
+VALID_UPDATE_STATUSES = ("planned", "deploying", "verifying", "deployed", "rolled_back")
+VALID_UPDATE_TYPES = ("release", "hotfix", "config_env", "db_migration", "sync_pull")
+VALID_GIT_PROVIDERS = ("github", "gitlab", "gitea", "custom")
 VALID_NOTE_CATEGORIES = ("note", "structure", "checklist", "sop")
 
 
@@ -516,6 +519,39 @@ def _init_db_schema_once(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_media_jobs_post
         ON media_jobs(post_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS dev_project_updates (
+            id TEXT PRIMARY KEY,
+            ref_code TEXT DEFAULT '',
+            repo_id TEXT DEFAULT '',
+            project_group TEXT DEFAULT 'Chung',
+            version_tag TEXT DEFAULT '',
+            commit_sha TEXT DEFAULT '',
+            branch_name TEXT DEFAULT 'main',
+            environment TEXT DEFAULT 'production',
+            update_type TEXT DEFAULT 'release',
+            status TEXT NOT NULL DEFAULT 'planned',
+            title TEXT NOT NULL,
+            changelog TEXT DEFAULT '',
+            run_commands TEXT DEFAULT '',
+            rollback_plan TEXT DEFAULT '',
+            steps_json TEXT DEFAULT '[]',
+            verify_url TEXT DEFAULT '',
+            verify_status TEXT DEFAULT '',
+            assignee_id TEXT DEFAULT '',
+            deployed_by TEXT DEFAULT '',
+            scheduled_at TEXT DEFAULT '',
+            deployed_at TEXT DEFAULT '',
+            linked_task_ids_json TEXT DEFAULT '[]',
+            created_by TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_dev_updates_repo
+        ON dev_project_updates(repo_id, updated_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_dev_updates_status
+        ON dev_project_updates(status, updated_at DESC);
         """
     )
     # Lightweight schema migrations for existing databases
@@ -592,6 +628,31 @@ def _init_db_schema_once(conn: sqlite3.Connection) -> None:
         "ALTER TABLE ops_products ADD COLUMN short_desc TEXT DEFAULT ''",
         "ALTER TABLE ops_products ADD COLUMN synced_at TEXT DEFAULT ''",
         "ALTER TABLE ops_products ADD COLUMN ref_code TEXT DEFAULT ''",
+        "ALTER TABLE git_connections ADD COLUMN base_url TEXT DEFAULT ''",
+        "ALTER TABLE git_connections ADD COLUMN default_group TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN ref_code TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN provider TEXT DEFAULT 'github'",
+        "ALTER TABLE dev_repos ADD COLUMN account_label TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN deploy_target TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN server_path TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN update_commands TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN health_url TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN health_status TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN health_latency_ms INTEGER DEFAULT 0",
+        "ALTER TABLE dev_repos ADD COLUMN health_checked_at TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN last_commit_sha TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN last_commit_msg TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN last_commit_author TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN last_commit_at TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN deployed_commit_sha TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN last_deployed_at TEXT DEFAULT ''",
+        "ALTER TABLE dev_repos ADD COLUMN current_version TEXT DEFAULT ''",
+        "ALTER TABLE dev_tasks ADD COLUMN ref_code TEXT DEFAULT ''",
+        "ALTER TABLE dev_tasks ADD COLUMN target_env TEXT DEFAULT ''",
+        "ALTER TABLE dev_tasks ADD COLUMN related_repos_json TEXT DEFAULT '[]'",
+        "ALTER TABLE dev_tasks ADD COLUMN started_at TEXT DEFAULT ''",
+        "ALTER TABLE dev_tasks ADD COLUMN completed_at TEXT DEFAULT ''",
+        "ALTER TABLE dev_tasks ADD COLUMN result_summary TEXT DEFAULT ''",
     ):
         try:
             conn.execute(alter_sql)
@@ -613,6 +674,7 @@ def _init_db_schema_once(conn: sqlite3.Connection) -> None:
     _seed_default_knowledge(conn)
     _backfill_ref_codes(conn)
     _backfill_ops_product_codes(conn)
+    _backfill_dev_ref_codes(conn)
 
 
 _DB_INIT_LOCK = threading.Lock()
@@ -836,6 +898,37 @@ def _backfill_ops_product_codes(conn: sqlite3.Connection) -> None:
             seq_by_ch[ch] = seq
         used_codes.add(code.upper())
         conn.execute("UPDATE ops_products SET ref_code=? WHERE id=?", (code, r["id"]))
+
+
+def _next_seq_code(conn: sqlite3.Connection, table: str, prefix: str, pad: int = 3) -> str:
+    rows = conn.execute(f"SELECT ref_code FROM {table} WHERE COALESCE(ref_code, '') != ''").fetchall()
+    max_num = 0
+    tag = f"{prefix.upper()}-"
+    for r in rows:
+        rc = str(r["ref_code"] or "").strip().upper()
+        if rc.startswith(tag):
+            tail = rc[len(tag):]
+            if tail.isdigit():
+                max_num = max(max_num, int(tail))
+    return f"{prefix.upper()}-{max_num + 1:0{pad}d}"
+
+
+def _backfill_dev_ref_codes(conn: sqlite3.Connection) -> None:
+    for tbl, pfx, pad, order_col in (
+        ("dev_repos", "RP", 2, "updated_at ASC, id ASC"),
+        ("dev_tasks", "IT", 3, "updated_at ASC, id ASC"),
+        ("dev_project_updates", "UP", 3, "updated_at ASC, id ASC"),
+    ):
+        try:
+            need = conn.execute(f"SELECT 1 FROM {tbl} WHERE COALESCE(ref_code, '') = '' LIMIT 1").fetchone()
+            if not need:
+                continue
+            empty_rows = conn.execute(f"SELECT id FROM {tbl} WHERE COALESCE(ref_code, '') = '' ORDER BY {order_col}").fetchall()
+            for r in empty_rows:
+                code = _next_seq_code(conn, tbl, pfx, pad=pad)
+                conn.execute(f"UPDATE {tbl} SET ref_code=? WHERE id=?", (code, r["id"]))
+        except sqlite3.OperationalError:
+            pass
 
 
 def _resolve_ops_product_row(conn: sqlite3.Connection, product_ref: str) -> sqlite3.Row | None:
@@ -3148,6 +3241,42 @@ def delete_ops_product(product_id: str, db_path: Path = DB_PATH) -> dict[str, An
     return {"deleted": product_id}
 
 
+# ---------------------------------------------------------------------------
+# IT & DevOps Hub: Tasks (SOP Runbook), Multi-Git Repos & Project Updates
+# ---------------------------------------------------------------------------
+
+def _resolve_dev_entity_id(conn: sqlite3.Connection, table: str, ref_or_id: str) -> str:
+    clean = str(ref_or_id or "").strip().lstrip("#")
+    if not clean:
+        return ""
+    row = conn.execute(
+        f"SELECT id FROM {table} WHERE id=? OR UPPER(ref_code)=?",
+        (clean, clean.upper()),
+    ).fetchone()
+    return str(row["id"]) if row else clean
+
+
+def _infer_repo_project_group(name: str, full_name: str = "", description: str = "", fallback: str = "Chung") -> str:
+    blob = f"{name} {full_name} {description}".lower()
+    if any(k in blob for k in ("content-hub", "content_hub", "content-graph", "khaihoan-content")):
+        return "Content Hub"
+    if any(k in blob for k in ("pharmapos", "skincare-pos", "spapos", "khaihoanpos", "pos", "parking")):
+        return "POS & Cửa Hàng"
+    if any(k in blob for k in ("webkhaihoan", "wordpress", "woocommerce", "derma.com", "pharma.com")):
+        return "Web Derma/Pharma"
+    if any(k in blob for k in ("shopee", "return-watcher", "thuocsi", "keyword")):
+        return "Shopee & E-com"
+    if any(k in blob for k in ("facebook-ads", "meta-ads", "ads-campaign", "ads")):
+        return "Ads & Marketing"
+    if any(k in blob for k in ("zalo", "n8n", "automation", "omnilogin", "auto-hub")):
+        return "Zalo & Automation"
+    if any(k in blob for k in ("eagle", "gphotos", "vietdub", "capcut", "vox-ai", "vision")):
+        return "AI & Media Studio"
+    if any(k in blob for k in ("proxy", "3proxy", "rustdesk", "infra", "tunnel")):
+        return "Hạ Tầng & Proxy"
+    return fallback or "Chung"
+
+
 def _hydrate_dev_task(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     raw_cl = d.pop("checklist_json", "[]") or "[]"
@@ -3155,13 +3284,30 @@ def _hydrate_dev_task(row: sqlite3.Row) -> dict[str, Any]:
         d["checklist"] = json.loads(raw_cl) if isinstance(raw_cl, str) else []
     except Exception:
         d["checklist"] = []
+    raw_rel = d.pop("related_repos_json", "[]") or "[]"
+    try:
+        d["related_repos"] = json.loads(raw_rel) if isinstance(raw_rel, str) else []
+    except Exception:
+        d["related_repos"] = []
+    d.setdefault("ref_code", "")
     d.setdefault("repo_id", "")
     d.setdefault("branch_name", "")
     d.setdefault("env_commands", "")
+    d.setdefault("target_env", "")
+    d.setdefault("started_at", "")
+    d.setdefault("completed_at", "")
+    d.setdefault("result_summary", "")
     return d
 
 
-def list_dev_tasks(status: str = "", module: str = "", task_type: str = "", repo_id: str = "", db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+def list_dev_tasks(
+    status: str = "",
+    module: str = "",
+    task_type: str = "",
+    repo_id: str = "",
+    assignee_id: str = "",
+    db_path: Path = DB_PATH,
+) -> list[dict[str, Any]]:
     clauses, params = [], []
     if status:
         clauses.append("status = ?")
@@ -3172,12 +3318,25 @@ def list_dev_tasks(status: str = "", module: str = "", task_type: str = "", repo
     if task_type:
         clauses.append("task_type = ?")
         params.append(task_type)
-    if repo_id:
-        clauses.append("repo_id = ?")
-        params.append(repo_id)
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    if assignee_id:
+        clauses.append("assignee_id = ?")
+        params.append(assignee_id)
     with get_db(db_path) as db:
-        rows = db.execute(f"SELECT * FROM dev_tasks {where} ORDER BY CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, updated_at DESC", params).fetchall()
+        if repo_id:
+            eff_rid = _resolve_dev_entity_id(db, "dev_repos", repo_id)
+            clauses.append("(repo_id = ? OR related_repos_json LIKE ?)")
+            params.extend([eff_rid, f'%"{eff_rid}"%'])
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = db.execute(
+            f"""
+            SELECT * FROM dev_tasks {where}
+            ORDER BY
+                CASE status WHEN 'in_progress' THEN 0 WHEN 'testing' THEN 1 WHEN 'backlog' THEN 2 ELSE 3 END,
+                CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END,
+                updated_at DESC
+            """,
+            params,
+        ).fetchall()
     return [_hydrate_dev_task(r) for r in rows]
 
 
@@ -3195,25 +3354,65 @@ def upsert_dev_task(
     created_by: str = "",
     task_id: str = "",
     repo_id: str = "",
+    related_repos: list[str] | None = None,
     branch_name: str = "",
+    target_env: str = "",
     checklist: list[dict[str, Any]] | None = None,
     env_commands: str = "",
+    result_summary: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
     t_title = title.strip() or "Task kỹ thuật mới"
+    _assert_not_corrupted_utf8(t_title, description, test_notes, result_summary)
     if status not in VALID_DEV_STATUSES:
         raise ValueError(f"Trạng thái Dev '{status}' không hợp lệ.")
     if task_type not in VALID_DEV_TYPES:
         task_type = "feature"
     if priority not in VALID_DEV_PRIORITIES:
         priority = "medium"
-    tid = task_id or f"dev_{int(time.time() * 1000)}_{random.randint(100, 999)}"
+
     cl_json = json.dumps(checklist if isinstance(checklist, list) else [], ensure_ascii=False)
+    now = _now()
     with get_db(db_path) as db:
+        eff_tid = _resolve_dev_entity_id(db, "dev_tasks", task_id) if task_id else ""
+        existing = db.execute("SELECT * FROM dev_tasks WHERE id=?", (eff_tid,)).fetchone() if eff_tid else None
+        tid = existing["id"] if existing else (eff_tid or f"dev_{int(time.time() * 1000)}_{random.randint(100, 999)}")
+        ref_code = (existing["ref_code"] if existing and existing["ref_code"] else "") or _next_seq_code(db, "dev_tasks", "IT", pad=3)
+
+        eff_repo_id = _resolve_dev_entity_id(db, "dev_repos", repo_id) if repo_id else ""
+        rel_ids = []
+        if isinstance(related_repos, list):
+            for rr in related_repos:
+                resolved_rr = _resolve_dev_entity_id(db, "dev_repos", str(rr))
+                if resolved_rr and resolved_rr != eff_repo_id and resolved_rr not in rel_ids:
+                    rel_ids.append(resolved_rr)
+        rel_json = json.dumps(rel_ids, ensure_ascii=False)
+
+        eff_module = (module or "").strip()
+        if (not eff_module or eff_module == "Content Hub") and eff_repo_id:
+            rp_row = db.execute("SELECT project_group FROM dev_repos WHERE id=?", (eff_repo_id,)).fetchone()
+            if rp_row and rp_row["project_group"] and not module.strip():
+                eff_module = rp_row["project_group"]
+        eff_module = eff_module or "Content Hub"
+
+        started_at = existing["started_at"] if existing else ""
+        completed_at = existing["completed_at"] if existing else ""
+        if status in ("in_progress", "testing", "done") and not started_at:
+            started_at = now
+        if status == "done" and not completed_at:
+            completed_at = now
+        elif status != "done":
+            completed_at = ""
+
         db.execute(
             """
-            INSERT INTO dev_tasks(id, title, module, task_type, priority, status, assignee_id, due_date, git_link, description, test_notes, created_by, repo_id, branch_name, checklist_json, env_commands, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO dev_tasks(
+                id, ref_code, title, module, task_type, priority, status, assignee_id, due_date,
+                git_link, description, test_notes, created_by, repo_id, related_repos_json,
+                branch_name, target_env, checklist_json, env_commands, result_summary,
+                started_at, completed_at, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
                 title=excluded.title,
                 module=excluded.module,
@@ -3226,54 +3425,116 @@ def upsert_dev_task(
                 description=excluded.description,
                 test_notes=excluded.test_notes,
                 repo_id=excluded.repo_id,
+                related_repos_json=excluded.related_repos_json,
                 branch_name=excluded.branch_name,
+                target_env=excluded.target_env,
                 checklist_json=excluded.checklist_json,
                 env_commands=excluded.env_commands,
+                result_summary=excluded.result_summary,
+                started_at=excluded.started_at,
+                completed_at=excluded.completed_at,
                 updated_at=excluded.updated_at
             """,
-            (tid, t_title, module.strip() or "Content Hub", task_type, priority, status, assignee_id, due_date, git_link, description, test_notes, created_by, repo_id.strip(), branch_name.strip(), cl_json, env_commands, _now()),
+            (
+                tid,
+                ref_code,
+                t_title,
+                eff_module,
+                task_type,
+                priority,
+                status,
+                assignee_id,
+                due_date,
+                git_link.strip(),
+                description,
+                test_notes,
+                created_by,
+                eff_repo_id,
+                rel_json,
+                branch_name.strip(),
+                target_env.strip(),
+                cl_json,
+                env_commands,
+                result_summary,
+                started_at,
+                completed_at,
+                now,
+            ),
         )
         row = db.execute("SELECT * FROM dev_tasks WHERE id=?", (tid,)).fetchone()
     return _hydrate_dev_task(row)
 
 
 def update_dev_task(task_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
-    allowed = {"title", "module", "task_type", "priority", "status", "assignee_id", "due_date", "git_link", "description", "test_notes", "repo_id", "branch_name", "env_commands"}
+    allowed = {
+        "title", "module", "task_type", "priority", "status", "assignee_id", "due_date",
+        "git_link", "description", "test_notes", "repo_id", "branch_name", "env_commands",
+        "target_env", "result_summary",
+    }
     updates = {k: v for k, v in fields.items() if k in allowed}
     _assert_not_corrupted_utf8(
         updates.get("title"),
-        updates.get("caption"),
-        updates.get("notes"),
-        updates.get("handoff_note"),
-        updates.get("angle_note"),
-        (fields.get("platform_meta") or {}).get("first_comment") if isinstance(fields.get("platform_meta"), dict) else "",
+        updates.get("description"),
+        updates.get("test_notes"),
+        updates.get("result_summary"),
     )
-    if "checklist" in fields and isinstance(fields["checklist"], list):
-        updates["checklist_json"] = json.dumps(fields["checklist"], ensure_ascii=False)
-    if "status" in updates and updates["status"] not in VALID_DEV_STATUSES:
-        raise ValueError(f"Trạng thái Dev '{updates['status']}' không hợp lệ.")
-    if not updates:
-        raise ValueError("Không có trường nào hợp lệ để cập nhật.")
-    updates["updated_at"] = _now()
-    sets = ", ".join(f"{k}=?" for k in updates)
+    now = _now()
     with get_db(db_path) as db:
-        cur = db.execute(f"UPDATE dev_tasks SET {sets} WHERE id=?", [*updates.values(), task_id])
-        if cur.rowcount == 0:
+        eff_tid = _resolve_dev_entity_id(db, "dev_tasks", task_id)
+        existing = db.execute("SELECT * FROM dev_tasks WHERE id=?", (eff_tid,)).fetchone()
+        if not existing:
             raise KeyError(f"Không tìm thấy dev task '{task_id}'")
-        row = db.execute("SELECT * FROM dev_tasks WHERE id=?", (task_id,)).fetchone()
+
+        if "repo_id" in updates and updates["repo_id"]:
+            updates["repo_id"] = _resolve_dev_entity_id(db, "dev_repos", str(updates["repo_id"]))
+        if "related_repos" in fields and isinstance(fields["related_repos"], list):
+            rel_ids = [_resolve_dev_entity_id(db, "dev_repos", str(x)) for x in fields["related_repos"] if str(x).strip()]
+            updates["related_repos_json"] = json.dumps(rel_ids, ensure_ascii=False)
+        if "checklist" in fields and isinstance(fields["checklist"], list):
+            updates["checklist_json"] = json.dumps(fields["checklist"], ensure_ascii=False)
+        elif "toggle_check_index" in fields:
+            idx = int(fields["toggle_check_index"])
+            try:
+                cur_cl = json.loads(existing["checklist_json"] or "[]")
+            except Exception:
+                cur_cl = []
+            if 0 <= idx < len(cur_cl) and isinstance(cur_cl[idx], dict):
+                cur_cl[idx]["done"] = not bool(cur_cl[idx].get("done"))
+                updates["checklist_json"] = json.dumps(cur_cl, ensure_ascii=False)
+                if cur_cl[idx]["done"] and existing["status"] == "backlog" and "status" not in updates:
+                    updates["status"] = "in_progress"
+
+        if "status" in updates:
+            st = updates["status"]
+            if st not in VALID_DEV_STATUSES:
+                raise ValueError(f"Trạng thái Dev '{st}' không hợp lệ.")
+            if st in ("in_progress", "testing", "done") and not (existing["started_at"] or ""):
+                updates["started_at"] = now
+            if st == "done":
+                updates["completed_at"] = now
+            else:
+                updates["completed_at"] = ""
+
+        if not updates:
+            raise ValueError("Không có trường nào hợp lệ để cập nhật.")
+        updates["updated_at"] = now
+        sets = ", ".join(f"{k}=?" for k in updates)
+        db.execute(f"UPDATE dev_tasks SET {sets} WHERE id=?", [*updates.values(), eff_tid])
+        row = db.execute("SELECT * FROM dev_tasks WHERE id=?", (eff_tid,)).fetchone()
     return _hydrate_dev_task(row)
 
 
 def delete_dev_task(task_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
     with get_db(db_path) as db:
-        cur = db.execute("DELETE FROM dev_tasks WHERE id=?", (task_id,))
+        eff_tid = _resolve_dev_entity_id(db, "dev_tasks", task_id)
+        cur = db.execute("DELETE FROM dev_tasks WHERE id=?", (eff_tid,))
         if cur.rowcount == 0:
             raise KeyError(f"Không tìm thấy dev task '{task_id}'")
-    return {"deleted": task_id}
+    return {"deleted": eff_tid}
 
 
 # ---------------------------------------------------------------------------
-# Git Connections & Linked Dev Repositories (Multi-GitHub Sync)
+# Git Connections & Multi-Provider Scattered Repositories
 # ---------------------------------------------------------------------------
 
 def _hydrate_dev_repo(row: sqlite3.Row) -> dict[str, Any]:
@@ -3283,18 +3544,58 @@ def _hydrate_dev_repo(row: sqlite3.Row) -> dict[str, Any]:
     except Exception:
         d["linked_repos"] = []
     d["is_private"] = bool(d.get("is_private", 0))
+    d.setdefault("ref_code", "")
+    d.setdefault("provider", "github")
+    d.setdefault("account_label", "")
+    d.setdefault("deploy_target", "")
+    d.setdefault("server_path", "")
+    d.setdefault("update_commands", "")
+    d.setdefault("health_url", "")
+    d.setdefault("health_status", "")
+    d["health_latency_ms"] = int(d.get("health_latency_ms") or 0)
+    d.setdefault("health_checked_at", "")
+    d.setdefault("last_commit_sha", "")
+    d.setdefault("last_commit_msg", "")
+    d.setdefault("last_commit_author", "")
+    d.setdefault("last_commit_at", "")
+    d.setdefault("deployed_commit_sha", "")
+    d.setdefault("last_deployed_at", "")
+    d.setdefault("current_version", "")
+
+    if not d["account_label"]:
+        fn = str(d.get("full_name") or "")
+        if "/" in fn:
+            d["account_label"] = fn.split("/", 1)[0]
+        elif d.get("html_url"):
+            parsed_u = parse_git_remote_url(d["html_url"])
+            d["account_label"] = parsed_u.get("owner") or parsed_u.get("host") or d["provider"]
+
+    l_sha = str(d.get("last_commit_sha") or "").strip()[:7]
+    dep_sha = str(d.get("deployed_commit_sha") or "").strip()[:7]
+    if l_sha and dep_sha:
+        d["needs_update"] = l_sha != dep_sha
+    elif d.get("last_commit_at") and d.get("last_deployed_at"):
+        d["needs_update"] = str(d["last_commit_at"]) > str(d["last_deployed_at"])
+    elif l_sha and not dep_sha and (d.get("deploy_target") or d.get("deploy_url") or d.get("update_commands")):
+        d["needs_update"] = True
+    else:
+        d["needs_update"] = False
     return d
 
 
 def list_git_connections(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
     with get_db(db_path) as db:
-        rows = db.execute("SELECT id, label, provider, username_or_org, token, last_synced_at, repo_count, created_at FROM git_connections ORDER BY created_at DESC").fetchall()
+        rows = db.execute(
+            "SELECT id, label, provider, username_or_org, token, base_url, default_group, last_synced_at, repo_count, created_at FROM git_connections ORDER BY created_at DESC"
+        ).fetchall()
     out = []
     for r in rows:
         d = dict(r)
         tok = d.pop("token", "") or ""
         d["has_token"] = bool(tok)
-        d["token_preview"] = (tok[:8] + "..." + tok[-4:]) if len(tok) > 12 else ("***" if tok else "")
+        d["token_preview"] = (tok[:6] + "..." + tok[-4:]) if len(tok) > 12 else ("***" if tok else "")
+        d.setdefault("base_url", "")
+        d.setdefault("default_group", "")
         out.append(d)
     return out
 
@@ -3304,23 +3605,37 @@ def upsert_git_connection(
     provider: str = "github",
     username_or_org: str = "",
     token: str = "",
+    base_url: str = "",
+    default_group: str = "",
     connection_id: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    clean_label = (label or "").strip() or (username_or_org or "GitHub").strip()
+    prov = (provider or "github").strip().lower()
+    if prov not in VALID_GIT_PROVIDERS:
+        prov = "github"
+    clean_label = (label or "").strip() or (username_or_org or prov.upper()).strip()
     cid = connection_id or f"git_{int(time.time() * 1000)}_{random.randint(100, 999)}"
     with get_db(db_path) as db:
+        if not connection_id and username_or_org.strip():
+            ex = db.execute(
+                "SELECT id FROM git_connections WHERE provider=? AND LOWER(username_or_org)=LOWER(?)",
+                (prov, username_or_org.strip()),
+            ).fetchone()
+            if ex:
+                cid = ex["id"]
         db.execute(
             """
-            INSERT INTO git_connections(id, label, provider, username_or_org, token, last_synced_at, repo_count, created_at)
-            VALUES(?,?,?,?,?,'',0,?)
+            INSERT INTO git_connections(id, label, provider, username_or_org, token, base_url, default_group, last_synced_at, repo_count, created_at)
+            VALUES(?,?,?,?,?,?,?,'',0,?)
             ON CONFLICT(id) DO UPDATE SET
                 label=excluded.label,
                 provider=excluded.provider,
                 username_or_org=excluded.username_or_org,
+                base_url=excluded.base_url,
+                default_group=excluded.default_group,
                 token=CASE WHEN excluded.token != '' THEN excluded.token ELSE git_connections.token END
             """,
-            (cid, clean_label, provider or "github", username_or_org.strip(), token.strip(), _now()),
+            (cid, clean_label, prov, username_or_org.strip(), token.strip(), base_url.strip().rstrip("/"), default_group.strip(), _now()),
         )
     return next(c for c in list_git_connections(db_path) if c["id"] == cid)
 
@@ -3333,7 +3648,12 @@ def delete_git_connection(connection_id: str, db_path: Path = DB_PATH) -> dict[s
     return {"deleted": connection_id}
 
 
-def list_dev_repos(project_group: str = "", connection_id: str = "", db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+def list_dev_repos(
+    project_group: str = "",
+    connection_id: str = "",
+    needs_update_only: bool = False,
+    db_path: Path = DB_PATH,
+) -> list[dict[str, Any]]:
     clauses, params = [], []
     if project_group:
         clauses.append("project_group = ?")
@@ -3343,14 +3663,20 @@ def list_dev_repos(project_group: str = "", connection_id: str = "", db_path: Pa
         params.append(connection_id)
     where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     with get_db(db_path) as db:
-        rows = db.execute(f"SELECT * FROM dev_repos {where} ORDER BY project_group ASC, pushed_at DESC, name ASC", params).fetchall()
-    return [_hydrate_dev_repo(r) for r in rows]
+        rows = db.execute(
+            f"SELECT * FROM dev_repos {where} ORDER BY project_group ASC, COALESCE(NULLIF(last_commit_at,''), pushed_at) DESC, name ASC",
+            params,
+        ).fetchall()
+    items = [_hydrate_dev_repo(r) for r in rows]
+    if needs_update_only:
+        items = [x for x in items if x.get("needs_update")]
+    return items
 
 
 def upsert_dev_repo(
     name: str,
     full_name: str = "",
-    project_group: str = "Chung",
+    project_group: str = "",
     html_url: str = "",
     clone_url: str = "",
     default_branch: str = "main",
@@ -3358,6 +3684,15 @@ def upsert_dev_repo(
     is_private: bool = False,
     description: str = "",
     deploy_url: str = "",
+    deploy_target: str = "",
+    server_path: str = "",
+    update_commands: str = "",
+    health_url: str = "",
+    provider: str = "",
+    account_label: str = "",
+    current_version: str = "",
+    deployed_commit_sha: str = "",
+    last_deployed_at: str = "",
     linked_repos: list[str] | None = None,
     architecture_doc: str = "",
     connection_id: str = "",
@@ -3365,34 +3700,103 @@ def upsert_dev_repo(
     repo_id: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    clean_name = (name or "").strip()
+    parsed = parse_git_remote_url(html_url or clone_url)
+    clean_name = (name or parsed.get("repo") or "").strip()
     if not clean_name:
         raise ValueError("Tên Repo không được để trống.")
-    rid = repo_id or f"repo_{int(time.time() * 1000)}_{random.randint(100, 999)}"
-    c_url = clone_url.strip() or (f"{html_url.rstrip('/')}.git" if html_url.strip() else "")
-    lr_json = json.dumps(linked_repos if isinstance(linked_repos, list) else [], ensure_ascii=False)
+    eff_full = (full_name or parsed.get("full_name") or clean_name).strip()
+    eff_prov = (provider or parsed.get("provider") or "github").strip().lower()
+    eff_acct = (account_label or parsed.get("owner") or "").strip()
+    eff_html = (html_url or parsed.get("html_url") or "").strip()
+    c_url = (clone_url or parsed.get("clone_url") or (f"{eff_html.rstrip('/')}.git" if eff_html.startswith("http") else "")).strip()
+    eff_group = (project_group or "").strip() or _infer_repo_project_group(clean_name, eff_full, description, fallback="Chung")
+    now = _now()
+
     with get_db(db_path) as db:
+        eff_rid = _resolve_dev_entity_id(db, "dev_repos", repo_id) if repo_id else ""
+        existing = db.execute("SELECT * FROM dev_repos WHERE id=?", (eff_rid,)).fetchone() if eff_rid else None
+        if not existing and eff_full and "/" in eff_full:
+            existing = db.execute("SELECT * FROM dev_repos WHERE LOWER(full_name)=LOWER(?)", (eff_full,)).fetchone()
+        if not existing and eff_html:
+            existing = db.execute("SELECT * FROM dev_repos WHERE LOWER(html_url)=LOWER(?)", (eff_html.rstrip("/"),)).fetchone()
+
+        rid = existing["id"] if existing else (eff_rid or f"repo_{int(time.time() * 1000)}_{random.randint(100, 999)}")
+        ref_code = (existing["ref_code"] if existing and existing["ref_code"] else "") or _next_seq_code(db, "dev_repos", "RP", pad=2)
+
+        if isinstance(linked_repos, list):
+            resolved_links = []
+            for lr in linked_repos:
+                rl = _resolve_dev_entity_id(db, "dev_repos", str(lr))
+                if rl and rl != rid and rl not in resolved_links:
+                    resolved_links.append(rl)
+            lr_json = json.dumps(resolved_links, ensure_ascii=False)
+        else:
+            lr_json = existing["linked_repos_json"] if existing else "[]"
+
         db.execute(
             """
-            INSERT INTO dev_repos(id, connection_id, name, full_name, project_group, html_url, clone_url, default_branch, language, is_private, description, deploy_url, linked_repos_json, architecture_doc, pushed_at, updated_at)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO dev_repos(
+                id, ref_code, connection_id, provider, account_label, name, full_name, project_group,
+                html_url, clone_url, default_branch, language, is_private, description,
+                deploy_url, deploy_target, server_path, update_commands, health_url,
+                current_version, deployed_commit_sha, last_deployed_at,
+                linked_repos_json, architecture_doc, pushed_at, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
+                connection_id=CASE WHEN excluded.connection_id != '' THEN excluded.connection_id ELSE dev_repos.connection_id END,
+                provider=CASE WHEN excluded.provider != '' THEN excluded.provider ELSE dev_repos.provider END,
+                account_label=CASE WHEN excluded.account_label != '' THEN excluded.account_label ELSE dev_repos.account_label END,
                 name=excluded.name,
                 full_name=excluded.full_name,
                 project_group=excluded.project_group,
-                html_url=excluded.html_url,
-                clone_url=excluded.clone_url,
+                html_url=CASE WHEN excluded.html_url != '' THEN excluded.html_url ELSE dev_repos.html_url END,
+                clone_url=CASE WHEN excluded.clone_url != '' THEN excluded.clone_url ELSE dev_repos.clone_url END,
                 default_branch=excluded.default_branch,
-                language=excluded.language,
+                language=CASE WHEN excluded.language != '' THEN excluded.language ELSE dev_repos.language END,
                 is_private=excluded.is_private,
                 description=excluded.description,
                 deploy_url=excluded.deploy_url,
+                deploy_target=excluded.deploy_target,
+                server_path=excluded.server_path,
+                update_commands=excluded.update_commands,
+                health_url=excluded.health_url,
+                current_version=CASE WHEN excluded.current_version != '' THEN excluded.current_version ELSE dev_repos.current_version END,
+                deployed_commit_sha=CASE WHEN excluded.deployed_commit_sha != '' THEN excluded.deployed_commit_sha ELSE dev_repos.deployed_commit_sha END,
+                last_deployed_at=CASE WHEN excluded.last_deployed_at != '' THEN excluded.last_deployed_at ELSE dev_repos.last_deployed_at END,
                 linked_repos_json=excluded.linked_repos_json,
                 architecture_doc=excluded.architecture_doc,
                 pushed_at=CASE WHEN excluded.pushed_at != '' THEN excluded.pushed_at ELSE dev_repos.pushed_at END,
                 updated_at=excluded.updated_at
             """,
-            (rid, connection_id, clean_name, full_name.strip() or clean_name, project_group.strip() or "Chung", html_url.strip(), c_url, default_branch.strip() or "main", language.strip(), 1 if is_private else 0, description.strip(), deploy_url.strip(), lr_json, architecture_doc, pushed_at, _now()),
+            (
+                rid,
+                ref_code,
+                connection_id,
+                eff_prov,
+                eff_acct,
+                clean_name,
+                eff_full,
+                eff_group,
+                eff_html.rstrip("/") if eff_html else "",
+                c_url,
+                (default_branch or "main").strip(),
+                language.strip(),
+                1 if is_private else 0,
+                description.strip(),
+                deploy_url.strip(),
+                deploy_target.strip(),
+                server_path.strip(),
+                update_commands.strip(),
+                health_url.strip(),
+                current_version.strip(),
+                deployed_commit_sha.strip(),
+                last_deployed_at.strip(),
+                lr_json,
+                architecture_doc,
+                pushed_at,
+                now,
+            ),
         )
         row = db.execute("SELECT * FROM dev_repos WHERE id=?", (rid,)).fetchone()
     return _hydrate_dev_repo(row)
@@ -3400,10 +3804,56 @@ def upsert_dev_repo(
 
 def delete_dev_repo(repo_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
     with get_db(db_path) as db:
-        cur = db.execute("DELETE FROM dev_repos WHERE id=?", (repo_id,))
+        eff_rid = _resolve_dev_entity_id(db, "dev_repos", repo_id)
+        cur = db.execute("DELETE FROM dev_repos WHERE id=?", (eff_rid,))
         if cur.rowcount == 0:
             raise KeyError(f"Không tìm thấy Repo '{repo_id}'")
-    return {"deleted": repo_id}
+    return {"deleted": eff_rid}
+
+
+def parse_git_remote_url(raw_url: str) -> dict[str, str]:
+    u = str(raw_url or "").strip()
+    if not u:
+        return {}
+    host = ""
+    path = ""
+    m_ssh = re.match(r"^git@([^:]+):(.+?)(?:\.git)?/?$", u)
+    if m_ssh:
+        host = m_ssh.group(1).lower()
+        path = m_ssh.group(2).strip("/")
+    elif "://" in u:
+        pu = urllib.parse.urlparse(u)
+        host = (pu.hostname or "").lower()
+        path = re.sub(r"\.git$", "", (pu.path or "").strip("/"))
+    elif re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", u):
+        host = "github.com"
+        path = re.sub(r"\.git$", "", u)
+    if not host or not path:
+        return {}
+    parts = [p for p in path.split("/") if p]
+    if len(parts) < 2:
+        return {"host": host, "repo": parts[0] if parts else ""}
+    repo = parts[-1]
+    owner = "/".join(parts[:-1])
+    provider = "github" if "github" in host else ("gitlab" if "gitlab" in host else ("gitea" if "gitea" in host else "custom"))
+    scheme_base = f"https://{host}"
+    html_url = f"{scheme_base}/{owner}/{repo}"
+    return {
+        "provider": provider,
+        "host": host,
+        "base_url": scheme_base,
+        "owner": owner,
+        "repo": repo,
+        "full_name": f"{owner}/{repo}",
+        "html_url": html_url,
+        "clone_url": f"{html_url}.git",
+    }
+
+
+def _http_json_get(url: str, headers: dict[str, str], timeout: float = 15.0) -> Any:
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
 def sync_git_connection(connection_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
@@ -3411,77 +3861,986 @@ def sync_git_connection(connection_id: str, db_path: Path = DB_PATH) -> dict[str
         conn_row = db.execute("SELECT * FROM git_connections WHERE id=?", (connection_id,)).fetchone()
     if not conn_row:
         raise KeyError(f"Không tìm thấy nguồn Git '{connection_id}'")
+    provider = (conn_row["provider"] or "github").strip().lower()
     token = (conn_row["token"] or "").strip()
     user_or_org = (conn_row["username_or_org"] or "").strip()
+    base_url = (conn_row["base_url"] or "").strip().rstrip("/")
+    default_group = (conn_row["default_group"] or "").strip()
 
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "KhaiHoan-ContentHub-DevOps",
-    }
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-        url = "https://api.github.com/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator,organization_member"
-    elif user_or_org:
-        url = f"https://api.github.com/users/{urllib.parse.quote(user_or_org)}/repos?per_page=100&sort=updated"
+    normalized_items: list[dict[str, Any]] = []
+    if provider == "github":
+        headers = {"Accept": "application/vnd.github+json", "User-Agent": "KhaiHoan-ContentHub-DevOps"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        for page in range(1, 4):
+            if token and not user_or_org:
+                api_url = f"https://api.github.com/user/repos?per_page=100&page={page}&sort=updated&affiliation=owner,collaborator,organization_member"
+            elif token and user_or_org:
+                api_url = f"https://api.github.com/user/repos?per_page=100&page={page}&sort=updated&affiliation=owner,collaborator,organization_member"
+            elif user_or_org:
+                api_url = f"https://api.github.com/users/{urllib.parse.quote(user_or_org)}/repos?per_page=100&page={page}&sort=updated"
+            else:
+                raise ValueError("Cần nhập GitHub Token hoặc Username/Org để đồng bộ Repo.")
+            try:
+                batch = _http_json_get(api_url, headers, timeout=18.0)
+            except urllib.error.HTTPError as he:
+                if page == 1 and not token and he.code == 404 and user_or_org:
+                    batch = _http_json_get(
+                        f"https://api.github.com/orgs/{urllib.parse.quote(user_or_org)}/repos?per_page=100&page={page}&sort=updated",
+                        headers,
+                        timeout=18.0,
+                    )
+                else:
+                    raise
+            if not isinstance(batch, list) or not batch:
+                break
+            for it in batch:
+                fn = str(it.get("full_name") or "")
+                owner = ((it.get("owner") or {}).get("login") or (fn.split("/", 1)[0] if "/" in fn else user_or_org))
+                if token and user_or_org and owner.lower() != user_or_org.lower():
+                    continue
+                normalized_items.append({
+                    "ext_id": f"gh_{it.get('id') or fn.replace('/', '_')}",
+                    "provider": "github",
+                    "account_label": owner,
+                    "name": it.get("name") or fn,
+                    "full_name": fn or it.get("name") or "",
+                    "html_url": it.get("html_url") or "",
+                    "clone_url": it.get("clone_url") or "",
+                    "default_branch": it.get("default_branch") or "main",
+                    "language": it.get("language") or "",
+                    "is_private": bool(it.get("private")),
+                    "description": it.get("description") or "",
+                    "homepage": it.get("homepage") or "",
+                    "pushed_at": it.get("pushed_at") or "",
+                })
+            if len(batch) < 100:
+                break
+    elif provider == "gitlab":
+        gl_base = base_url or "https://gitlab.com"
+        headers = {"User-Agent": "KhaiHoan-ContentHub-DevOps"}
+        if token:
+            headers["PRIVATE-TOKEN"] = token
+        if user_or_org and not token:
+            api_url = f"{gl_base}/api/v4/users/{urllib.parse.quote(user_or_org)}/projects?per_page=100&order_by=last_activity_at"
+        else:
+            q_mem = "membership=true&" if token else ""
+            q_search = f"search={urllib.parse.quote(user_or_org)}&" if user_or_org else ""
+            api_url = f"{gl_base}/api/v4/projects?{q_mem}{q_search}per_page=100&order_by=last_activity_at"
+        batch = _http_json_get(api_url, headers, timeout=18.0)
+        for it in (batch if isinstance(batch, list) else []):
+            fn = str(it.get("path_with_namespace") or it.get("name") or "")
+            owner = (it.get("namespace") or {}).get("full_path") or (fn.split("/", 1)[0] if "/" in fn else user_or_org)
+            normalized_items.append({
+                "ext_id": f"gl_{it.get('id') or fn.replace('/', '_')}",
+                "provider": "gitlab",
+                "account_label": owner,
+                "name": it.get("path") or it.get("name") or fn,
+                "full_name": fn,
+                "html_url": it.get("web_url") or "",
+                "clone_url": it.get("http_url_to_repo") or "",
+                "default_branch": it.get("default_branch") or "main",
+                "language": "",
+                "is_private": (it.get("visibility") != "public"),
+                "description": it.get("description") or "",
+                "homepage": "",
+                "pushed_at": it.get("last_activity_at") or "",
+            })
+    elif provider == "gitea":
+        if not base_url:
+            raise ValueError("Nguồn Gitea cần nhập Base URL (vd: https://git.congty.vn).")
+        headers = {"User-Agent": "KhaiHoan-ContentHub-DevOps"}
+        if token:
+            headers["Authorization"] = f"token {token}"
+            api_url = f"{base_url}/api/v1/user/repos?limit=100"
+        elif user_or_org:
+            api_url = f"{base_url}/api/v1/users/{urllib.parse.quote(user_or_org)}/repos?limit=100"
+        else:
+            raise ValueError("Cần nhập Token hoặc Username cho Gitea.")
+        batch = _http_json_get(api_url, headers, timeout=18.0)
+        for it in (batch if isinstance(batch, list) else []):
+            fn = str(it.get("full_name") or it.get("name") or "")
+            owner = ((it.get("owner") or {}).get("login") or (fn.split("/", 1)[0] if "/" in fn else user_or_org))
+            normalized_items.append({
+                "ext_id": f"gt_{it.get('id') or fn.replace('/', '_')}",
+                "provider": "gitea",
+                "account_label": owner,
+                "name": it.get("name") or fn,
+                "full_name": fn,
+                "html_url": it.get("html_url") or "",
+                "clone_url": it.get("clone_url") or "",
+                "default_branch": it.get("default_branch") or "main",
+                "language": it.get("language") or "",
+                "is_private": bool(it.get("private")),
+                "description": it.get("description") or "",
+                "homepage": it.get("website") or "",
+                "pushed_at": it.get("updated_at") or "",
+            })
     else:
-        raise ValueError("Cần nhập GitHub Token hoặc Username/Org để đồng bộ Repo.")
-
-    req = urllib.request.Request(url, headers=headers, method="GET")
-    with urllib.request.urlopen(req, timeout=20) as resp:
-        repos_data = json.loads(resp.read().decode("utf-8"))
+        raise ValueError(f"Nguồn '{provider}' dùng chế độ thêm URL / Bulk Import.")
 
     synced = 0
     now = _now()
+    synced_ids: list[str] = []
     with get_db(db_path) as db:
-        for item in repos_data:
-            full_name = item.get("full_name") or item.get("name") or ""
+        for item in normalized_items:
+            full_name = item["full_name"]
             if not full_name:
                 continue
-            rid = "gh_" + str(item.get("id") or full_name.replace("/", "_"))
-            existing = db.execute("SELECT project_group, deploy_url, linked_repos_json, architecture_doc FROM dev_repos WHERE id=?", (rid,)).fetchone()
-            p_group = existing["project_group"] if existing else (conn_row["label"] or "GitHub")
-            deploy_u = existing["deploy_url"] if existing else (item.get("homepage") or "")
-            linked_j = existing["linked_repos_json"] if existing else "[]"
-            arch_doc = existing["architecture_doc"] if existing else ""
+            existing = db.execute(
+                "SELECT * FROM dev_repos WHERE id=? OR LOWER(full_name)=LOWER(?) OR (html_url != '' AND LOWER(html_url)=LOWER(?))",
+                (item["ext_id"], full_name, item["html_url"].rstrip("/")),
+            ).fetchone()
+            rid = existing["id"] if existing else item["ext_id"]
+            ref_code = (existing["ref_code"] if existing and existing["ref_code"] else "") or _next_seq_code(db, "dev_repos", "RP", pad=2)
+            p_group = (
+                existing["project_group"]
+                if (existing and existing["project_group"] and existing["project_group"] not in ("Chung", "GitHub", conn_row["label"]))
+                else (default_group or _infer_repo_project_group(item["name"], full_name, item["description"], fallback=conn_row["label"] or "Chung"))
+            )
+            deploy_u = (existing["deploy_url"] if existing and existing["deploy_url"] else "") or item["homepage"]
             db.execute(
                 """
-                INSERT INTO dev_repos(id, connection_id, name, full_name, project_group, html_url, clone_url, default_branch, language, is_private, description, deploy_url, linked_repos_json, architecture_doc, pushed_at, updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                INSERT INTO dev_repos(
+                    id, ref_code, connection_id, provider, account_label, name, full_name, project_group,
+                    html_url, clone_url, default_branch, language, is_private, description,
+                    deploy_url, linked_repos_json, architecture_doc, pushed_at, updated_at
+                )
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(id) DO UPDATE SET
                     connection_id=excluded.connection_id,
+                    provider=excluded.provider,
+                    account_label=excluded.account_label,
                     name=excluded.name,
                     full_name=excluded.full_name,
+                    project_group=excluded.project_group,
                     html_url=excluded.html_url,
                     clone_url=excluded.clone_url,
                     default_branch=excluded.default_branch,
-                    language=excluded.language,
+                    language=CASE WHEN excluded.language != '' THEN excluded.language ELSE dev_repos.language END,
                     is_private=excluded.is_private,
-                    description=excluded.description,
-                    pushed_at=excluded.pushed_at,
+                    description=CASE WHEN excluded.description != '' THEN excluded.description ELSE dev_repos.description END,
+                    deploy_url=CASE WHEN dev_repos.deploy_url != '' THEN dev_repos.deploy_url ELSE excluded.deploy_url END,
+                    pushed_at=CASE WHEN excluded.pushed_at != '' THEN excluded.pushed_at ELSE dev_repos.pushed_at END,
                     updated_at=excluded.updated_at
                 """,
                 (
                     rid,
+                    ref_code,
                     connection_id,
-                    item.get("name") or full_name,
+                    item["provider"],
+                    item["account_label"],
+                    item["name"],
                     full_name,
                     p_group,
-                    item.get("html_url") or "",
-                    item.get("clone_url") or "",
-                    item.get("default_branch") or "main",
-                    item.get("language") or "",
-                    1 if item.get("private") else 0,
-                    item.get("description") or "",
+                    item["html_url"].rstrip("/"),
+                    item["clone_url"],
+                    item["default_branch"],
+                    item["language"],
+                    1 if item["is_private"] else 0,
+                    item["description"],
                     deploy_u,
-                    linked_j,
-                    arch_doc,
-                    item.get("pushed_at") or "",
+                    existing["linked_repos_json"] if existing else "[]",
+                    existing["architecture_doc"] if existing else "",
+                    item["pushed_at"],
                     now,
                 ),
             )
             synced += 1
+            synced_ids.append(rid)
         db.execute("UPDATE git_connections SET last_synced_at=?, repo_count=? WHERE id=?", (now, synced, connection_id))
+
+    if synced_ids:
+        try:
+            refresh_dev_repos_git_commits(db_path=db_path)
+        except Exception:
+            pass
     return {"connection_id": connection_id, "synced": synced, "last_synced_at": now}
+
+
+def _fetch_single_repo_latest_commit(repo_dict: dict[str, Any], token_by_conn: dict[str, tuple[str, str]], token_by_owner: dict[str, str]) -> dict[str, Any]:
+    rid = repo_dict["id"]
+    prov = (repo_dict.get("provider") or "github").lower()
+    fn = (repo_dict.get("full_name") or "").strip()
+    html_u = (repo_dict.get("html_url") or "").strip()
+    parsed = parse_git_remote_url(html_u or repo_dict.get("clone_url") or fn)
+    full_name = fn if "/" in fn else parsed.get("full_name", "")
+    if not full_name or "/" not in full_name:
+        return {"id": rid, "ok": False}
+
+    conn_id = repo_dict.get("connection_id") or ""
+    tok, base_u = token_by_conn.get(conn_id, ("", ""))
+    owner_low = full_name.split("/", 1)[0].lower()
+    if not tok and owner_low in token_by_owner:
+        tok = token_by_owner[owner_low]
+    branch = (repo_dict.get("default_branch") or "main").strip()
+
+    try:
+        if prov == "github" or "github.com" in (parsed.get("host") or ""):
+            headers = {"Accept": "application/vnd.github+json", "User-Agent": "KhaiHoan-ContentHub-DevOps"}
+            if tok:
+                headers["Authorization"] = f"Bearer {tok}"
+            url = f"https://api.github.com/repos/{full_name}/commits/{urllib.parse.quote(branch)}"
+            data = _http_json_get(url, headers, timeout=8.0)
+            sha = str(data.get("sha") or "")
+            c_info = data.get("commit") or {}
+            msg = str(c_info.get("message") or "").splitlines()[0][:180]
+            author = str((c_info.get("author") or {}).get("name") or ((data.get("author") or {}).get("login") or ""))
+            c_date = str((c_info.get("committer") or {}).get("date") or (c_info.get("author") or {}).get("date") or "")
+            return {"id": rid, "ok": True, "sha": sha, "msg": msg, "author": author, "date": c_date}
+        if prov == "gitlab":
+            gl_base = base_u or parsed.get("base_url") or "https://gitlab.com"
+            headers = {"User-Agent": "KhaiHoan-ContentHub-DevOps"}
+            if tok:
+                headers["PRIVATE-TOKEN"] = tok
+            enc_proj = urllib.parse.quote(full_name, safe="")
+            url = f"{gl_base}/api/v4/projects/{enc_proj}/repository/commits/{urllib.parse.quote(branch)}"
+            data = _http_json_get(url, headers, timeout=8.0)
+            return {
+                "id": rid,
+                "ok": True,
+                "sha": str(data.get("id") or ""),
+                "msg": str(data.get("title") or data.get("message") or "").splitlines()[0][:180],
+                "author": str(data.get("author_name") or ""),
+                "date": str(data.get("committed_date") or ""),
+            }
+    except Exception as exc:
+        return {"id": rid, "ok": False, "error": str(exc)}
+    return {"id": rid, "ok": False}
+
+
+def refresh_dev_repos_git_commits(repo_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    import concurrent.futures
+
+    with get_db(db_path) as db:
+        conns = db.execute("SELECT id, username_or_org, token, base_url FROM git_connections").fetchall()
+        token_by_conn = {r["id"]: ((r["token"] or "").strip(), (r["base_url"] or "").strip()) for r in conns}
+        token_by_owner = {
+            (r["username_or_org"] or "").strip().lower(): (r["token"] or "").strip()
+            for r in conns
+            if (r["username_or_org"] or "").strip() and (r["token"] or "").strip()
+        }
+        if repo_id:
+            eff_rid = _resolve_dev_entity_id(db, "dev_repos", repo_id)
+            rows = db.execute("SELECT * FROM dev_repos WHERE id=?", (eff_rid,)).fetchall()
+        else:
+            rows = db.execute("SELECT * FROM dev_repos").fetchall()
+
+    targets = [dict(r) for r in rows]
+    if not targets:
+        return {"checked": 0, "updated": 0}
+
+    results: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(6, len(targets))) as pool:
+        futs = [pool.submit(_fetch_single_repo_latest_commit, t, token_by_conn, token_by_owner) for t in targets]
+        for f in concurrent.futures.as_completed(futs):
+            try:
+                results.append(f.result())
+            except Exception:
+                pass
+
+    updated = 0
+    now = _now()
+    with get_db(db_path) as db:
+        for res in results:
+            if not res.get("ok") or not res.get("sha"):
+                continue
+            db.execute(
+                """
+                UPDATE dev_repos
+                SET last_commit_sha=?, last_commit_msg=?, last_commit_author=?,
+                    last_commit_at=CASE WHEN ? != '' THEN ? ELSE last_commit_at END,
+                    pushed_at=CASE WHEN ? != '' THEN ? ELSE pushed_at END,
+                    updated_at=?
+                WHERE id=?
+                """,
+                (
+                    res["sha"],
+                    res["msg"],
+                    res["author"],
+                    res["date"],
+                    res["date"],
+                    res["date"],
+                    res["date"],
+                    now,
+                    res["id"],
+                ),
+            )
+            updated += 1
+    return {"checked": len(targets), "updated": updated, "checked_at": now}
+
+
+def _probe_single_repo_health(repo_dict: dict[str, Any]) -> dict[str, Any]:
+    rid = repo_dict["id"]
+    target_url = (repo_dict.get("health_url") or "").strip()
+    if not target_url:
+        dep_u = (repo_dict.get("deploy_url") or "").strip()
+        if dep_u.startswith("http://") or dep_u.startswith("https://"):
+            target_url = dep_u
+    if not target_url or not (target_url.startswith("http://") or target_url.startswith("https://")):
+        return {"id": rid, "skipped": True}
+
+    t0 = time.perf_counter()
+    try:
+        req = urllib.request.Request(
+            target_url,
+            headers={"User-Agent": "KhaiHoan-IT-HealthProbe/1.0", "Accept": "*/*"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            code = int(getattr(resp, "status", 200) or 200)
+            ms = max(1, int((time.perf_counter() - t0) * 1000))
+            st = "online" if 200 <= code < 400 else "degraded"
+            return {"id": rid, "status": st, "latency_ms": ms, "code": code}
+    except urllib.error.HTTPError as he:
+        ms = max(1, int((time.perf_counter() - t0) * 1000))
+        st = "degraded" if he.code in (401, 403, 405) else "offline"
+        return {"id": rid, "status": st, "latency_ms": ms, "code": he.code}
+    except Exception:
+        ms = max(1, int((time.perf_counter() - t0) * 1000))
+        return {"id": rid, "status": "offline", "latency_ms": ms, "code": 0}
+
+
+def probe_dev_repos_health(repo_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    import concurrent.futures
+
+    with get_db(db_path) as db:
+        if repo_id:
+            eff_rid = _resolve_dev_entity_id(db, "dev_repos", repo_id)
+            rows = db.execute("SELECT * FROM dev_repos WHERE id=?", (eff_rid,)).fetchall()
+        else:
+            rows = db.execute("SELECT * FROM dev_repos").fetchall()
+
+    targets = [dict(r) for r in rows]
+    probe_targets = [t for t in targets if (t.get("health_url") or "").startswith("http") or (t.get("deploy_url") or "").startswith("http")]
+    if not probe_targets:
+        return {"probed": 0, "online": 0, "offline": 0}
+
+    results: list[dict[str, Any]] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(probe_targets))) as pool:
+        futs = [pool.submit(_probe_single_repo_health, t) for t in probe_targets]
+        for f in concurrent.futures.as_completed(futs):
+            try:
+                r = f.result()
+                if not r.get("skipped"):
+                    results.append(r)
+            except Exception:
+                pass
+
+    now = _now()
+    online_cnt = 0
+    offline_cnt = 0
+    with get_db(db_path) as db:
+        for res in results:
+            if res["status"] == "online":
+                online_cnt += 1
+            elif res["status"] == "offline":
+                offline_cnt += 1
+            db.execute(
+                "UPDATE dev_repos SET health_status=?, health_latency_ms=?, health_checked_at=? WHERE id=?",
+                (res["status"], int(res.get("latency_ms") or 0), now, res["id"]),
+            )
+    return {"probed": len(results), "online": online_cnt, "offline": offline_cnt, "checked_at": now}
+
+
+def bulk_import_git_urls(
+    raw_urls_or_lines: str | list[str],
+    project_group: str = "",
+    deploy_target: str = "",
+    sync_commits: bool = True,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    if isinstance(raw_urls_or_lines, str):
+        lines = [x.strip() for x in re.split(r"[\r\n,;]+", raw_urls_or_lines) if x.strip()]
+    else:
+        lines = [str(x).strip() for x in (raw_urls_or_lines or []) if str(x).strip()]
+    imported: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for raw in lines:
+        parsed = parse_git_remote_url(raw)
+        if not parsed.get("repo"):
+            skipped.append(raw)
+            continue
+        rp = upsert_dev_repo(
+            name=parsed["repo"],
+            full_name=parsed.get("full_name", parsed["repo"]),
+            project_group=project_group,
+            html_url=parsed.get("html_url", ""),
+            clone_url=parsed.get("clone_url", ""),
+            provider=parsed.get("provider", "github"),
+            account_label=parsed.get("owner", ""),
+            deploy_target=deploy_target,
+            db_path=db_path,
+        )
+        imported.append(rp)
+    commit_res = refresh_dev_repos_git_commits(db_path=db_path) if (sync_commits and imported) else {}
+    return {"imported_count": len(imported), "skipped": skipped, "repos": imported, "commits": commit_res}
+
+
+def seed_khaihoan_ecosystem_repos(sync_live: bool = True, db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Idempotently register Khải Hoàn's scattered Git accounts & core project repositories with real server paths & update runbooks."""
+    conn_main = upsert_git_connection(
+        label="GitHub Khải Hoàn (khaihoansk86-debug)",
+        provider="github",
+        username_or_org="khaihoansk86-debug",
+        db_path=db_path,
+    )
+    conn_dev = upsert_git_connection(
+        label="GitHub Dev & AI (khanhle0294)",
+        provider="github",
+        username_or_org="khanhle0294",
+        db_path=db_path,
+    )
+
+    curated = [
+        {
+            "name": "khaihoan-content-hub",
+            "full_name": "khaihoansk86-debug/khaihoan-content-hub",
+            "connection_id": conn_main["id"],
+            "account_label": "khaihoansk86-debug",
+            "project_group": "Content Hub",
+            "html_url": "https://github.com/khaihoansk86-debug/khaihoan-content-hub",
+            "language": "Python / Vanilla JS",
+            "deploy_url": "https://hub.khaihoanderma.com",
+            "health_url": "https://hub.khaihoanderma.com/health",
+            "deploy_target": "Xeon Docker (:8896 + Cloudflared + Sandbox :6080)",
+            "server_path": r"C:\khaihoan-content-hub",
+            "current_version": "v17.0",
+            "description": "Trung tâm điều hành Content, IT, Operation, Shopee Hub & 64 MCP Tools (LAN 192.168.1.140:8896).",
+            "update_commands": "ssh xeon \"cd C:\\khaihoan-content-hub && git pull origin main && docker compose restart content-hub\"",
+            "architecture_doc": "Containers: khaihoan-content-hub (:8896), khaihoan-cloudflared (hub.khaihoanderma.com), khaihoan-chrome-sandbox (:6080).\nDB: /app/data/content_hub.sqlite (WAL). Mount live code hub.py, mcp_server.py, static/.",
+        },
+        {
+            "name": "gphotos-eagle-ai",
+            "full_name": "khaihoansk86-debug/gphotos-eagle-ai",
+            "connection_id": conn_main["id"],
+            "account_label": "khaihoansk86-debug",
+            "project_group": "AI & Media Studio",
+            "html_url": "https://github.com/khaihoansk86-debug/gphotos-eagle-ai",
+            "language": "Python",
+            "deploy_url": "http://127.0.0.1:8898/mcp",
+            "deploy_target": "Mac Mini / Workstation (:8898 + Eagle :41595)",
+            "server_path": r"C:\Users\Admin\Documents\antigravity\amazing-curie\gphotos_eagle_ai",
+            "description": "MCP Vision + Eagle DAM Classifier, Filmstrip Scrubbing & MacInverter cung cấp ảnh thật cho Content Hub.",
+            "update_commands": "cd gphotos_eagle_ai && git pull origin main",
+            "architecture_doc": "Kết nối trực tiếp Eagle Desktop API (:41595) và đồng bộ 2 làn (suggest/commit) lên Xeon Content Hub qua mac_inverter.py.",
+        },
+        {
+            "name": "Khaihoanpharmapos",
+            "full_name": "khaihoansk86-debug/Khaihoanpharmapos",
+            "connection_id": conn_main["id"],
+            "account_label": "khaihoansk86-debug",
+            "project_group": "POS & Cửa Hàng",
+            "html_url": "https://github.com/khaihoansk86-debug/Khaihoanpharmapos",
+            "language": "TypeScript",
+            "deploy_target": "Xeon Supabase (:8000 / Postgres :5432)",
+            "server_path": r"D:\KhaiHoanPOS\pos",
+            "description": "Hệ thống POS Nhà thuốc Khải Hoàn (Bán hàng, Tồn kho, Hóa đơn, Khách hàng).",
+            "update_commands": "cd D:\\KhaiHoanPOS\\pos && git pull origin main && npm install && npm run build",
+            "architecture_doc": "Backend Supabase self-hosted trên Xeon (supabase-db :5432, supabase-envoy :8000). Liên thông Zalo Bot CSKH.",
+        },
+        {
+            "name": "khaihoan-skincare-pos",
+            "full_name": "khaihoansk86-debug/khaihoan-skincare-pos",
+            "connection_id": conn_main["id"],
+            "account_label": "khaihoansk86-debug",
+            "project_group": "POS & Cửa Hàng",
+            "html_url": "https://github.com/khaihoansk86-debug/khaihoan-skincare-pos",
+            "is_private": True,
+            "language": "TypeScript",
+            "deploy_target": "Xeon Supabase SpaPOS (:8010 / Pooler :5433)",
+            "server_path": r"D:\KhaiHoanSpaPOS",
+            "description": "POS & Hồ sơ liệu trình Khải Hoàn Skincare & Spa Clinic.",
+            "update_commands": "cd D:\\KhaiHoanSpaPOS && git pull origin main && npm install && npm run build",
+            "architecture_doc": "Chạy cụm container spapos-* độc lập trên Xeon (spapos-envoy :8010, spapos-pooler :5433).",
+        },
+        {
+            "name": "Khaihoan-zalo-bot",
+            "full_name": "khaihoansk86-debug/Khaihoan-zalo-bot",
+            "connection_id": conn_main["id"],
+            "account_label": "khaihoansk86-debug",
+            "project_group": "Zalo & Automation",
+            "html_url": "https://github.com/khaihoansk86-debug/Khaihoan-zalo-bot",
+            "is_private": True,
+            "language": "TypeScript / Node.js",
+            "deploy_target": "Zalo Gateway (:3000) + Xeon n8n (:5678)",
+            "server_path": r"D:\KhaiHoanPOS\zalo-bot",
+            "description": "Zalo Gateway gửi tin nhắn CSKH, khuyến mãi chia đợt chống spam & bắn thông báo nội bộ từ Content Hub.",
+            "update_commands": "cd D:\\KhaiHoanPOS\\zalo-bot && git pull origin main && pm2 restart zalo-bot",
+            "architecture_doc": "Nhận webhook POST /api/send-message từ Content Hub (zalo_notify.py) và chiến dịch Zalo Promotions từ POS.",
+        },
+        {
+            "name": "Facebook-ads-campaign",
+            "full_name": "khaihoansk86-debug/Facebook-ads-campaign",
+            "connection_id": conn_main["id"],
+            "account_label": "khaihoansk86-debug",
+            "project_group": "Ads & Marketing",
+            "html_url": "https://github.com/khaihoansk86-debug/Facebook-ads-campaign",
+            "language": "Python / JS",
+            "deploy_target": "Meta Ads Cockpit & Xeon Proxy",
+            "server_path": r"D:\code facebook ads khaihoan",
+            "description": "Cockpit quản trị & tự động tối ưu Meta Ads v25.0 cho hệ thống Fanpage Khải Hoàn.",
+            "update_commands": "cd \"D:\\code facebook ads khaihoan\" && git pull origin main",
+            "architecture_doc": "Nhận bài Handoff Ads từ Content Hub (/api/operation/overview) và theo dõi SLA Inbox.",
+        },
+        {
+            "name": "webkhaihoanderma",
+            "full_name": "khaihoansk86-debug/webkhaihoanderma",
+            "connection_id": conn_main["id"],
+            "account_label": "khaihoansk86-debug",
+            "project_group": "Web Derma/Pharma",
+            "html_url": "https://github.com/khaihoansk86-debug/webkhaihoanderma",
+            "language": "PHP / WordPress",
+            "deploy_url": "https://khaihoanderma.com",
+            "health_url": "https://khaihoanderma.com/wp-json/wc/store/v1/products?per_page=1",
+            "deploy_target": "Production Web Hosting (WooCommerce)",
+            "description": "Website thương mại điện tử Khải Hoàn Derma — đồng bộ sản phẩm WD-* realtime 5 phút về Hub.",
+            "update_commands": "Kiểm tra WooCommerce Webhook -> https://hub.khaihoanderma.com/api/webhooks/woocommerce?channel=web_derma",
+            "architecture_doc": "Đồng bộ 2 chiều danh mục sản phẩm WD-* (Derma) & WP-* (khaihoanpharma.com) vào bảng ops_products của Hub.",
+        },
+        {
+            "name": "shopee-return-watcher",
+            "full_name": "khaihoansk86-debug/shopee-return-watcher",
+            "connection_id": conn_main["id"],
+            "account_label": "khaihoansk86-debug",
+            "project_group": "Shopee & E-com",
+            "html_url": "https://github.com/khaihoansk86-debug/shopee-return-watcher",
+            "language": "Python / JS",
+            "deploy_target": "Máy vận hành Shopee -> Xeon Shopee Hub",
+            "server_path": r"D:\shopee-return-watcher",
+            "description": "Theo dõi & đối soát đơn hoàn huỷ Shopee (dermaskin86, btderma.86, daily_house) đẩy về Shopee Hub.",
+            "update_commands": "cd D:\\shopee-return-watcher && git pull origin main",
+            "architecture_doc": "Đẩy dữ liệu hoàn huỷ & tồn kho vào shopee_hub.py (/api/shopee/returns/bulk, /api/shopee/inventory/bulk).",
+        },
+        {
+            "name": "insight-shopee",
+            "full_name": "khanhle0294/insight-shopee",
+            "connection_id": conn_dev["id"],
+            "account_label": "khanhle0294",
+            "project_group": "Shopee & E-com",
+            "html_url": "https://github.com/khanhle0294/insight-shopee",
+            "is_private": True,
+            "language": "Python / TypeScript",
+            "deploy_target": "Local / MCP Keyword Hunter",
+            "server_path": r"D:\insight shopee",
+            "description": "Hệ thống đào từ khóa, phân tích review đối thủ Shopee & Thuocsi (MCP keyword-hunter).",
+            "update_commands": "cd \"D:\\insight shopee\" && git pull origin main",
+            "architecture_doc": "Kết nối MCP keyword-hunter và cung cấp Listing Pack / Insight cho Shopee Hub.",
+        },
+        {
+            "name": "content-graph-ai",
+            "full_name": "khanhle0294/content-graph-ai",
+            "connection_id": conn_dev["id"],
+            "account_label": "khanhle0294",
+            "project_group": "AI & Media Studio",
+            "html_url": "https://github.com/khanhle0294/content-graph-ai",
+            "is_private": True,
+            "language": "Python / TypeScript",
+            "deploy_target": "AI Engine Research",
+            "server_path": r"D:\content-graph-ai",
+            "description": "Đồ thị nội dung & nghiên cứu chiến lược AI đa kênh.",
+            "update_commands": "cd D:\\content-graph-ai && git pull origin main",
+        },
+    ]
+
+    seeded_by_name: dict[str, str] = {}
+    for item in curated:
+        rp = upsert_dev_repo(**item, db_path=db_path)
+        seeded_by_name[item["name"]] = rp["id"]
+
+    # Wire cross-repo architecture links
+    links_map = {
+        "khaihoan-content-hub": ["gphotos-eagle-ai", "Facebook-ads-campaign", "webkhaihoanderma", "shopee-return-watcher", "Khaihoan-zalo-bot"],
+        "Khaihoanpharmapos": ["Khaihoan-zalo-bot", "khaihoan-skincare-pos"],
+        "shopee-return-watcher": ["insight-shopee", "khaihoan-content-hub"],
+    }
+    with get_db(db_path) as db:
+        for src_name, targets in links_map.items():
+            src_id = seeded_by_name.get(src_name)
+            if not src_id:
+                continue
+            row = db.execute("SELECT linked_repos_json FROM dev_repos WHERE id=?", (src_id,)).fetchone()
+            try:
+                cur_links = json.loads((row["linked_repos_json"] if row else "[]") or "[]")
+            except Exception:
+                cur_links = []
+            for t_name in targets:
+                tid = seeded_by_name.get(t_name)
+                if tid and tid not in cur_links:
+                    cur_links.append(tid)
+            db.execute("UPDATE dev_repos SET linked_repos_json=? WHERE id=?", (json.dumps(cur_links), src_id))
+
+    sync_results = []
+    if sync_live:
+        for cid in (conn_main["id"], conn_dev["id"]):
+            try:
+                sync_results.append(sync_git_connection(cid, db_path=db_path))
+            except Exception as exc:
+                sync_results.append({"connection_id": cid, "error": str(exc)})
+        try:
+            refresh_dev_repos_git_commits(db_path=db_path)
+        except Exception:
+            pass
+        try:
+            probe_dev_repos_health(db_path=db_path)
+        except Exception:
+            pass
+
+    return {
+        "ok": True,
+        "seeded_curated": len(curated),
+        "sync_results": sync_results,
+        "total_repos": len(list_dev_repos(db_path=db_path)),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Project Update & Release Pipeline ("Công việc Update cho các Dự án")
+# ---------------------------------------------------------------------------
+
+def _default_update_steps() -> list[dict[str, Any]]:
+    return [
+        {"text": "Kiểm tra git status / backup dữ liệu & biến môi trường (.env)", "done": False},
+        {"text": "Kéo code mới (git pull) & chạy cài đặt / DB migration nếu có", "done": False},
+        {"text": "Build / khởi động lại dịch vụ trên Server đích", "done": False},
+        {"text": "Ping Health URL & kiểm tra luồng chính trên Live", "done": False},
+    ]
+
+
+def _hydrate_project_update(row: sqlite3.Row) -> dict[str, Any]:
+    d = dict(row)
+    try:
+        d["steps"] = json.loads(d.pop("steps_json", "[]") or "[]")
+    except Exception:
+        d["steps"] = []
+    try:
+        d["linked_task_ids"] = json.loads(d.pop("linked_task_ids_json", "[]") or "[]")
+    except Exception:
+        d["linked_task_ids"] = []
+    return d
+
+
+def list_project_updates(
+    repo_id: str = "",
+    project_group: str = "",
+    status: str = "",
+    limit: int = 200,
+    db_path: Path = DB_PATH,
+) -> list[dict[str, Any]]:
+    clauses, params = [], []
+    if project_group:
+        clauses.append("project_group = ?")
+        params.append(project_group)
+    if status:
+        clauses.append("status = ?")
+        params.append(status)
+    with get_db(db_path) as db:
+        if repo_id:
+            eff_rid = _resolve_dev_entity_id(db, "dev_repos", repo_id)
+            clauses.append("repo_id = ?")
+            params.append(eff_rid)
+        where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        rows = db.execute(
+            f"""
+            SELECT * FROM dev_project_updates {where}
+            ORDER BY
+                CASE status WHEN 'deploying' THEN 0 WHEN 'verifying' THEN 1 WHEN 'planned' THEN 2 WHEN 'rolled_back' THEN 3 ELSE 4 END,
+                updated_at DESC
+            LIMIT ?
+            """,
+            [*params, max(1, min(int(limit or 200), 500))],
+        ).fetchall()
+    return [_hydrate_project_update(r) for r in rows]
+
+
+def _sync_repo_after_deployed_update(conn: sqlite3.Connection, upd_row: sqlite3.Row, close_linked_tasks: bool = True) -> None:
+    rid = (upd_row["repo_id"] or "").strip()
+    now = upd_row["deployed_at"] or _now()
+    if rid:
+        rp = conn.execute("SELECT last_commit_sha FROM dev_repos WHERE id=?", (rid,)).fetchone()
+        eff_sha = (upd_row["commit_sha"] or "").strip() or ((rp["last_commit_sha"] if rp else "") or "")
+        ver = (upd_row["version_tag"] or "").strip()
+        conn.execute(
+            """
+            UPDATE dev_repos
+            SET deployed_commit_sha=CASE WHEN ? != '' THEN ? ELSE deployed_commit_sha END,
+                current_version=CASE WHEN ? != '' THEN ? ELSE current_version END,
+                last_deployed_at=?,
+                updated_at=?
+            WHERE id=?
+            """,
+            (eff_sha, eff_sha, ver, ver, now, now, rid),
+        )
+    if close_linked_tasks:
+        try:
+            tids = json.loads(upd_row["linked_task_ids_json"] or "[]")
+        except Exception:
+            tids = []
+        for tid in tids:
+            eff_tid = _resolve_dev_entity_id(conn, "dev_tasks", str(tid))
+            if eff_tid:
+                conn.execute(
+                    "UPDATE dev_tasks SET status='done', completed_at=CASE WHEN completed_at='' THEN ? ELSE completed_at END, updated_at=? WHERE id=?",
+                    (now, now, eff_tid),
+                )
+
+
+def upsert_project_update(
+    title: str,
+    repo_id: str = "",
+    project_group: str = "",
+    version_tag: str = "",
+    commit_sha: str = "",
+    branch_name: str = "",
+    environment: str = "production",
+    update_type: str = "release",
+    status: str = "planned",
+    changelog: str = "",
+    run_commands: str = "",
+    rollback_plan: str = "",
+    steps: list[dict[str, Any]] | None = None,
+    verify_url: str = "",
+    assignee_id: str = "",
+    deployed_by: str = "",
+    scheduled_at: str = "",
+    linked_task_ids: list[str] | None = None,
+    created_by: str = "",
+    update_id: str = "",
+    close_linked_tasks: bool = True,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    clean_title = (title or "").strip() or "Đợt cập nhật dự án"
+    _assert_not_corrupted_utf8(clean_title, changelog, rollback_plan)
+    if status not in VALID_UPDATE_STATUSES:
+        status = "planned"
+    if update_type not in VALID_UPDATE_TYPES:
+        update_type = "release"
+    now = _now()
+
+    with get_db(db_path) as db:
+        eff_uid = _resolve_dev_entity_id(db, "dev_project_updates", update_id) if update_id else ""
+        existing = db.execute("SELECT * FROM dev_project_updates WHERE id=?", (eff_uid,)).fetchone() if eff_uid else None
+        uid = existing["id"] if existing else (eff_uid or f"upd_{int(time.time() * 1000)}_{random.randint(100, 999)}")
+        ref_code = (existing["ref_code"] if existing and existing["ref_code"] else "") or _next_seq_code(db, "dev_project_updates", "UP", pad=3)
+
+        eff_rid = _resolve_dev_entity_id(db, "dev_repos", repo_id) if repo_id else (existing["repo_id"] if existing else "")
+        rp = db.execute("SELECT * FROM dev_repos WHERE id=?", (eff_rid,)).fetchone() if eff_rid else None
+
+        eff_group = (project_group or "").strip() or ((rp["project_group"] if rp else "") or (existing["project_group"] if existing else "Chung"))
+        eff_branch = (branch_name or "").strip() or ((rp["default_branch"] if rp else "") or "main")
+        eff_sha = (commit_sha or "").strip() or ((rp["last_commit_sha"] if rp else "") or "")
+        eff_cmds = (run_commands or "").strip() or ((rp["update_commands"] if rp and not existing else "") or "")
+        eff_verify = (verify_url or "").strip() or ((rp["health_url"] or rp["deploy_url"]) if rp and not existing else "")
+
+        if isinstance(steps, list):
+            steps_list = steps
+        elif existing:
+            try:
+                steps_list = json.loads(existing["steps_json"] or "[]")
+            except Exception:
+                steps_list = _default_update_steps()
+        else:
+            steps_list = _default_update_steps()
+            if status == "deployed":
+                steps_list = [{"text": s["text"], "done": True} for s in steps_list]
+
+        resolved_tasks: list[str] = []
+        if isinstance(linked_task_ids, list):
+            for tid in linked_task_ids:
+                rt = _resolve_dev_entity_id(db, "dev_tasks", str(tid))
+                if rt and rt not in resolved_tasks:
+                    resolved_tasks.append(rt)
+        elif existing:
+            try:
+                resolved_tasks = json.loads(existing["linked_task_ids_json"] or "[]")
+            except Exception:
+                resolved_tasks = []
+
+        deployed_at = existing["deployed_at"] if existing else ""
+        eff_deployed_by = deployed_by or (existing["deployed_by"] if existing else "")
+        if status == "deployed" and not deployed_at:
+            deployed_at = now
+            eff_deployed_by = eff_deployed_by or assignee_id or created_by
+
+        db.execute(
+            """
+            INSERT INTO dev_project_updates(
+                id, ref_code, repo_id, project_group, version_tag, commit_sha, branch_name,
+                environment, update_type, status, title, changelog, run_commands, rollback_plan,
+                steps_json, verify_url, verify_status, assignee_id, deployed_by,
+                scheduled_at, deployed_at, linked_task_ids_json, created_by, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                repo_id=excluded.repo_id,
+                project_group=excluded.project_group,
+                version_tag=excluded.version_tag,
+                commit_sha=excluded.commit_sha,
+                branch_name=excluded.branch_name,
+                environment=excluded.environment,
+                update_type=excluded.update_type,
+                status=excluded.status,
+                title=excluded.title,
+                changelog=excluded.changelog,
+                run_commands=excluded.run_commands,
+                rollback_plan=excluded.rollback_plan,
+                steps_json=excluded.steps_json,
+                verify_url=excluded.verify_url,
+                assignee_id=excluded.assignee_id,
+                deployed_by=excluded.deployed_by,
+                scheduled_at=excluded.scheduled_at,
+                deployed_at=excluded.deployed_at,
+                linked_task_ids_json=excluded.linked_task_ids_json,
+                updated_at=excluded.updated_at
+            """,
+            (
+                uid,
+                ref_code,
+                eff_rid,
+                eff_group,
+                version_tag.strip(),
+                eff_sha,
+                eff_branch,
+                (environment or "production").strip(),
+                update_type,
+                status,
+                clean_title,
+                changelog,
+                eff_cmds,
+                rollback_plan,
+                json.dumps(steps_list, ensure_ascii=False),
+                eff_verify,
+                existing["verify_status"] if existing else "",
+                assignee_id,
+                eff_deployed_by,
+                scheduled_at,
+                deployed_at,
+                json.dumps(resolved_tasks, ensure_ascii=False),
+                created_by,
+                now,
+            ),
+        )
+        row = db.execute("SELECT * FROM dev_project_updates WHERE id=?", (uid,)).fetchone()
+        if status == "deployed":
+            _sync_repo_after_deployed_update(db, row, close_linked_tasks=close_linked_tasks)
+            row = db.execute("SELECT * FROM dev_project_updates WHERE id=?", (uid,)).fetchone()
+    return _hydrate_project_update(row)
+
+
+def update_project_update(update_id: str, fields: dict[str, Any], actor_name: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:
+    allowed = {
+        "title", "repo_id", "project_group", "version_tag", "commit_sha", "branch_name",
+        "environment", "update_type", "status", "changelog", "run_commands", "rollback_plan",
+        "verify_url", "verify_status", "assignee_id", "deployed_by", "scheduled_at",
+    }
+    updates = {k: v for k, v in fields.items() if k in allowed}
+    now = _now()
+    with get_db(db_path) as db:
+        eff_uid = _resolve_dev_entity_id(db, "dev_project_updates", update_id)
+        existing = db.execute("SELECT * FROM dev_project_updates WHERE id=?", (eff_uid,)).fetchone()
+        if not existing:
+            raise KeyError(f"Không tìm thấy đợt update '{update_id}'")
+
+        if "repo_id" in updates and updates["repo_id"]:
+            updates["repo_id"] = _resolve_dev_entity_id(db, "dev_repos", str(updates["repo_id"]))
+        if "steps" in fields and isinstance(fields["steps"], list):
+            updates["steps_json"] = json.dumps(fields["steps"], ensure_ascii=False)
+        elif "toggle_step_index" in fields:
+            idx = int(fields["toggle_step_index"])
+            try:
+                cur_st = json.loads(existing["steps_json"] or "[]")
+            except Exception:
+                cur_st = []
+            if 0 <= idx < len(cur_st) and isinstance(cur_st[idx], dict):
+                cur_st[idx]["done"] = not bool(cur_st[idx].get("done"))
+                updates["steps_json"] = json.dumps(cur_st, ensure_ascii=False)
+                if cur_st[idx]["done"] and existing["status"] == "planned" and "status" not in updates:
+                    updates["status"] = "deploying"
+
+        if "linked_task_ids" in fields and isinstance(fields["linked_task_ids"], list):
+            tids = [_resolve_dev_entity_id(db, "dev_tasks", str(x)) for x in fields["linked_task_ids"] if str(x).strip()]
+            updates["linked_task_ids_json"] = json.dumps(tids, ensure_ascii=False)
+
+        if "status" in updates:
+            st = updates["status"]
+            if st not in VALID_UPDATE_STATUSES:
+                raise ValueError(f"Trạng thái Update '{st}' không hợp lệ.")
+            if st == "deployed":
+                updates["deployed_at"] = now
+                if actor_name and not updates.get("deployed_by"):
+                    updates["deployed_by"] = actor_name
+                if "steps_json" not in updates and fields.get("complete_all_steps", True):
+                    try:
+                        cur_st = json.loads(existing["steps_json"] or "[]")
+                        if cur_st:
+                            updates["steps_json"] = json.dumps([{**s, "done": True} for s in cur_st], ensure_ascii=False)
+                    except Exception:
+                        pass
+
+        if not updates:
+            raise ValueError("Không có trường nào hợp lệ để cập nhật.")
+        updates["updated_at"] = now
+        sets = ", ".join(f"{k}=?" for k in updates)
+        db.execute(f"UPDATE dev_project_updates SET {sets} WHERE id=?", [*updates.values(), eff_uid])
+        row = db.execute("SELECT * FROM dev_project_updates WHERE id=?", (eff_uid,)).fetchone()
+        if row["status"] == "deployed":
+            _sync_repo_after_deployed_update(db, row, close_linked_tasks=bool(fields.get("close_linked_tasks", True)))
+            row = db.execute("SELECT * FROM dev_project_updates WHERE id=?", (eff_uid,)).fetchone()
+
+    # Optional live health verification ping when marking verifying/deployed
+    if fields.get("ping_verify") and (row["repo_id"] or row["verify_url"]):
+        if row["repo_id"]:
+            probe_dev_repos_health(repo_id=row["repo_id"], db_path=db_path)
+    return _hydrate_project_update(row)
+
+
+def delete_project_update(update_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        eff_uid = _resolve_dev_entity_id(db, "dev_project_updates", update_id)
+        cur = db.execute("DELETE FROM dev_project_updates WHERE id=?", (eff_uid,))
+        if cur.rowcount == 0:
+            raise KeyError(f"Không tìm thấy đợt update '{update_id}'")
+    return {"deleted": eff_uid}
+
+
+def get_dev_it_overview(db_path: Path = DB_PATH) -> dict[str, Any]:
+    conns = list_git_connections(db_path=db_path)
+    repos = list_dev_repos(db_path=db_path)
+    tasks = list_dev_tasks(db_path=db_path)
+    updates = list_project_updates(limit=150, db_path=db_path)
+
+    open_tasks = [t for t in tasks if t["status"] != "done"]
+    urgent_tasks = [t for t in open_tasks if t["priority"] == "high" or t["task_type"] in ("bug", "hotfix")]
+    needing_update = [r for r in repos if r.get("needs_update")]
+    pending_updates = [u for u in updates if u["status"] in ("planned", "deploying", "verifying")]
+    online_repos = [r for r in repos if r.get("health_status") == "online"]
+    offline_repos = [r for r in repos if r.get("health_status") == "offline"]
+
+    groups_set = sorted({(r.get("project_group") or "Chung") for r in repos} | {(t.get("module") or "Content Hub") for t in tasks})
+    account_sources = sorted({f"{r.get('provider','github')}:{r.get('account_label') or 'local'}" for r in repos if r.get("account_label") or r.get("provider")})
+
+    return {
+        "connections": conns,
+        "repos": repos,
+        "tasks": tasks,
+        "updates": updates,
+        "summary": {
+            "connections_count": len(conns),
+            "account_sources_count": len(account_sources),
+            "repos_total": len(repos),
+            "repos_needing_update": len(needing_update),
+            "repos_online": len(online_repos),
+            "repos_offline": len(offline_repos),
+            "tasks_total": len(tasks),
+            "tasks_open": len(open_tasks),
+            "tasks_in_progress": sum(1 for t in open_tasks if t["status"] == "in_progress"),
+            "tasks_testing": sum(1 for t in open_tasks if t["status"] == "testing"),
+            "tasks_urgent": len(urgent_tasks),
+            "updates_pending": len(pending_updates),
+            "updates_deployed": sum(1 for u in updates if u["status"] == "deployed"),
+            "project_groups": groups_set,
+        },
+    }
 
 
 # ---------------------------------------------------------------------------
