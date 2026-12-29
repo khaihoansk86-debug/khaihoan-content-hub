@@ -9,11 +9,11 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-  <link rel="preload" href="/static/styles.css?v=18.0" as="style">
-  <link rel="preload" href="/static/js/core_content.js?v=18.0" as="script">
+  <link rel="preload" href="/static/styles.css?v=18.1" as="style">
+  <link rel="preload" href="/static/js/core_content.js?v=18.1" as="script">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="/static/styles.css?v=18.0">
+  <link rel="stylesheet" href="/static/styles.css?v=18.1">
 
   <!-- Non-blocking pinned Lucide Icons (0ms render blocking, zero CDN redirect) -->
   <script defer src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js" onload="if(window.lucide)lucide.createIcons()"></script>
@@ -136,8 +136,13 @@
           <div class="sidebar-section-label"><span>ĐIỀU HÀNH IT &amp; PHẦN MỀM</span></div>
           <div style="display:flex;flex-direction:column;gap:2px;">
             <div class="nav-item" id="itNavOverview" onclick="selectItNav('it_home')">
-              <i data-lucide="activity"></i>
-              <span>Tổng quan IT &amp; Hệ thống</span>
+              <i data-lucide="layout-dashboard"></i>
+              <span>Tổng quan Dự án &amp; Repo</span>
+            </div>
+            <div class="nav-item" id="itNavInfra" onclick="selectItNav('infra', '')">
+              <i data-lucide="database"></i>
+              <span>Server &amp; Database</span>
+              <span class="count" id="countDevDbs" style="color:#6ee7b7;">0</span>
             </div>
             <div class="nav-item" id="itNavTasks" onclick="selectItNav('tasks', '')">
               <i data-lucide="list-checks"></i>
@@ -2907,12 +2912,12 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=18.0"></script>
+  <script src="/static/js/core_content.js?v=18.1"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=11.5"></script>
   <script src="/static/js/operation.js?v=18.0"></script>
   <script src="/static/js/shopee_hub.js?v=18.0"></script>
-  <script src="/static/js/dev.js?v=17.1"></script>
+  <script src="/static/js/dev.js?v=18.1"></script>
   <script src="/static/js/admin.js?v=11.3"></script>
   <script src="/static/js/notes.js?v=11.2"></script>
   <script id="phase1bOpsScript">

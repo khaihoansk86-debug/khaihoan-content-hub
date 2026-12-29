@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '18.0';
+    const HUB_CLIENT_UI_BUILD = '18.1';
     window.triggerAppleSpatialTransition = () => {
       const m = $('dbViewMount');
       if (!m) return;
@@ -467,7 +467,7 @@ const $ = id => document.getElementById(id);
         return;
       }
       if (typeof DEV_MAIN_TAB !== 'undefined') {
-        DEV_MAIN_TAB = (mode === 'repos' || mode === 'updates') ? mode : 'tasks';
+        DEV_MAIN_TAB = (mode === 'repos' || mode === 'updates' || mode === 'infra') ? mode : 'tasks';
       }
       if (typeof DEV_FILTER_MODULE !== 'undefined') DEV_FILTER_MODULE = modFilter || '';
       if (typeof DEV_REPO_FILTER_GROUP !== 'undefined' && mode === 'repos') DEV_REPO_FILTER_GROUP = modFilter || '';
@@ -803,11 +803,13 @@ const $ = id => document.getElementById(id);
       $('countApprovedPosts').textContent = all.filter(p => p.status === 'approved').length;
       $('countTrashPosts').textContent = STATE.trash_count || 0;
       const devReposList = STATE.dev_repos || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.repos : []) || [];
+      const devDbsList = STATE.dev_databases || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.databases : []) || [];
       const devUpdatesList = STATE.dev_updates || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.updates : []) || [];
       const pendingUpdCnt = devUpdatesList.filter(u => ['planned', 'deploying', 'verifying'].includes(u.status)).length
         + devReposList.filter(r => r.needs_update).length;
 
       $('countDevTasks').textContent = openDevCnt;
+      if ($('countDevDbs')) $('countDevDbs').textContent = devDbsList.length;
       if ($('countDevUpdates')) $('countDevUpdates').textContent = pendingUpdCnt;
       if ($('countDevRepos')) $('countDevRepos').textContent = devReposList.length;
       if ($('countOpsPending')) $('countOpsPending').textContent = opsPending;
@@ -876,6 +878,7 @@ const $ = id => document.getElementById(id);
         const curRepoGrp = typeof DEV_REPO_FILTER_GROUP !== 'undefined' ? DEV_REPO_FILTER_GROUP : '';
         const curTab = typeof DEV_MAIN_TAB !== 'undefined' ? DEV_MAIN_TAB : 'tasks';
         if ($('itNavOverview')) $('itNavOverview').classList.toggle('active', CURRENT_PAGE === 'it_home');
+        if ($('itNavInfra')) $('itNavInfra').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'infra');
         if ($('itNavTasks')) $('itNavTasks').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'tasks' && !curMod);
         if ($('itNavUpdates')) $('itNavUpdates').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'updates');
         if ($('itNavRepos')) $('itNavRepos').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'repos' && !curRepoGrp);
@@ -1176,8 +1179,9 @@ const $ = id => document.getElementById(id);
     };
 
     function renderCurrentPage() {
-      if (typeof applyOpsCanvasLayout === 'function' && CURRENT_PAGE !== 'operation' && CURRENT_PAGE !== 'shopee') {
-        applyOpsCanvasLayout(false);
+      if (typeof applyOpsCanvasLayout === 'function') {
+        const useWideLayout = ['operation', 'shopee', 'it_home', 'dev'].includes(CURRENT_PAGE);
+        applyOpsCanvasLayout(useWideLayout);
       }
       const all = STATE.all_posts || STATE.posts || [];
       let posts = all;
@@ -1232,10 +1236,10 @@ const $ = id => document.getElementById(id);
         renderShopMetricsView();
         return;
       } else if (CURRENT_PAGE === 'it_home') {
-        $('breadcrumbCurrent').textContent = 'Tổng quan IT & Hệ thống';
+        $('breadcrumbCurrent').textContent = 'Tổng quan Dự án · Repo · Database · Server';
         $('pageHeaderIcon').innerHTML = '<i data-lucide="cpu" style="width:18px;height:18px;color:#34d399;"></i>';
-        $('pageHeaderTitle').textContent = 'Trung Tâm Điều Hành Kỹ Thuật, Kho Git & Update Dự Án';
-        $('pageHeaderDesc').textContent = 'Kết nối toàn bộ Repo rải rác ở các tài khoản Git, giao đầu việc có bước thực hiện rõ ràng và kiểm soát lịch sử Update / Deploy từng dự án.';
+        $('pageHeaderTitle').textContent = 'Bản Đồ Tổng Quan Dự Án, Kho Git, Database & Tình Trạng Server';
+        $('pageHeaderDesc').textContent = 'Quan sát trực tiếp tình trạng Server Xeon / Hosting, Database nào nằm ở máy nào, tóm tắt từng Dự án kèm toàn bộ các Repo liên quan.';
         $('planControlsMount').style.display = 'none';
         if (typeof renderDevOverviewDashboard === 'function') renderDevOverviewDashboard();
         else renderItOverviewView();
@@ -1300,6 +1304,12 @@ const $ = id => document.getElementById(id);
             ico: '<i data-lucide="folder-git-2" style="width:18px;height:18px;color:#60a5fa;"></i>',
             h1: 'Kho Git Đa Nguồn & Bản Đồ Liên Thông Dự Án',
             desc: 'Gom toàn bộ Repo nằm rải rác trên nhiều tài khoản GitHub / GitLab / Gitea kèm đường dẫn Server, lệnh Update và Live Health.',
+          },
+          infra: {
+            bc: 'Server & Database',
+            ico: '<i data-lucide="database" style="width:18px;height:18px;color:#34d399;"></i>',
+            h1: 'Giám Sát Tình Trạng Server & Bản Đồ Database Toàn Hệ Thống',
+            desc: 'Theo dõi CPU/RAM/Disk, 14 cổng dịch vụ trên Xeon/Cloud và xác định chính xác từng Database nằm ở máy nào, cổng nào, phục vụ dự án nào.',
           },
         }[curItTab] || {
           bc: 'Dev & IT Hub',

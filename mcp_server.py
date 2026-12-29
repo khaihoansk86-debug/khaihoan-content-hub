@@ -487,6 +487,17 @@ TOOLS: list[types.Tool] = [
         },
     ),
     types.Tool(
+        name="hub_get_it_infrastructure",
+        description="Xem toàn cảnh hạ tầng Tab IT: Tóm tắt các Dự án & Repo đi kèm, Bản đồ Database nằm ở máy nào, và Tình trạng Server Live (CPU, RAM, Disk, các cổng dịch vụ).",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "force_probe": {"type": "boolean", "description": "Đặt true để quét TCP/HTTP/SQLite mới nhất ngay lập tức"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
         name="hub_list_shop_notes",
         description="Đọc các trang Ghi chú & Cấu trúc nội bộ của 1 Tiệm (không truy cập ghi chú riêng tư cá nhân).",
         input_schema={
@@ -1388,6 +1399,7 @@ _READ_ONLY_MCP_TOOLS = {
     "hub_list_dev_tasks",
     "hub_list_dev_repos",
     "hub_list_project_updates",
+    "hub_get_it_infrastructure",
     "hub_list_shop_notes",
     "hub_list_devices",
     "hub_list_skills",
@@ -1633,6 +1645,8 @@ async def _dispatch_async(name: str, args: dict) -> object:
         )
         await broadcast_event("dev_updated", res)
         return res
+    if name == "hub_get_it_infrastructure":
+        return await asyncio.to_thread(hub.get_dev_it_overview, bool(args.get("force_probe", False)))
     if name == "hub_list_shop_notes":
         pid_arg = str(args.get("profile_id") or "").strip()
         if pid_arg in ("ops_ads", "ads_fb"):
@@ -2687,7 +2701,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "18.0"
+UI_BUILD_VERSION = "18.1"
 
 
 async def api_auth_login(request):
@@ -2912,7 +2926,7 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
         p for p in hub.list_trashed_posts()
         if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)
     ] if has_content else []
-    dev_ov = hub.get_dev_it_overview() if has_dev else {"tasks": [], "repos": [], "updates": [], "connections": [], "summary": {}}
+    dev_ov = hub.get_dev_it_overview(fast_state=True) if has_dev else {"projects": [], "databases": [], "servers": [], "tasks": [], "repos": [], "updates": [], "connections": [], "summary": {}}
     dev_tasks = dev_ov["tasks"]
     personal_notes = hub.list_notes(scope="personal", owner_user_id=user["id"]) if has_private else []
     devices = (
@@ -2961,6 +2975,9 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
         "all_posts": all_posts,
         "trash_count": len(trashed),
         "dev_tasks": dev_tasks,
+        "dev_projects": dev_ov.get("projects", []),
+        "dev_databases": dev_ov.get("databases", []),
+        "dev_servers": dev_ov.get("servers", []),
         "dev_repos": dev_ov["repos"],
         "dev_connections": dev_ov["connections"],
         "dev_updates": dev_ov["updates"],
@@ -4616,7 +4633,8 @@ async def api_dev_overview(request):
         return err
     if not auth.can_access_tab(user, "dev"):
         return JSONResponse({"error": "Bạn không có quyền truy cập Tab Dev & IT."}, status_code=403)
-    data = await asyncio.to_thread(hub.get_dev_it_overview)
+    force = request.query_params.get("force", "") in ("1", "true")
+    data = await asyncio.to_thread(hub.get_dev_it_overview, force)
     return JSONResponse(data)
 
 
@@ -4990,6 +5008,91 @@ async def api_dev_updates_delete(request):
     try:
         uid = request.path_params["uid"]
         res = hub.delete_project_update(uid)
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_infra_probe(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền quét hạ tầng IT."}, status_code=403)
+    try:
+        res = await asyncio.to_thread(hub.get_dev_it_overview, True)
+        await broadcast_event("dev_updated", {"infra_probed": True})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_projects_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền sửa Hồ sơ Dự án."}, status_code=403)
+    try:
+        body = await request.json()
+        res = hub.upsert_dev_project(
+            project_group=body.get("project_group", ""),
+            display_title=body.get("display_title", ""),
+            summary=body.get("summary", ""),
+            data_flow=body.get("data_flow", ""),
+            primary_server=body.get("primary_server", ""),
+            owner_note=body.get("owner_note", ""),
+        )
+        hub.log_activity(user["display_name"], "upsert_dev_project", "dev_project", res["id"], f"Cập nhật Hồ sơ Dự án '{res['project_group']}'", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_databases_upsert(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền quản lý Database."}, status_code=403)
+    try:
+        body = await request.json()
+        did = request.path_params.get("db_id") or body.get("id", "")
+        res = await asyncio.to_thread(
+            hub.upsert_dev_database,
+            db_id=did,
+            name=body.get("name", ""),
+            machine_name=body.get("machine_name", ""),
+            engine=body.get("engine", "PostgreSQL 17"),
+            host_ip=body.get("host_ip", ""),
+            port=int(body.get("port") or 0),
+            storage_path=body.get("storage_path", ""),
+            admin_url=body.get("admin_url", ""),
+            project_group=body.get("project_group", "Chung"),
+            linked_repos=body.get("linked_repos"),
+            probe_kind=body.get("probe_kind", "tcp"),
+            probe_target=body.get("probe_target", ""),
+            backup_note=body.get("backup_note", ""),
+            notes=body.get("notes", ""),
+        )
+        hub.log_activity(user["display_name"], "save_dev_database", "dev_database", res["id"], f"Database #{res.get('ref_code','')} '{res['name']}' ({res.get('machine_name','')})", user_id=user["id"])
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_databases_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền xóa Database."}, status_code=403)
+    try:
+        did = request.path_params["db_id"]
+        res = hub.delete_dev_database(did)
         await broadcast_event("dev_updated", res)
         return JSONResponse(res)
     except Exception as exc:
@@ -9149,6 +9252,11 @@ routes = [
     Route("/api/dev/updates", api_dev_updates_upsert, methods=["POST"]),
     Route("/api/dev/updates/{uid}", api_dev_updates_patch, methods=["PATCH"]),
     Route("/api/dev/updates/{uid}", api_dev_updates_delete, methods=["DELETE"]),
+    Route("/api/dev/infra/probe", api_dev_infra_probe, methods=["POST"]),
+    Route("/api/dev/projects", api_dev_projects_upsert, methods=["POST"]),
+    Route("/api/dev/databases", api_dev_databases_upsert, methods=["POST"]),
+    Route("/api/dev/databases/{db_id}", api_dev_databases_upsert, methods=["PATCH"]),
+    Route("/api/dev/databases/{db_id}", api_dev_databases_delete, methods=["DELETE"]),
     Route("/api/notes", api_notes_list, methods=["GET"]),
     Route("/api/notes", api_notes_upsert, methods=["POST"]),
     Route("/api/notes/{nid}", api_notes_delete, methods=["DELETE"]),

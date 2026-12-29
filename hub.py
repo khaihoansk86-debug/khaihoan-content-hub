@@ -552,6 +552,57 @@ def _init_db_schema_once(conn: sqlite3.Connection) -> None:
 
         CREATE INDEX IF NOT EXISTS idx_dev_updates_status
         ON dev_project_updates(status, updated_at DESC);
+
+        CREATE TABLE IF NOT EXISTS dev_projects (
+            id TEXT PRIMARY KEY,
+            project_group TEXT UNIQUE NOT NULL,
+            display_title TEXT NOT NULL,
+            summary TEXT DEFAULT '',
+            data_flow TEXT DEFAULT '',
+            primary_server TEXT DEFAULT '',
+            owner_note TEXT DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 50,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS dev_databases (
+            id TEXT PRIMARY KEY,
+            ref_code TEXT DEFAULT '',
+            name TEXT NOT NULL,
+            engine TEXT NOT NULL DEFAULT 'PostgreSQL 17',
+            machine_name TEXT NOT NULL,
+            host_ip TEXT DEFAULT '',
+            port INTEGER NOT NULL DEFAULT 0,
+            storage_path TEXT DEFAULT '',
+            admin_url TEXT DEFAULT '',
+            project_group TEXT DEFAULT 'Chung',
+            linked_repos_json TEXT DEFAULT '[]',
+            probe_kind TEXT DEFAULT 'tcp',
+            probe_target TEXT DEFAULT '',
+            status TEXT DEFAULT 'unknown',
+            latency_ms INTEGER NOT NULL DEFAULT 0,
+            size_mb REAL NOT NULL DEFAULT 0,
+            tables_count INTEGER NOT NULL DEFAULT 0,
+            backup_note TEXT DEFAULT '',
+            notes TEXT DEFAULT '',
+            checked_at TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS dev_servers (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            role_summary TEXT DEFAULT '',
+            host_ip TEXT DEFAULT '',
+            os_platform TEXT DEFAULT '',
+            location_kind TEXT DEFAULT 'on_prem',
+            services_json TEXT DEFAULT '[]',
+            status TEXT DEFAULT 'unknown',
+            telemetry_json TEXT DEFAULT '{}',
+            notes TEXT DEFAULT '',
+            checked_at TEXT DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
         """
     )
     # Lightweight schema migrations for existing databases
@@ -4334,10 +4385,10 @@ def seed_khaihoan_ecosystem_repos(sync_live: bool = True, db_path: Path = DB_PAT
             "html_url": "https://github.com/khaihoansk86-debug/Khaihoanpharmapos",
             "language": "TypeScript",
             "deploy_target": "Xeon Supabase (:8000 / Postgres :5432)",
-            "server_path": r"D:\KhaiHoanPOS\pos",
-            "description": "Hệ thống POS Nhà thuốc Khải Hoàn (Bán hàng, Tồn kho, Hóa đơn, Khách hàng).",
+            "server_path": r"Xeon: C:\KhaiHoan\app_extracted · Dev: D:\KhaiHoanPOS\pos",
+            "description": "Hệ thống POS Nhà thuốc Khải Hoàn (Bán hàng tại quầy, Tồn kho lô/date, Hóa đơn, Khách hàng).",
             "update_commands": "cd D:\\KhaiHoanPOS\\pos && git pull origin main && npm install && npm run build",
-            "architecture_doc": "Backend Supabase self-hosted trên Xeon (supabase-db :5432, supabase-envoy :8000). Liên thông Zalo Bot CSKH.",
+            "architecture_doc": "Backend Supabase self-hosted trên Xeon (supabase-db :5432, supabase-pooler :6543, supabase-envoy :8000). Liên thông Zalo Bot CSKH.",
         },
         {
             "name": "khaihoan-skincare-pos",
@@ -4348,11 +4399,24 @@ def seed_khaihoan_ecosystem_repos(sync_live: bool = True, db_path: Path = DB_PAT
             "html_url": "https://github.com/khaihoansk86-debug/khaihoan-skincare-pos",
             "is_private": True,
             "language": "TypeScript",
-            "deploy_target": "Xeon Supabase SpaPOS (:8010 / Pooler :5433)",
-            "server_path": r"D:\KhaiHoanSpaPOS",
-            "description": "POS & Hồ sơ liệu trình Khải Hoàn Skincare & Spa Clinic.",
+            "deploy_target": "Xeon Supabase SpaPOS (:8010 / Postgres :5433)",
+            "server_path": r"Xeon: C:\KhaiHoanSpaPOS · Dev: D:\KhaiHoanSpaPOS",
+            "description": "POS & Hồ sơ liệu trình điều trị da Khải Hoàn Skincare & Spa Clinic.",
             "update_commands": "cd D:\\KhaiHoanSpaPOS && git pull origin main && npm install && npm run build",
-            "architecture_doc": "Chạy cụm container spapos-* độc lập trên Xeon (spapos-envoy :8010, spapos-pooler :5433).",
+            "architecture_doc": "Chạy cụm container spapos-* độc lập trên Xeon (spapos-db :5433, spapos-pooler :6544, spapos-envoy :8010).",
+        },
+        {
+            "name": "Khai-hoan-smart-parking",
+            "full_name": "khaihoansk86-debug/Khai-hoan-smart-parking",
+            "connection_id": conn_main["id"],
+            "account_label": "khaihoansk86-debug",
+            "project_group": "POS & Cửa Hàng",
+            "html_url": "https://github.com/khaihoansk86-debug/Khai-hoan-smart-parking",
+            "language": "Python / Web",
+            "deploy_target": "Máy quầy cửa hàng Khải Hoàn",
+            "server_path": r"Dev: D:\Khai-hoan-smart-parking",
+            "description": "Ứng dụng quản lý bãi xe thông minh & nhận diện khách tại cửa hàng Khải Hoàn.",
+            "update_commands": "cd D:\\Khai-hoan-smart-parking && git pull origin main",
         },
         {
             "name": "Khaihoan-zalo-bot",
@@ -4363,11 +4427,11 @@ def seed_khaihoan_ecosystem_repos(sync_live: bool = True, db_path: Path = DB_PAT
             "html_url": "https://github.com/khaihoansk86-debug/Khaihoan-zalo-bot",
             "is_private": True,
             "language": "TypeScript / Node.js",
-            "deploy_target": "Zalo Gateway (:3000) + Xeon n8n (:5678)",
-            "server_path": r"D:\KhaiHoanPOS\zalo-bot",
-            "description": "Zalo Gateway gửi tin nhắn CSKH, khuyến mãi chia đợt chống spam & bắn thông báo nội bộ từ Content Hub.",
+            "deploy_target": "Xeon Zalo Gateway (:3000) + n8n (:5678)",
+            "server_path": r"Xeon: C:\Project Anti\zalo pos spa · Dev: D:\KhaiHoanPOS\zalo-bot",
+            "description": "Zalo Gateway gửi tin nhắn CSKH, chiến dịch khuyến mãi chia đợt 30p/đợt chống spam & thông báo nội bộ từ Hub.",
             "update_commands": "cd D:\\KhaiHoanPOS\\zalo-bot && git pull origin main && pm2 restart zalo-bot",
-            "architecture_doc": "Nhận webhook POST /api/send-message từ Content Hub (zalo_notify.py) và chiến dịch Zalo Promotions từ POS.",
+            "architecture_doc": "Nhận webhook POST /api/send-message từ Content Hub (zalo_notify.py) và lưu tiến độ chiến dịch vào DB POS.",
         },
         {
             "name": "Facebook-ads-campaign",
@@ -4377,11 +4441,13 @@ def seed_khaihoan_ecosystem_repos(sync_live: bool = True, db_path: Path = DB_PAT
             "project_group": "Ads & Marketing",
             "html_url": "https://github.com/khaihoansk86-debug/Facebook-ads-campaign",
             "language": "Python / JS",
-            "deploy_target": "Meta Ads Cockpit & Xeon Proxy",
-            "server_path": r"D:\code facebook ads khaihoan",
-            "description": "Cockpit quản trị & tự động tối ưu Meta Ads v25.0 cho hệ thống Fanpage Khải Hoàn.",
-            "update_commands": "cd \"D:\\code facebook ads khaihoan\" && git pull origin main",
-            "architecture_doc": "Nhận bài Handoff Ads từ Content Hub (/api/operation/overview) và theo dõi SLA Inbox.",
+            "deploy_url": "https://hub.khaihoanderma.com/ext-tool/ads/",
+            "health_url": "http://192.168.1.140:8897/",
+            "deploy_target": "Xeon Ads Cockpit (:8897, nhúng qua Hub /ext-tool/ads)",
+            "server_path": r"Xeon: C:\code facebook ads khaihoan · Dev: D:\code facebook ads khaihoan",
+            "description": "Cockpit quản trị & vòng lặp tự học tối ưu Meta Ads v25.0 24/24 cho hệ thống Fanpage Khải Hoàn.",
+            "update_commands": "ssh xeon \"Set-Location 'C:\\code facebook ads khaihoan'; git pull origin main\"",
+            "architecture_doc": "Chạy trực tiếp trên Xeon :8897, nhúng vào tab Operation -> Ads Facebook của Content Hub và giám sát SLA Inbox.",
         },
         {
             "name": "webkhaihoanderma",
@@ -4436,10 +4502,47 @@ def seed_khaihoan_ecosystem_repos(sync_live: bool = True, db_path: Path = DB_PAT
             "html_url": "https://github.com/khanhle0294/content-graph-ai",
             "is_private": True,
             "language": "Python / TypeScript",
-            "deploy_target": "AI Engine Research",
-            "server_path": r"D:\content-graph-ai",
+            "deploy_target": "Máy Dev & AI (192.168.1.58)",
+            "server_path": r"Dev: D:\content-graph-ai",
             "description": "Đồ thị nội dung & nghiên cứu chiến lược AI đa kênh.",
             "update_commands": "cd D:\\content-graph-ai && git pull origin main",
+        },
+        {
+            "name": "DannyStudio-CapCut-Pipeline",
+            "full_name": "local-workstation/DannyStudio-CapCut-Pipeline",
+            "provider": "custom",
+            "account_label": "Local Workstation",
+            "project_group": "AI & Media Studio",
+            "language": "Python / FFmpeg / F5-TTS",
+            "deploy_target": "Máy Dev & AI (192.168.1.58)",
+            "server_path": r"Dev: C:\Users\Admin\Documents\antigravity\amazing-curie",
+            "description": "Studio tự động dựng project CapCut, lồng tiếng AI (voice_library), mix nhạc & xuất clip Reels/TikTok.",
+            "update_commands": "start_studio_windows.bat",
+        },
+        {
+            "name": "Antigravity-Auto-Hub",
+            "full_name": "datdtpl-maker/Antigravity-Auto-Hub",
+            "provider": "github",
+            "account_label": "datdtpl-maker",
+            "project_group": "Zalo & Automation",
+            "html_url": "https://github.com/datdtpl-maker/Antigravity-Auto-Hub",
+            "language": "Python / JS",
+            "deploy_target": "Máy Dev & AI (192.168.1.58)",
+            "server_path": r"Dev: D:\Antigravity-Auto-Hub",
+            "description": "Bộ điều phối tự động hóa tác vụ Agent & trình duyệt đa luồng.",
+            "update_commands": "cd D:\\Antigravity-Auto-Hub && git pull origin main",
+        },
+        {
+            "name": "rustdesk-server-xeon",
+            "full_name": "xeon-infra/rustdesk-server",
+            "provider": "custom",
+            "account_label": "Xeon Docker",
+            "project_group": "Hạ Tầng & Proxy",
+            "language": "Docker / Go",
+            "deploy_target": "Server Xeon (:21114–21119)",
+            "server_path": r"Xeon: C:\rustdesk-server",
+            "description": "Máy chủ điều khiển từ xa nội bộ RustDesk (hbbs, hbbr, rustdesk-api) cho toàn bộ dàn máy Khải Hoàn.",
+            "update_commands": "ssh xeon \"Set-Location 'C:\\rustdesk-server'; docker compose pull; docker compose up -d\"",
         },
     ]
 
@@ -4803,11 +4906,832 @@ def delete_project_update(update_id: str, db_path: Path = DB_PATH) -> dict[str, 
     return {"deleted": eff_uid}
 
 
-def get_dev_it_overview(db_path: Path = DB_PATH) -> dict[str, Any]:
+# ---------------------------------------------------------------------------
+# Project Summaries, Database Topology & Live Server Telemetry
+# ---------------------------------------------------------------------------
+
+_CURATED_DEV_PROJECTS: list[dict[str, Any]] = [
+    {
+        "id": "proj_content_hub",
+        "project_group": "Content Hub",
+        "display_title": "Hệ thống Content Hub, Inbox Đa Page & MCP Gateway",
+        "summary": "Trung tâm vận hành chung toàn hệ thống: Lập kế hoạch & tự đăng bài FB/Threads/IG/TikTok, hộp thư Messenger & Comment AI Dược sĩ, Operation, Shopee Hub, Tab IT và 65+ MCP Tools cho Anti/GPT.",
+        "data_flow": "Eagle Media (:8898) + Web WooCommerce (WD-*/WP-*) -> Content Hub (:8896 / hub.khaihoanderma.com) -> Meta Graph API + Chrome Sandbox (:6080) + Zalo Notify.",
+        "primary_server": "Server Xeon (192.168.1.140:8896)",
+        "sort_order": 1,
+    },
+    {
+        "id": "proj_pos_store",
+        "project_group": "POS & Cửa Hàng",
+        "display_title": "Hệ thống POS Nhà Thuốc, POS Spa Clinic & Smart Parking",
+        "summary": "Quản lý bán hàng tại quầy, tồn kho lô/hạn dùng cho Nhà thuốc Khải Hoàn; quản lý hồ sơ khách hàng, phác đồ soi da & liệu trình cho Khải Hoàn Skincare & Spa Clinic cùng bãi xe thông minh.",
+        "data_flow": "App POS Quầy -> 2 cụm Supabase PostgreSQL 17 độc lập trên Xeon (:8000/:5432 cho Pharma & :8010/:5433 cho Spa) -> Zalo Bot CSKH & Khuyến mãi.",
+        "primary_server": "Server Xeon (192.168.1.140 :8000 / :8010)",
+        "sort_order": 2,
+    },
+    {
+        "id": "proj_web_ecom",
+        "project_group": "Web Derma/Pharma",
+        "display_title": "Website Thương Mại Điện Tử Khải Hoàn Derma & Pharma",
+        "summary": "2 website WordPress/WooCommerce chính thức (khaihoanderma.com & khaihoanpharma.com) trưng bày bảng giá, thành phần chuẩn y khoa và nhận đơn online.",
+        "data_flow": "WooCommerce REST API + Realtime Webhook (5 phút/lần) -> Bảng ops_products trên Xeon Content Hub (mã WD-* và WP-*) để AI tra cứu & đẻ bài MXH.",
+        "primary_server": "Cloud Web Hosting (khaihoanderma.com / khaihoanpharma.com)",
+        "sort_order": 3,
+    },
+    {
+        "id": "proj_shopee",
+        "project_group": "Shopee & E-com",
+        "display_title": "Hệ thống Vận hành 3 Shop Shopee & Đào Từ khóa / Review",
+        "summary": "Quản lý sản phẩm gốc đổ ra 3 shop (dermaskin86, btderma.86, daily_house), đối soát đơn hoàn huỷ/tồn kho và phân tích từ khóa/review đối thủ Shopee & Thuocsi.",
+        "data_flow": "Shopee Return Watcher + Keyword Hunter MCP -> Xeon Shopee Hub (/api/shopee/*) -> Tool Từ khóa & Listing Pack.",
+        "primary_server": "Server Xeon (:8896) + Máy Dev (192.168.1.58)",
+        "sort_order": 4,
+    },
+    {
+        "id": "proj_ads",
+        "project_group": "Ads & Marketing",
+        "display_title": "Meta Ads Cockpit v25.0 & Quản Trị Chiến Dịch",
+        "summary": "Đọc số liệu realtime, tự học tối ưu camp Meta Ads 24/24 (gộp T1+T2, khóa geo=0), nhận bài Handoff từ Content và cảnh báo vi phạm SLA trả lời Inbox.",
+        "data_flow": "Meta Marketing API v25.0 <-> Xeon Ads Cockpit (:8897) <-> Nhúng trực tiếp trên Content Hub (/ext-tool/ads/).",
+        "primary_server": "Server Xeon (192.168.1.140:8897)",
+        "sort_order": 5,
+    },
+    {
+        "id": "proj_zalo_auto",
+        "project_group": "Zalo & Automation",
+        "display_title": "Zalo Gateway CSKH, n8n Workflows & Browser Automation",
+        "summary": "Điều phối tin nhắn Zalo chăm sóc khách sau mua, gửi ưu đãi chia đợt 30 phút chống khóa tài khoản, bắn thông báo giao việc cho nhân sự và chạy workflow n8n.",
+        "data_flow": "POS DB + Content Hub (zalo_notify.py) + n8n (:5678) -> Zalo Gateway -> Zalo Khách hàng & Nhân viên.",
+        "primary_server": "Server Xeon (:5678) + Máy Vận Hành Zalo",
+        "sort_order": 6,
+    },
+    {
+        "id": "proj_ai_media",
+        "project_group": "AI & Media Studio",
+        "display_title": "Kho Ảnh Thật Eagle DAM, Vision AI & Dựng Video CapCut",
+        "summary": "Tự động phân loại ảnh/clip thật phòng khám vào Eagle DAM, lọc ảnh 5 sao bằng Vision AI, tẩy sạch 100% metadata C2PA/EXIF và dựng nháp video CapCut/Vietdub.",
+        "data_flow": "Google Photos -> Eagle Desktop (:41595) + Vision MCP (:8898) -> MacInverter 2 làn (suggest/commit) -> Xeon Content Hub.",
+        "primary_server": "Mac Mini Media + Máy Dev (192.168.1.58)",
+        "sort_order": 7,
+    },
+    {
+        "id": "proj_infra",
+        "project_group": "Hạ Tầng & Proxy",
+        "display_title": "Hạ Tầng Mạng, Proxy, FlareSolverr & Điều Khiển Từ Xa RustDesk",
+        "summary": "Cung cấp mạng điều khiển từ xa RustDesk riêng cho dàn máy nội bộ, FlareSolverr vượt tường lửa khi cào dữ liệu và cụm 3proxy riêng cho các profile trình duyệt.",
+        "data_flow": "RustDesk Clients toàn hệ thống <-> Xeon RustDesk Server (:21114–21119); Workers <-> FlareSolverr (:8191) & 3proxy.",
+        "primary_server": "Server Xeon (192.168.1.140)",
+        "sort_order": 8,
+    },
+]
+
+_CURATED_DEV_DATABASES: list[dict[str, Any]] = [
+    {
+        "id": "db_content_hub_sqlite",
+        "ref_code": "DB-01",
+        "name": "Content Hub, Operation & Shopee DB",
+        "engine": "SQLite 3 (WAL Mode)",
+        "machine_name": "Server Xeon (192.168.1.140)",
+        "host_ip": "192.168.1.140",
+        "port": 8896,
+        "storage_path": r"C:\khaihoan-content-hub\data\content_hub.sqlite (/app/data/content_hub.sqlite)",
+        "admin_url": "https://hub.khaihoanderma.com/health",
+        "project_group": "Content Hub",
+        "linked_repo_names": ["khaihoan-content-hub", "shopee-return-watcher"],
+        "probe_kind": "sqlite_local",
+        "probe_target": "self",
+        "notes": "Cơ sở dữ liệu trung tâm của Hub: bài đăng đa kênh, inbox, sản phẩm web WD/WP, đơn hoàn Shopee, phân quyền nhân sự & toàn bộ dữ liệu Tab IT.",
+    },
+    {
+        "id": "db_pharma_pos_pg",
+        "ref_code": "DB-02",
+        "name": "Nhà Thuốc Khải Hoàn Pharma POS DB",
+        "engine": "Supabase PostgreSQL 17.6",
+        "machine_name": "Server Xeon (192.168.1.140)",
+        "host_ip": "192.168.1.140",
+        "port": 5432,
+        "storage_path": "Docker: supabase-db (:5432) · Pooler (:6543) · API Envoy (:8000)",
+        "admin_url": "http://192.168.1.140:8080",
+        "project_group": "POS & Cửa Hàng",
+        "linked_repo_names": ["Khaihoanpharmapos", "Khaihoan-zalo-bot"],
+        "probe_kind": "tcp",
+        "probe_target": "5432",
+        "notes": "Lưu trữ toàn bộ danh mục thuốc, lô/hạn dùng, hóa đơn bán lẻ, tồn kho và lịch sử mua hàng Nhà thuốc Khải Hoàn.",
+    },
+    {
+        "id": "db_spa_pos_pg",
+        "ref_code": "DB-03",
+        "name": "Khải Hoàn Skincare & Spa Clinic POS DB",
+        "engine": "Supabase PostgreSQL 17.6",
+        "machine_name": "Server Xeon (192.168.1.140)",
+        "host_ip": "192.168.1.140",
+        "port": 5433,
+        "storage_path": "Docker: spapos-db (:5433) · Pooler (:6544) · API Envoy (:8010)",
+        "admin_url": "http://192.168.1.140:8080",
+        "project_group": "POS & Cửa Hàng",
+        "linked_repo_names": ["khaihoan-skincare-pos", "Khaihoan-zalo-bot"],
+        "probe_kind": "tcp",
+        "probe_target": "5433",
+        "notes": "Cụm Supabase tách biệt hoàn toàn cho mảng Spa Clinic: hồ sơ da liễu, thẻ liệu trình, lịch hẹn, hoa hồng kỹ thuật viên.",
+    },
+    {
+        "id": "db_n8n_pg",
+        "ref_code": "DB-04",
+        "name": "n8n Workflow & Automation DB",
+        "engine": "PostgreSQL 17 Alpine",
+        "machine_name": "Server Xeon (192.168.1.140)",
+        "host_ip": "192.168.1.140",
+        "port": 5678,
+        "storage_path": "Docker: n8n-postgres (:5432 internal) · n8n Service (:5678)",
+        "admin_url": "http://192.168.1.140:5678",
+        "project_group": "Zalo & Automation",
+        "linked_repo_names": ["Khaihoan-zalo-bot"],
+        "probe_kind": "tcp",
+        "probe_target": "5678",
+        "notes": "Lưu kịch bản workflow tự động hóa, lịch sử webhook và credentials của hệ thống n8n trên Xeon.",
+    },
+    {
+        "id": "db_ads_cockpit",
+        "ref_code": "DB-05",
+        "name": "Meta Ads Cockpit Analytics DB",
+        "engine": "SQLite / Local Analytics",
+        "machine_name": "Server Xeon (192.168.1.140)",
+        "host_ip": "192.168.1.140",
+        "port": 8897,
+        "storage_path": r"Xeon: C:\code facebook ads khaihoan (:8897)",
+        "admin_url": "https://hub.khaihoanderma.com/ext-tool/ads/",
+        "project_group": "Ads & Marketing",
+        "linked_repo_names": ["Facebook-ads-campaign"],
+        "probe_kind": "tcp",
+        "probe_target": "8897",
+        "notes": "Lưu snapshot chỉ số Meta Ads theo giờ, lịch sử quyết định tối ưu ngân sách và log vòng lặp tự học 24/24.",
+    },
+    {
+        "id": "db_web_derma_mysql",
+        "ref_code": "DB-06",
+        "name": "Web Khải Hoàn Derma WooCommerce DB",
+        "engine": "MySQL / MariaDB (WordPress)",
+        "machine_name": "Cloud Web Hosting (khaihoanderma.com)",
+        "host_ip": "khaihoanderma.com",
+        "port": 443,
+        "storage_path": "Cloud Hosting MySQL · Đồng bộ bảng ops_products (WD-*)",
+        "admin_url": "https://khaihoanderma.com/wp-admin",
+        "project_group": "Web Derma/Pharma",
+        "linked_repo_names": ["webkhaihoanderma", "khaihoan-content-hub"],
+        "probe_kind": "http",
+        "probe_target": "https://khaihoanderma.com/wp-json/wc/store/v1/products?per_page=1",
+        "notes": "Database sản phẩm & đơn hàng dược mỹ phẩm khaihoanderma.com; tự bắn webhook về Xeon khi sửa giá/tồn kho.",
+    },
+    {
+        "id": "db_web_pharma_mysql",
+        "ref_code": "DB-07",
+        "name": "Web Khải Hoàn Pharma WooCommerce DB",
+        "engine": "MySQL / MariaDB (WordPress)",
+        "machine_name": "Cloud Web Hosting (khaihoanpharma.com)",
+        "host_ip": "khaihoanpharma.com",
+        "port": 443,
+        "storage_path": "Cloud Hosting MySQL · Đồng bộ bảng ops_products (WP-*)",
+        "admin_url": "https://khaihoanpharma.com/wp-admin",
+        "project_group": "Web Derma/Pharma",
+        "linked_repo_names": ["khaihoan-content-hub"],
+        "probe_kind": "http",
+        "probe_target": "https://khaihoanpharma.com",
+        "notes": "Database danh mục sản phẩm nhà thuốc khaihoanpharma.com (mã WP-*).",
+    },
+    {
+        "id": "db_eagle_vision",
+        "ref_code": "DB-08",
+        "name": "Eagle DAM & Vision Media Index DB",
+        "engine": "Eagle Library + SQLite",
+        "machine_name": "Mac Mini / Máy Media (:41595 · :8898)",
+        "host_ip": "mac_inverter",
+        "port": 41595,
+        "storage_path": "Eagle .library + local_agent/eagle_media_index.db",
+        "admin_url": "",
+        "project_group": "AI & Media Studio",
+        "linked_repo_names": ["gphotos-eagle-ai", "khaihoan-content-hub"],
+        "probe_kind": "agent",
+        "probe_target": "mac_inverter",
+        "notes": "Kho lưu trữ ảnh/video gốc phòng khám & chỉ mục AI Vision + lịch sử 30 ngày chống đăng trùng ảnh.",
+    },
+    {
+        "id": "db_keyword_vault",
+        "ref_code": "DB-09",
+        "name": "Keyword Hunter & Thuocsi Gold Vault DB",
+        "engine": "SQLite / Postgres Gold Vault",
+        "machine_name": "Máy Trạm Dev & AI (192.168.1.58)",
+        "host_ip": "192.168.1.58",
+        "port": 0,
+        "storage_path": r"Dev: D:\insight shopee (MCP keyword-hunter)",
+        "admin_url": "",
+        "project_group": "Shopee & E-com",
+        "linked_repo_names": ["insight-shopee"],
+        "probe_kind": "workstation",
+        "probe_target": "192.168.1.58",
+        "notes": "Kho từ khóa ngách, dữ liệu cào sản phẩm Thuocsi và phân tích đánh giá 1–5 sao đối thủ Shopee.",
+    },
+]
+
+_CURATED_DEV_SERVERS: list[dict[str, Any]] = [
+    {
+        "id": "srv_xeon_main",
+        "name": "Server Xeon Production (Trung Tâm 24/7)",
+        "role_summary": "Máy chủ vật lý chủ lực chạy 33 Docker Containers: Content Hub (:8896), 2 cụm Supabase POS (:8000 & :8010), Ads Cockpit (:8897), Chrome Sandbox (:6080), n8n (:5678), Adminer (:8080) & RustDesk (:21114).",
+        "host_ip": "192.168.1.140",
+        "os_platform": "Windows Server + Docker Engine (WSL2 Linux)",
+        "location_kind": "on_prem",
+        "services": [
+            {"name": "Content Hub & 65 MCP", "port": 8896, "probe_kind": "tcp", "target": "8896", "url": "https://hub.khaihoanderma.com", "project_group": "Content Hub"},
+            {"name": "Meta Ads Cockpit", "port": 8897, "probe_kind": "tcp", "target": "8897", "url": "https://hub.khaihoanderma.com/ext-tool/ads/", "project_group": "Ads & Marketing"},
+            {"name": "Chrome Sandbox noVNC", "port": 6080, "probe_kind": "tcp", "target": "6080", "url": "http://192.168.1.140:6080", "project_group": "Content Hub"},
+            {"name": "Pharma POS API (Envoy)", "port": 8000, "probe_kind": "tcp", "target": "8000", "url": "http://192.168.1.140:8000", "project_group": "POS & Cửa Hàng"},
+            {"name": "Pharma Postgres 17", "port": 5432, "probe_kind": "tcp", "target": "5432", "url": "", "project_group": "POS & Cửa Hàng"},
+            {"name": "SpaPOS API (Envoy)", "port": 8010, "probe_kind": "tcp", "target": "8010", "url": "http://192.168.1.140:8010", "project_group": "POS & Cửa Hàng"},
+            {"name": "SpaPOS Postgres 17", "port": 5433, "probe_kind": "tcp", "target": "5433", "url": "", "project_group": "POS & Cửa Hàng"},
+            {"name": "n8n Automation", "port": 5678, "probe_kind": "tcp", "target": "5678", "url": "http://192.168.1.140:5678", "project_group": "Zalo & Automation"},
+            {"name": "Adminer DB Manager", "port": 8080, "probe_kind": "tcp", "target": "8080", "url": "http://192.168.1.140:8080", "project_group": "POS & Cửa Hàng"},
+            {"name": "FlareSolverr", "port": 8191, "probe_kind": "tcp", "target": "8191", "url": "", "project_group": "Hạ Tầng & Proxy"},
+            {"name": "RustDesk Remote API", "port": 21114, "probe_kind": "tcp", "target": "21114", "url": "", "project_group": "Hạ Tầng & Proxy"},
+        ],
+        "notes": "SSH: ssh xeon (Admin@192.168.1.140) · Thư mục chính: C:\\khaihoan-content-hub, C:\\KhaiHoanSpaPOS, C:\\KhaiHoan, C:\\code facebook ads khaihoan.",
+    },
+    {
+        "id": "srv_cloud_web",
+        "name": "Cloud Web Hosting & Cloudflare Edge",
+        "role_summary": "Hạ tầng Web thương mại điện tử (khaihoanderma.com, khaihoanpharma.com) và Cloudflare Zero Trust Tunnel bảo vệ cổng HTTPS public.",
+        "host_ip": "khaihoanderma.com",
+        "os_platform": "Linux Web Hosting + Cloudflare CDN/Tunnel",
+        "location_kind": "cloud",
+        "services": [
+            {"name": "Hub HTTPS Tunnel", "port": 443, "probe_kind": "http", "target": "https://hub.khaihoanderma.com/health", "url": "https://hub.khaihoanderma.com", "project_group": "Content Hub"},
+            {"name": "Web Khải Hoàn Derma", "port": 443, "probe_kind": "http", "target": "https://khaihoanderma.com", "url": "https://khaihoanderma.com", "project_group": "Web Derma/Pharma"},
+            {"name": "Web Khải Hoàn Pharma", "port": 443, "probe_kind": "http", "target": "https://khaihoanpharma.com", "url": "https://khaihoanpharma.com", "project_group": "Web Derma/Pharma"},
+        ],
+        "notes": "Đồng bộ tự động WooCommerce mỗi 5 phút + realtime webhook về Xeon.",
+    },
+    {
+        "id": "srv_dev_workstation",
+        "name": "Máy Trạm Dev & AI Studio (Admin PC)",
+        "role_summary": "Máy lập trình trung tâm chạy Antigravity Agent, CodeGraph, DannyStudio CapCut Render, Keyword Hunter MCP và toàn bộ bản clone Git ở ổ C:/D:.",
+        "host_ip": "192.168.1.58",
+        "os_platform": "Windows 11 Workstation",
+        "location_kind": "workstation",
+        "services": [],
+        "notes": "Chứa mã nguồn phát triển: D:\\KhaiHoanPOS, D:\\KhaiHoanSpaPOS, D:\\insight shopee, D:\\code facebook ads khaihoan, amazing-curie.",
+    },
+    {
+        "id": "srv_media_fleet",
+        "name": "Mac Mini Media & Đội Máy Chrome Nhân Sự",
+        "role_summary": "Máy lưu kho ảnh gốc Eagle DAM (:41595), AI Vision (:8898), cầu nối MacInverter và dàn máy nhân viên gắn Chrome SidePanel Extension.",
+        "host_ip": "LAN / Cloudflare SSE",
+        "os_platform": "macOS + Windows Chrome Fleet",
+        "location_kind": "workstation",
+        "services": [],
+        "notes": "Giám sát trực tiếp qua heartbeat /api/local-agent/heartbeat và /api/devices/sync.",
+    },
+]
+
+_INFRA_PROBE_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _ensure_dev_infrastructure_seeded(db_path: Path = DB_PATH) -> None:
+    with get_db(db_path) as db:
+        repo_cnt = db.execute("SELECT COUNT(*) FROM dev_repos").fetchone()[0]
+        proj_cnt = db.execute("SELECT COUNT(*) FROM dev_projects").fetchone()[0]
+        db_cnt = db.execute("SELECT COUNT(*) FROM dev_databases").fetchone()[0]
+        srv_cnt = db.execute("SELECT COUNT(*) FROM dev_servers").fetchone()[0]
+
+    if repo_cnt == 0:
+        try:
+            seed_khaihoan_ecosystem_repos(sync_live=False, db_path=db_path)
+        except Exception:
+            pass
+
+    now = _now()
+    with get_db(db_path) as db:
+        if proj_cnt < len(_CURATED_DEV_PROJECTS):
+            for p in _CURATED_DEV_PROJECTS:
+                db.execute(
+                    """
+                    INSERT INTO dev_projects(id, project_group, display_title, summary, data_flow, primary_server, owner_note, sort_order, updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(project_group) DO NOTHING
+                    """,
+                    (p["id"], p["project_group"], p["display_title"], p["summary"], p["data_flow"], p["primary_server"], "", p["sort_order"], now),
+                )
+
+        if db_cnt < len(_CURATED_DEV_DATABASES):
+            repo_rows = db.execute("SELECT id, name FROM dev_repos").fetchall()
+            by_rname = {str(r["name"]).lower(): str(r["id"]) for r in repo_rows}
+            for item in _CURATED_DEV_DATABASES:
+                l_ids = [by_rname[nm.lower()] for nm in item.get("linked_repo_names", []) if nm.lower() in by_rname]
+                db.execute(
+                    """
+                    INSERT INTO dev_databases(
+                        id, ref_code, name, engine, machine_name, host_ip, port, storage_path, admin_url,
+                        project_group, linked_repos_json, probe_kind, probe_target, notes, updated_at
+                    )
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(id) DO NOTHING
+                    """,
+                    (
+                        item["id"],
+                        item["ref_code"],
+                        item["name"],
+                        item["engine"],
+                        item["machine_name"],
+                        item["host_ip"],
+                        int(item["port"] or 0),
+                        item["storage_path"],
+                        item["admin_url"],
+                        item["project_group"],
+                        json.dumps(l_ids, ensure_ascii=False),
+                        item["probe_kind"],
+                        item["probe_target"],
+                        item["notes"],
+                        now,
+                    ),
+                )
+
+        if srv_cnt < len(_CURATED_DEV_SERVERS):
+            for s in _CURATED_DEV_SERVERS:
+                db.execute(
+                    """
+                    INSERT INTO dev_servers(
+                        id, name, role_summary, host_ip, os_platform, location_kind,
+                        services_json, status, telemetry_json, notes, updated_at
+                    )
+                    VALUES(?,?,?,?,?,?,?,'unknown','{}',?,?)
+                    ON CONFLICT(id) DO NOTHING
+                    """,
+                    (
+                        s["id"],
+                        s["name"],
+                        s["role_summary"],
+                        s["host_ip"],
+                        s["os_platform"],
+                        s["location_kind"],
+                        json.dumps(s.get("services") or [], ensure_ascii=False),
+                        s["notes"],
+                        now,
+                    ),
+                )
+
+
+def _read_local_host_telemetry(db_path: Path = DB_PATH) -> dict[str, Any]:
+    import shutil
+    cpus = os.cpu_count() or 1
+    load_1m = 0.0
+    load_pct = 0.0
+    if os.path.exists("/proc/loadavg"):
+        try:
+            parts = Path("/proc/loadavg").read_text(encoding="utf-8").split()
+            load_1m = round(float(parts[0]), 2)
+            load_pct = min(100.0, round((load_1m / max(1, cpus)) * 100.0, 1))
+        except Exception:
+            pass
+
+    ram_total_gb = 0.0
+    ram_used_gb = 0.0
+    ram_pct = 0.0
+    if os.path.exists("/proc/meminfo"):
+        try:
+            mem: dict[str, int] = {}
+            for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    mem[k.strip()] = int(v.strip().split()[0])
+            tot_kb = mem.get("MemTotal", 0)
+            avail_kb = mem.get("MemAvailable", mem.get("MemFree", 0))
+            if tot_kb > 0:
+                ram_total_gb = round(tot_kb / 1048576.0, 2)
+                ram_used_gb = round(max(0, tot_kb - avail_kb) / 1048576.0, 2)
+                ram_pct = round((ram_used_gb / ram_total_gb) * 100.0, 1)
+        except Exception:
+            pass
+
+    disk_total_gb = 0.0
+    disk_used_gb = 0.0
+    disk_pct = 0.0
+    try:
+        target_dir = db_path.parent if db_path.parent.exists() else BASE_DIR
+        du = shutil.disk_usage(str(target_dir))
+        disk_total_gb = round(du.total / 1e9, 1)
+        disk_used_gb = round(du.used / 1e9, 1)
+        disk_pct = round((du.used / max(1, du.total)) * 100.0, 1)
+    except Exception:
+        pass
+
+    uptime_hours = 0.0
+    if os.path.exists("/proc/uptime"):
+        try:
+            uptime_hours = round(float(Path("/proc/uptime").read_text(encoding="utf-8").split()[0]) / 3600.0, 1)
+        except Exception:
+            pass
+
+    return {
+        "cpus": cpus,
+        "load_1m": load_1m,
+        "cpu_pct": load_pct,
+        "ram_used_gb": ram_used_gb,
+        "ram_total_gb": ram_total_gb,
+        "ram_pct": ram_pct,
+        "disk_used_gb": disk_used_gb,
+        "disk_total_gb": disk_total_gb,
+        "disk_pct": disk_pct,
+        "uptime_hours": uptime_hours,
+        "uptime_days": round(uptime_hours / 24.0, 1) if uptime_hours else 0,
+    }
+
+
+def _tcp_probe_xeon_port(port: int, explicit_host: str = "") -> tuple[str, int]:
+    import socket
+    candidates = [explicit_host] if explicit_host else ["host.docker.internal", "192.168.1.140", "127.0.0.1"]
+    for h in candidates:
+        if not h:
+            continue
+        t0 = time.perf_counter()
+        try:
+            with socket.create_connection((h, int(port)), timeout=0.9):
+                return ("online", max(1, int((time.perf_counter() - t0) * 1000)))
+        except Exception:
+            continue
+    return ("offline", 0)
+
+
+def _http_quick_probe(url: str, timeout: float = 2.8) -> tuple[str, int]:
+    t0 = time.perf_counter()
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "KhaiHoan-InfraMonitor/1.0"}, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            code = int(getattr(resp, "status", 200) or 200)
+            ms = max(1, int((time.perf_counter() - t0) * 1000))
+            return ("online" if 200 <= code < 400 else "degraded", ms)
+    except urllib.error.HTTPError as he:
+        ms = max(1, int((time.perf_counter() - t0) * 1000))
+        return ("degraded" if he.code in (401, 403, 405) else "offline", ms)
+    except Exception:
+        return ("offline", 0)
+
+
+def _inspect_sqlite_db_stats(db_path: Path) -> dict[str, Any]:
+    size_bytes = 0
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(db_path) + suffix)
+        if p.is_file():
+            size_bytes += p.stat().st_size
+    size_mb = round(size_bytes / (1024 * 1024), 2)
+    tables_cnt = 0
+    try:
+        with get_db(db_path) as db:
+            tables_cnt = db.execute("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").fetchone()[0]
+    except Exception:
+        pass
+    backup_dir = db_path.parent / "backups"
+    if not backup_dir.is_dir():
+        backup_dir = BASE_DIR / "backups"
+    latest_bk = ""
+    if backup_dir.is_dir():
+        bks = sorted(backup_dir.glob("*.sqlite*"), key=lambda x: x.stat().st_mtime, reverse=True)
+        if bks:
+            latest_bk = f"{bks[0].name} ({dt.datetime.fromtimestamp(bks[0].stat().st_mtime).strftime('%d/%m %H:%M')})"
+    return {"size_mb": size_mb, "tables_count": tables_cnt, "backup_note": latest_bk}
+
+
+def probe_infrastructure_live(force: bool = False, include_external_http: bool = True, db_path: Path = DB_PATH) -> dict[str, Any]:
+    import concurrent.futures
+
+    cache_key = str(db_path.resolve())
+    cached = _INFRA_PROBE_CACHE.get(cache_key)
+    now_ts = time.time()
+    if not force and cached and (now_ts - cached[0] < 25.0):
+        return cached[1]
+
+    _ensure_dev_infrastructure_seeded(db_path=db_path)
+    now_iso = _now()
+    host_tel = _read_local_host_telemetry(db_path=db_path)
+    sqlite_stats = _inspect_sqlite_db_stats(db_path=db_path)
+
+    with get_db(db_path) as db:
+        db_rows = [dict(r) for r in db.execute("SELECT * FROM dev_databases ORDER BY ref_code ASC, name ASC").fetchall()]
+        srv_rows = [dict(r) for r in db.execute("SELECT * FROM dev_servers ORDER BY CASE location_kind WHEN 'on_prem' THEN 0 WHEN 'cloud' THEN 1 ELSE 2 END, id ASC").fetchall()]
+        agent_nodes = {r["node_id"]: dict(r) for r in db.execute("SELECT * FROM local_agent_nodes").fetchall()}
+
+    devices = list_device_bindings(db_path=db_path)
+    online_devs = [d for d in devices if d.get("is_online")]
+
+    # Collect unique probes (tcp:<port> or http:<url>) to run in parallel once
+    probe_jobs: dict[str, tuple[str, str]] = {}
+    for d in db_rows:
+        pk = (d.get("probe_kind") or "").lower()
+        pt = (d.get("probe_target") or "").strip()
+        if pk == "tcp" and pt:
+            probe_jobs[f"tcp:{pt}"] = ("tcp", pt)
+        elif pk == "http" and pt and include_external_http:
+            probe_jobs[f"http:{pt}"] = ("http", pt)
+
+    for s in srv_rows:
+        try:
+            svcs = json.loads(s.get("services_json") or "[]")
+        except Exception:
+            svcs = []
+        for sv in svcs:
+            pk = (sv.get("probe_kind") or "").lower()
+            pt = str(sv.get("target") or sv.get("port") or "").strip()
+            if pk == "tcp" and pt:
+                probe_jobs[f"tcp:{pt}"] = ("tcp", pt)
+            elif pk == "http" and pt and include_external_http:
+                probe_jobs[f"http:{pt}"] = ("http", pt)
+
+    probe_results: dict[str, tuple[str, int]] = {}
+    if probe_jobs:
+        def _run_one(k: str, kind: str, target: str) -> tuple[str, str, int]:
+            if kind == "tcp":
+                if ":" in target:
+                    h_part, p_part = target.rsplit(":", 1)
+                    st, ms = _tcp_probe_xeon_port(int(p_part), explicit_host=h_part)
+                else:
+                    st, ms = _tcp_probe_xeon_port(int(target))
+                return (k, st, ms)
+            st, ms = _http_quick_probe(target)
+            return (k, st, ms)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(14, len(probe_jobs))) as pool:
+            futs = [pool.submit(_run_one, k, kind, target) for k, (kind, target) in probe_jobs.items()]
+            for f in concurrent.futures.as_completed(futs):
+                try:
+                    k, st, ms = f.result()
+                    probe_results[k] = (st, ms)
+                except Exception:
+                    pass
+
+    hydrated_dbs: list[dict[str, Any]] = []
+    with get_db(db_path) as db:
+        for d in db_rows:
+            pk = (d.get("probe_kind") or "").lower()
+            pt = (d.get("probe_target") or "").strip()
+            st = d.get("status") or "unknown"
+            ms = int(d.get("latency_ms") or 0)
+            sz = float(d.get("size_mb") or 0)
+            t_cnt = int(d.get("tables_count") or 0)
+            bk = d.get("backup_note") or ""
+
+            if pk == "sqlite_local":
+                st, ms = "online", 1
+                sz = sqlite_stats["size_mb"]
+                t_cnt = sqlite_stats["tables_count"]
+                bk = sqlite_stats["backup_note"] or bk
+            elif pk == "tcp" and f"tcp:{pt}" in probe_results:
+                st, ms = probe_results[f"tcp:{pt}"]
+            elif pk == "http" and f"http:{pt}" in probe_results:
+                st, ms = probe_results[f"http:{pt}"]
+            elif pk == "agent":
+                ag = agent_nodes.get(pt or "mac_inverter")
+                if ag and ag.get("last_seen_at"):
+                    try:
+                        age = (dt.datetime.now() - dt.datetime.fromisoformat(ag["last_seen_at"])).total_seconds()
+                        st = "online" if age <= 120 else "standby"
+                    except Exception:
+                        st = "standby"
+                else:
+                    st = "standby"
+            elif pk == "workstation":
+                st = "standby"
+
+            db.execute(
+                "UPDATE dev_databases SET status=?, latency_ms=?, size_mb=?, tables_count=?, backup_note=?, checked_at=? WHERE id=?",
+                (st, ms, sz, t_cnt, bk, now_iso, d["id"]),
+            )
+            try:
+                linked_r = json.loads(d.pop("linked_repos_json", "[]") or "[]")
+            except Exception:
+                linked_r = []
+            d.update({
+                "linked_repos": linked_r,
+                "status": st,
+                "latency_ms": ms,
+                "size_mb": sz,
+                "tables_count": t_cnt,
+                "backup_note": bk,
+                "checked_at": now_iso,
+            })
+            hydrated_dbs.append(d)
+
+        hydrated_servers: list[dict[str, Any]] = []
+        for s in srv_rows:
+            try:
+                svcs = json.loads(s.pop("services_json", "[]") or "[]")
+            except Exception:
+                svcs = []
+            svc_statuses = []
+            on_cnt = 0
+            off_cnt = 0
+            for sv in svcs:
+                pk = (sv.get("probe_kind") or "").lower()
+                pt = str(sv.get("target") or sv.get("port") or "").strip()
+                key = f"{pk}:{pt}"
+                st, ms = probe_results.get(key, ("unknown", 0))
+                if st == "online":
+                    on_cnt += 1
+                elif st == "offline":
+                    off_cnt += 1
+                svc_statuses.append({**sv, "status": st, "latency_ms": ms})
+
+            tel: dict[str, Any] = {}
+            if s["id"] == "srv_xeon_main":
+                tel = {**host_tel, "services_online": on_cnt, "services_total": len(svc_statuses)}
+                srv_st = "online" if (on_cnt > 0 and off_cnt == 0) else ("degraded" if on_cnt > 0 else "online")
+            elif s["id"] == "srv_cloud_web":
+                tel = {"services_online": on_cnt, "services_total": len(svc_statuses)}
+                srv_st = "online" if (on_cnt == len(svc_statuses) and on_cnt > 0) else ("degraded" if on_cnt > 0 else "unknown")
+            elif s["id"] == "srv_media_fleet":
+                ag = agent_nodes.get("mac_inverter")
+                ag_online = False
+                if ag and ag.get("last_seen_at"):
+                    try:
+                        ag_online = (dt.datetime.now() - dt.datetime.fromisoformat(ag["last_seen_at"])).total_seconds() <= 120
+                    except Exception:
+                        pass
+                tel = {
+                    "chrome_profiles_online": len(online_devs),
+                    "chrome_profiles_total": len(devices),
+                    "eagle_agent_online": ag_online,
+                    "eagle_agent_last_seen": (ag or {}).get("last_seen_at", ""),
+                }
+                srv_st = "online" if (len(online_devs) > 0 or ag_online) else "standby"
+            else:
+                tel = {"services_online": on_cnt, "services_total": len(svc_statuses)}
+                srv_st = "online" if on_cnt > 0 else "standby"
+
+            db.execute(
+                "UPDATE dev_servers SET status=?, telemetry_json=?, checked_at=? WHERE id=?",
+                (srv_st, json.dumps(tel, ensure_ascii=False), now_iso, s["id"]),
+            )
+            s.update({
+                "services": svc_statuses,
+                "telemetry": tel,
+                "status": srv_st,
+                "checked_at": now_iso,
+            })
+            hydrated_servers.append(s)
+
+    payload = {"databases": hydrated_dbs, "servers": hydrated_servers, "checked_at": now_iso}
+    _INFRA_PROBE_CACHE[cache_key] = (now_ts, payload)
+    return payload
+
+
+def list_dev_projects(db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+    _ensure_dev_infrastructure_seeded(db_path=db_path)
+    with get_db(db_path) as db:
+        rows = db.execute("SELECT * FROM dev_projects ORDER BY sort_order ASC, project_group ASC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def upsert_dev_project(
+    project_group: str,
+    display_title: str = "",
+    summary: str = "",
+    data_flow: str = "",
+    primary_server: str = "",
+    owner_note: str = "",
+    sort_order: int = 50,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    pg = (project_group or "").strip()
+    if not pg:
+        raise ValueError("Tên nhóm Dự án không được để trống.")
+    pid = "proj_" + re.sub(r"[^a-z0-9]+", "_", pg.lower()).strip("_")
+    now = _now()
+    with get_db(db_path) as db:
+        ex = db.execute("SELECT id, sort_order FROM dev_projects WHERE project_group=?", (pg,)).fetchone()
+        eff_id = ex["id"] if ex else pid
+        eff_order = ex["sort_order"] if (ex and sort_order == 50) else int(sort_order or 50)
+        db.execute(
+            """
+            INSERT INTO dev_projects(id, project_group, display_title, summary, data_flow, primary_server, owner_note, sort_order, updated_at)
+            VALUES(?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(project_group) DO UPDATE SET
+                display_title=excluded.display_title,
+                summary=excluded.summary,
+                data_flow=excluded.data_flow,
+                primary_server=excluded.primary_server,
+                owner_note=excluded.owner_note,
+                sort_order=excluded.sort_order,
+                updated_at=excluded.updated_at
+            """,
+            (eff_id, pg, (display_title or pg).strip(), summary.strip(), data_flow.strip(), primary_server.strip(), owner_note.strip(), eff_order, now),
+        )
+        row = db.execute("SELECT * FROM dev_projects WHERE project_group=?", (pg,)).fetchone()
+    return dict(row)
+
+
+def upsert_dev_database(
+    name: str,
+    machine_name: str,
+    engine: str = "PostgreSQL 17",
+    host_ip: str = "",
+    port: int = 0,
+    storage_path: str = "",
+    admin_url: str = "",
+    project_group: str = "Chung",
+    linked_repos: list[str] | None = None,
+    probe_kind: str = "tcp",
+    probe_target: str = "",
+    backup_note: str = "",
+    notes: str = "",
+    db_id: str = "",
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("Tên Database không được để trống.")
+    now = _now()
+    with get_db(db_path) as db:
+        eff_id = _resolve_dev_entity_id(db, "dev_databases", db_id) if db_id else ""
+        ex = db.execute("SELECT * FROM dev_databases WHERE id=?", (eff_id,)).fetchone() if eff_id else None
+        did = ex["id"] if ex else (eff_id or f"db_{int(time.time() * 1000)}_{random.randint(100, 999)}")
+        ref_code = (ex["ref_code"] if ex and ex["ref_code"] else "") or _next_seq_code(db, "dev_databases", "DB", pad=2)
+        rel_ids = []
+        if isinstance(linked_repos, list):
+            for r in linked_repos:
+                rr = _resolve_dev_entity_id(db, "dev_repos", str(r))
+                if rr and rr not in rel_ids:
+                    rel_ids.append(rr)
+        elif ex:
+            try:
+                rel_ids = json.loads(ex["linked_repos_json"] or "[]")
+            except Exception:
+                rel_ids = []
+        eff_target = (probe_target or "").strip()
+        if not eff_target and probe_kind == "tcp" and int(port or 0) > 0:
+            eff_target = f"{host_ip.strip()}:{int(port)}" if (host_ip.strip() and host_ip.strip() != "192.168.1.140") else str(int(port))
+        db.execute(
+            """
+            INSERT INTO dev_databases(
+                id, ref_code, name, engine, machine_name, host_ip, port, storage_path, admin_url,
+                project_group, linked_repos_json, probe_kind, probe_target, backup_note, notes, updated_at
+            )
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET
+                name=excluded.name,
+                engine=excluded.engine,
+                machine_name=excluded.machine_name,
+                host_ip=excluded.host_ip,
+                port=excluded.port,
+                storage_path=excluded.storage_path,
+                admin_url=excluded.admin_url,
+                project_group=excluded.project_group,
+                linked_repos_json=excluded.linked_repos_json,
+                probe_kind=excluded.probe_kind,
+                probe_target=excluded.probe_target,
+                backup_note=excluded.backup_note,
+                notes=excluded.notes,
+                updated_at=excluded.updated_at
+            """,
+            (
+                did,
+                ref_code,
+                clean_name,
+                (engine or "PostgreSQL").strip(),
+                (machine_name or "Server Xeon (192.168.1.140)").strip(),
+                host_ip.strip(),
+                int(port or 0),
+                storage_path.strip(),
+                admin_url.strip(),
+                (project_group or "Chung").strip(),
+                json.dumps(rel_ids, ensure_ascii=False),
+                (probe_kind or "tcp").strip(),
+                eff_target,
+                backup_note.strip(),
+                notes.strip(),
+                now,
+            ),
+        )
+    _INFRA_PROBE_CACHE.pop(str(db_path.resolve()), None)
+    infra = probe_infrastructure_live(force=True, include_external_http=False, db_path=db_path)
+    return next((x for x in infra["databases"] if x["id"] == did), {"id": did, "name": clean_name})
+
+
+def delete_dev_database(db_id: str, db_path: Path = DB_PATH) -> dict[str, Any]:
+    with get_db(db_path) as db:
+        eff_id = _resolve_dev_entity_id(db, "dev_databases", db_id)
+        cur = db.execute("DELETE FROM dev_databases WHERE id=?", (eff_id,))
+        if cur.rowcount == 0:
+            raise KeyError(f"Không tìm thấy Database '{db_id}'")
+    _INFRA_PROBE_CACHE.pop(str(db_path.resolve()), None)
+    return {"deleted": eff_id}
+
+
+def get_dev_it_overview(force_probe: bool = False, fast_state: bool = False, db_path: Path = DB_PATH) -> dict[str, Any]:
+    _ensure_dev_infrastructure_seeded(db_path=db_path)
     conns = list_git_connections(db_path=db_path)
     repos = list_dev_repos(db_path=db_path)
     tasks = list_dev_tasks(db_path=db_path)
     updates = list_project_updates(limit=150, db_path=db_path)
+    raw_projects = list_dev_projects(db_path=db_path)
+    infra = probe_infrastructure_live(force=force_probe, include_external_http=(not fast_state), db_path=db_path)
+    databases = infra["databases"]
+    servers = infra["servers"]
 
     open_tasks = [t for t in tasks if t["status"] != "done"]
     urgent_tasks = [t for t in open_tasks if t["priority"] == "high" or t["task_type"] in ("bug", "hotfix")]
@@ -4815,16 +5739,60 @@ def get_dev_it_overview(db_path: Path = DB_PATH) -> dict[str, Any]:
     pending_updates = [u for u in updates if u["status"] in ("planned", "deploying", "verifying")]
     online_repos = [r for r in repos if r.get("health_status") == "online"]
     offline_repos = [r for r in repos if r.get("health_status") == "offline"]
+    online_dbs = [d for d in databases if d.get("status") == "online"]
 
-    groups_set = sorted({(r.get("project_group") or "Chung") for r in repos} | {(t.get("module") or "Content Hub") for t in tasks})
+    # Build enriched Project Portfolio Summaries with accompanying Repos & Databases
+    proj_by_group = {p["project_group"]: dict(p) for p in raw_projects}
+    all_groups_ordered = [p["project_group"] for p in raw_projects]
+    for g_extra in sorted({(r.get("project_group") or "Chung") for r in repos} | {(d.get("project_group") or "Chung") for d in databases}):
+        if g_extra not in proj_by_group:
+            proj_by_group[g_extra] = {
+                "id": "proj_" + re.sub(r"[^a-z0-9]+", "_", g_extra.lower()).strip("_"),
+                "project_group": g_extra,
+                "display_title": f"Dự án {g_extra}",
+                "summary": f"Nhóm các repository và dịch vụ thuộc phân hệ {g_extra}.",
+                "data_flow": "",
+                "primary_server": "",
+                "owner_note": "",
+                "sort_order": 99,
+            }
+            all_groups_ordered.append(g_extra)
+
+    projects_portfolio: list[dict[str, Any]] = []
+    for pg in all_groups_ordered:
+        p_obj = proj_by_group[pg]
+        p_repos = [r for r in repos if (r.get("project_group") or "Chung") == pg]
+        p_dbs = [d for d in databases if (d.get("project_group") or "Chung") == pg]
+        p_tasks_open = [t for t in open_tasks if (t.get("module") or "") == pg or t.get("repo_id") in {r["id"] for r in p_repos}]
+        p_upds = [u for u in updates if (u.get("project_group") or "") == pg or u.get("repo_id") in {r["id"] for r in p_repos}]
+        projects_portfolio.append({
+            **p_obj,
+            "repos_count": len(p_repos),
+            "databases_count": len(p_dbs),
+            "open_tasks_count": len(p_tasks_open),
+            "needs_update_count": sum(1 for r in p_repos if r.get("needs_update")),
+            "last_updated_at": max([r.get("last_commit_at") or r.get("pushed_at") or "" for r in p_repos] + [u.get("updated_at") or "" for u in p_upds] + [""]),
+            "repo_ids": [r["id"] for r in p_repos],
+            "database_ids": [d["id"] for d in p_dbs],
+        })
+
+    groups_set = [p["project_group"] for p in projects_portfolio]
     account_sources = sorted({f"{r.get('provider','github')}:{r.get('account_label') or 'local'}" for r in repos if r.get("account_label") or r.get("provider")})
 
     return {
+        "projects": projects_portfolio,
+        "databases": databases,
+        "servers": servers,
         "connections": conns,
         "repos": repos,
         "tasks": tasks,
         "updates": updates,
         "summary": {
+            "projects_total": len(projects_portfolio),
+            "databases_total": len(databases),
+            "databases_online": len(online_dbs),
+            "servers_total": len(servers),
+            "servers_online": sum(1 for s in servers if s.get("status") == "online"),
             "connections_count": len(conns),
             "account_sources_count": len(account_sources),
             "repos_total": len(repos),
@@ -4839,6 +5807,7 @@ def get_dev_it_overview(db_path: Path = DB_PATH) -> dict[str, Any]:
             "updates_pending": len(pending_updates),
             "updates_deployed": sum(1 for u in updates if u["status"] == "deployed"),
             "project_groups": groups_set,
+            "infra_checked_at": infra["checked_at"],
         },
     }
 
