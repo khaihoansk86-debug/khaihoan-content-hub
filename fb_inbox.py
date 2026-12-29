@@ -250,9 +250,12 @@ def _hydrate_conv_row(row: Any, include_messages: bool = False, now_utc: dt.date
 
     resolved_until = str(d.get("resolved_until_time") or "").strip()
     is_resolved = bool(resolved_until and resolved_until >= str(d.get("updated_time") or "").strip())
-    needs_reply = bool(d.get("last_sender_is_customer")) and not is_resolved
-    wait_min = live_age_min if needs_reply else 0
     within_24h = bool(upd_dt and (now_ref - upd_dt).total_seconds() <= 24 * 3600)
+    within_7d = bool(upd_dt and (now_ref - upd_dt).total_seconds() <= 7 * 24 * 3600)
+    # Only count conversations within Meta's 7-day HUMAN_AGENT reply window as actionable 'needs_reply';
+    # older historical threads remain accessible under 'all' without polluting the active reply queue.
+    needs_reply = bool(d.get("last_sender_is_customer")) and not is_resolved and within_7d
+    wait_min = live_age_min if needs_reply else 0
 
     out: dict[str, Any] = {
         "conversation_id": d["conversation_id"],

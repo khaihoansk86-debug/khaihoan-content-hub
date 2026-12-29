@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '17.1';
+    const HUB_CLIENT_UI_BUILD = '17.3';
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -3605,6 +3605,7 @@ const $ = id => document.getElementById(id);
         .replace(/^Nhà\s*thuốc\s*Khải\s*Hoàn\s*Skincare\s*[-–—]\s*Chăm\s*sóc\s*da\s*chuẩn\s*y\s*khoa\s*/i, '')
         .replace(/^Dược\s*mỹ\s*phẩm\s*[-–—]\s*/i, '')
         .replace(/^Nhà\s*Thuốc\s*Khải\s*Hoàn\s*[-–—]\s*/i, '')
+        .replace(/^Nhà\s*thuốc\s*Khải\s*Hoàn\s+(?=Phan\s*Thiết)/i, 'Nhà thuốc ')
         .trim();
       if (!clean || clean.length < 3) clean = s;
       if (/^Phan\s*Thiết$/i.test(clean) && /Skincare/i.test(s)) return 'Skincare Phan Thiết';
@@ -3982,9 +3983,9 @@ const $ = id => document.getElementById(id);
       }).join('');
 
       const topBarHtml = `
-        <div class="fbi-topbar">
-          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-            <div class="mp-seg">
+        <div class="fbi-topbar" style="flex-wrap:nowrap;align-items:flex-start;">
+          <div style="flex:1;min-width:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="mp-seg" style="flex-shrink:0;">
               <button type="button" class="mp-seg-btn ${FB_INBOX_STATE.subMode === 'messenger' ? 'active' : ''}" onclick="setFbInboxSubMode('messenger')" style="display:inline-flex;align-items:center;gap:6px;">
                 <span>💬 Hộp thư Messenger</span>
                 ${sum.unanswered > 0 ? `<span style="padding:0 6px;border-radius:99px;font-size:10.5px;font-weight:700;background:${sum.sla_breached > 0 ? 'rgba(239,68,68,0.3)' : 'rgba(255,255,255,0.16)'};color:${sum.sla_breached > 0 ? '#fecaca' : '#fff'};">${sum.unanswered}</span>` : ''}
@@ -4006,8 +4007,8 @@ const $ = id => document.getElementById(id);
             ` : ''}
           </div>
 
-          <div style="display:flex;align-items:center;gap:7px;">
-            <button type="button" class="fb-card-btn" style="padding:5px 11px;font-size:11.8px;color:#93c5fd;border-color:rgba(59,130,246,0.35);" onclick="syncFbUnifiedInboxNow('${esc(shop.id)}')" ${FB_INBOX_STATE.syncing ? 'disabled' : ''}>
+          <div style="display:flex;align-items:center;gap:7px;flex-shrink:0;">
+            <button type="button" class="fb-card-btn" style="padding:5px 11px;font-size:11.8px;color:#93c5fd;border-color:rgba(59,130,246,0.35);white-space:nowrap;" onclick="syncFbUnifiedInboxNow('${esc(shop.id)}')" ${FB_INBOX_STATE.syncing ? 'disabled' : ''}>
               ${FB_INBOX_STATE.syncing ? '⏳ Đang kéo tin mới...' : '🔄 Đồng bộ tin mới'}
             </button>
           </div>
@@ -4119,7 +4120,7 @@ const $ = id => document.getElementById(id);
                 if (a.type === 'image') {
                   const fullU = a.url || a.preview_url || '';
                   const prevU = a.preview_url || fullU;
-                  return `<img src="${esc(prevU)}" alt="${esc(a.name || 'Ảnh')}" loading="lazy" onclick="openMediaLightbox('${esc(fullU)}','${esc(activeConv.customer_name)}')" style="max-width:230px;max-height:230px;border-radius:11px;cursor:zoom-in;border:1px solid rgba(255,255,255,0.12);display:block;margin-top:3px;">`;
+                  return `<img src="${esc(prevU)}" alt="${esc(a.name || 'Ảnh')}" loading="lazy" onload="const sc=document.getElementById('fbiTranscriptScroll');if(sc&&sc.dataset.pinBottom==='1')sc.scrollTop=sc.scrollHeight;" onclick="openMediaLightbox('${esc(fullU)}','${esc(activeConv.customer_name)}')" style="max-width:230px;max-height:230px;border-radius:11px;cursor:zoom-in;border:1px solid rgba(255,255,255,0.12);display:block;margin-top:3px;">`;
                 }
                 if (a.type === 'video' && a.url) {
                   return `<video src="${esc(a.url)}" controls playsinline preload="metadata" style="max-width:250px;max-height:240px;border-radius:11px;background:#000;display:block;margin-top:3px;"></video>`;
@@ -4140,30 +4141,30 @@ const $ = id => document.getElementById(id);
             }).join('') : `<div style="margin:auto;color:#64748b;font-size:12.5px;">Chưa có tin nhắn văn bản hiển thị trong hội thoại này.</div>`);
 
         rightChatHtml = `
-          <div class="fbi-chat-head">
-            <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+          <div class="fbi-chat-head" style="flex-wrap:nowrap;">
+            <div style="flex:1;min-width:0;display:flex;align-items:center;gap:10px;">
               <div style="width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#1e3a8a,#2563eb);color:#fff;font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
                 ${esc(_avatarInitials(activeConv.customer_name))}
               </div>
-              <div style="min-width:0;">
+              <div style="flex:1;min-width:0;">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                   <strong style="font-size:14.5px;color:#f8fafc;">${esc(activeConv.customer_name)}</strong>
                   ${activeConv.detected_phone ? `<button type="button" class="fb-card-btn" style="padding:2px 8px;font-size:11px;color:#6ee7b7;border-color:rgba(16,185,129,0.4);background:rgba(16,185,129,0.12);" onclick="copyFbiCustomerPhone('${esc(activeConv.detected_phone)}', event)">📞 Copy ${esc(activeConv.detected_phone)}</button>` : ''}
                 </div>
-                <div style="display:flex;align-items:center;gap:6px;font-size:11.8px;color:#94a3b8;margin-top:2px;flex-wrap:wrap;">
-                  <span style="display:inline-flex;align-items:center;gap:5px;color:#cbd5e1;font-weight:600;" data-tip="${esc(chObj?.persona || '')}">
-                    <span style="width:7px;height:7px;border-radius:50%;background:${pCol};"></span>
-                    ${esc(activeConv.channel_name)}
+                <div style="display:flex;align-items:center;gap:6px;font-size:11.8px;color:#94a3b8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                  <span style="display:inline-flex;align-items:center;gap:5px;color:#cbd5e1;font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;" data-tip="${esc(activeConv.channel_name)}${chObj?.persona ? ' · ' + esc(chObj.persona) : ''}">
+                    <span style="width:7px;height:7px;border-radius:50%;background:${pCol};flex-shrink:0;"></span>
+                    <span style="overflow:hidden;text-overflow:ellipsis;">${esc(_fbiShortPageName(activeConv.channel_name))}</span>
                   </span>
-                  <span>·</span>
+                  <span style="flex-shrink:0;">·</span>
                   ${activeConv.within_24h
-                    ? `<span style="color:#6ee7b7;">● Cửa sổ 24h mở (Gửi thẳng qua API)</span>`
-                    : `<span style="color:#fcd34d;" data-tip="Tin nhắn cuối đã quá 24h — nếu Meta chặn gửi API, bấm Mở Meta Suite bên phải">● Quá 24h</span>`}
+                    ? `<span style="color:#6ee7b7;flex-shrink:0;">● Cửa sổ 24h mở (Gửi thẳng qua API)</span>`
+                    : `<span style="color:#fcd34d;flex-shrink:0;" data-tip="Tin nhắn cuối đã quá 24h — nếu Meta chặn gửi API, bấm Mở Meta Suite bên phải">● Quá 24h</span>`}
                 </div>
               </div>
             </div>
 
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
               ${activeConv.needs_reply
                 ? `<button type="button" class="fb-card-btn" style="padding:5px 10px;font-size:11.5px;color:#6ee7b7;border-color:rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);" onclick="markFbConversationResolved('${esc(activeConv.conversation_id)}', true)" data-tip="Khách nhắn 'cảm ơn/ok' hoặc đã gọi Zalo xong — bấm để gỡ khỏi danh sách Cần trả lời &amp; cảnh báo SLA">✓ Đã xong</button>`
                 : (activeConv.is_resolved
@@ -4174,7 +4175,7 @@ const $ = id => document.getElementById(id);
             </div>
           </div>
 
-          <div id="fbiTranscriptScroll" class="fbi-transcript">
+          <div id="fbiTranscriptScroll" class="fbi-transcript" data-pin-bottom="1">
             ${transcriptHtml}
           </div>
 
@@ -4261,14 +4262,14 @@ const $ = id => document.getElementById(id);
         inp.focus();
         if (selStart !== null) { try { inp.setSelectionRange(selStart, selStart); } catch (_) {} }
       }
-      if (scrollChatToBottom) {
+      const sc = $('fbiTranscriptScroll');
+      if (sc) {
+        sc.scrollTop = sc.scrollHeight;
         requestAnimationFrame(() => {
-          const sc = $('fbiTranscriptScroll');
-          if (sc) sc.scrollTop = sc.scrollHeight;
+          sc.scrollTop = sc.scrollHeight;
+          setTimeout(() => { if (sc.dataset.pinBottom === '1') sc.scrollTop = sc.scrollHeight; }, 120);
+          setTimeout(() => { sc.dataset.pinBottom = '0'; }, 1800);
         });
-      } else {
-        const sc = $('fbiTranscriptScroll');
-        if (sc) sc.scrollTop = sc.scrollHeight;
       }
       refreshIcons();
     }
@@ -4281,17 +4282,7 @@ const $ = id => document.getElementById(id);
         FB_COMMENTS_PID = pid;
         if (SHOP_SUBTAB === 'mod_fb' && CURRENT_PAGE === pid) {
           if (forcePaint || $('fbInboxListMount')) _paintFbCommentsSection(pid);
-          const cntEl = $('fbInboxTabBadge');
-          if (cntEl) {
-            const slaRaw = STATE.fb_inbox_sla || {};
-            const slaCnt = (slaRaw.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === pid).length;
-            const cmtPend = (FB_COMMENTS_CACHE || []).filter(c => c.status !== 'replied' && c.status !== 'ignored').length;
-            const tot = slaCnt + cmtPend;
-            cntEl.textContent = String(tot);
-            cntEl.style.display = tot > 0 ? 'inline-flex' : 'none';
-            cntEl.style.background = slaCnt > 0 ? 'rgba(239,68,68,0.28)' : 'rgba(59,130,246,0.22)';
-            cntEl.style.color = slaCnt > 0 ? '#fca5a5' : '#93c5fd';
-          }
+          _updateFbInboxTabBadgeDom(pid);
         }
       } catch (_) {}
     }
@@ -4324,7 +4315,7 @@ const $ = id => document.getElementById(id);
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <strong style="font-size:12px;color:var(--text);">${esc(c.author_handle || 'Khách Fanpage')}</strong>
                 ${kindBadge}
-                <span class="pill" style="font-size:10px;color:#93c5fd;" data-tip="${esc(c.channel_name || '')}">${esc(_compactChannelName(c.channel_name || '', 26))}</span>
+                <span class="pill" style="font-size:10.5px;color:#cbd5e1;background:rgba(255,255,255,0.06);" data-tip="${esc(c.channel_name || '')}">${esc(_fbiShortPageName(c.channel_name || ''))}</span>
                 ${phoneShieldBadge}
                 ${isPrio && !hasPhone ? `<span class="pill" style="font-size:10px;background:rgba(239,68,68,0.2);color:#fca5a5;">🔥 ${esc((c.priority_keywords || 'TƯ VẤN').toUpperCase())}</span>` : ''}
                 ${isRep ? `<span class="pill" style="font-size:10px;background:rgba(16,185,129,0.18);color:#6ee7b7;">✓ Đã trả lời</span>` : ''}
