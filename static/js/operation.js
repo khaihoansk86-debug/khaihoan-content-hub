@@ -256,27 +256,17 @@ window.applyOpsCanvasLayout = (isToolEmbed = false) => {
   const ph = document.querySelector('.page-header-row');
   if (!docCont) return;
   const inOps = typeof CURRENT_PAGE !== 'undefined' && (CURRENT_PAGE === 'operation' || CURRENT_PAGE === 'shopee');
-  if (!inOps) {
-    docCont.style.maxWidth = '';
-    docCont.style.margin = '';
-    docCont.style.padding = '';
-    docCont.style.gap = '';
-    docCont.style.overflow = '';
-    if (bc) bc.style.display = '';
-    if (ph) ph.style.display = '';
-    return;
-  }
-  docCont.style.maxWidth = 'none';
-  docCont.style.margin = '0';
-  if (isToolEmbed) {
+  if (inOps && isToolEmbed) {
     docCont.style.padding = '8px 10px 8px';
     docCont.style.gap = '6px';
     docCont.style.overflow = 'hidden';
     if (bc) bc.style.display = 'none';
     if (ph) ph.style.display = 'none';
   } else {
-    docCont.style.padding = '16px 20px 36px';
-    docCont.style.gap = '12px';
+    docCont.style.maxWidth = '';
+    docCont.style.margin = '';
+    docCont.style.padding = '';
+    docCont.style.gap = '';
     docCont.style.overflow = '';
     if (bc) bc.style.display = '';
     if (ph) ph.style.display = '';
