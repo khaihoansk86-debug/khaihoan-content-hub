@@ -76,6 +76,7 @@ def _load_dotenv(env_path: Path) -> None:
 _load_dotenv(Path(__file__).resolve().parent / ".env")
 
 import auth
+import fb_inbox
 import hub
 import media
 import ops_notion_bridge
@@ -2686,7 +2687,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "17.0"
+UI_BUILD_VERSION = "17.1"
 
 
 async def api_auth_login(request):
@@ -7288,9 +7289,10 @@ async def run_auto_scheduler_tick(wait_seconds: float = 35.0, lookback_days: int
         tick_n = int(_SCHEDULER_RUNTIME.get("ticks_count", 0))
         if tick_n == 2 or tick_n % 5 == 2:
             try:
-                fb_sla_sync = await asyncio.to_thread(hub.check_facebook_inbox_sla_via_graph_api, "", 10, 24)
-                if fb_sla_sync.get("breached_count", 0) > 0:
-                    await broadcast_event("fb_inbox_sla_updated", fb_sla_sync)
+                await asyncio.to_thread(hub.check_facebook_inbox_sla_via_graph_api, "", 10, 24)
+                fb_conv_sync = await asyncio.to_thread(fb_inbox.sync_facebook_conversations_via_graph_api, "", "", 20)
+                fb_sla_sync = fb_conv_sync.get("sla_snapshot") or {}
+                await broadcast_event("fb_inbox_sla_updated", fb_sla_sync)
             except Exception as sla_exc:
                 fb_sla_sync = {"ok": False, "error": str(sla_exc)}
         if tick_n % 15 == 1:
@@ -7482,9 +7484,182 @@ async def api_fb_inbox_sla_check(request):
         body = await request.json() if await request.body() else {}
         pid = str(body.get("profile_id") or "").strip()
         sla_min = int(body.get("sla_minutes") or 10)
-        res = await asyncio.to_thread(hub.check_facebook_inbox_sla_via_graph_api, pid, sla_min, 24)
+        await asyncio.to_thread(hub.check_facebook_inbox_sla_via_graph_api, pid, sla_min, 24)
+        sync_out = await asyncio.to_thread(fb_inbox.sync_facebook_conversations_via_graph_api, pid, "", 22)
+        res = sync_out.get("sla_snapshot") or hub.get_cached_facebook_inbox_sla(pid)
         await broadcast_event("fb_inbox_sla_updated", res)
+        await broadcast_event("fb_messenger_updated", {"profile_id": pid})
         return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+def _allowed_fb_channel_set_for_user(user: dict[str, Any], profile_id: str) -> set[str] | None:
+    if user.get("role") in ("admin", "manager"):
+        return None
+    ch_allowed = user.get("allowed_channels") or []
+    if not ch_allowed or "*" in ch_allowed:
+        return None
+    prof = hub.get_profile(profile_id)
+    allowed_raw = set(ch_allowed)
+    return {
+        str(c["id"])
+        for c in (prof.get("channels") or [])
+        if c.get("platform") == "fb" and c.get("active", True) and c.get("id") in allowed_raw
+    }
+
+
+async def api_fb_inbox_conversations_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    pid = str(request.query_params.get("profile_id") or "").strip()
+    cid = str(request.query_params.get("channel_id") or "").strip()
+    f_mode = str(request.query_params.get("filter") or "all").strip()
+    q = str(request.query_params.get("q") or "").strip()
+    lim = int(request.query_params.get("limit") or 100)
+    if not pid or not auth.can_access_profile(user, pid):
+        return JSONResponse({"error": "Không có quyền xem hộp thư Messenger của Dự án này."}, status_code=403)
+    if cid and not auth.can_access_channel(user, pid, cid, require_channel=True):
+        return JSONResponse({"error": "Không có quyền xem hộp thư Fanpage này."}, status_code=403)
+    try:
+        allowed_set = _allowed_fb_channel_set_for_user(user, pid)
+        res = await asyncio.to_thread(
+            fb_inbox.list_facebook_conversations,
+            profile_id=pid,
+            channel_id=cid,
+            filter_mode=f_mode,
+            search=q,
+            allowed_channel_ids=allowed_set,
+            limit=lim,
+            auto_sync_if_empty=True,
+        )
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_inbox_conversations_sync(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("profile_id") or "").strip()
+        cid = str(body.get("channel_id") or "").strip()
+        if not pid or not auth.can_access_profile(user, pid):
+            return JSONResponse({"error": "Không có quyền đồng bộ hộp thư của Dự án này."}, status_code=403)
+        if cid and not auth.can_access_channel(user, pid, cid, require_channel=True):
+            return JSONResponse({"error": "Không có quyền đồng bộ Fanpage này."}, status_code=403)
+        res = await asyncio.to_thread(fb_inbox.sync_facebook_conversations_via_graph_api, pid, cid, 25)
+        if res.get("sla_snapshot"):
+            await broadcast_event("fb_inbox_sla_updated", res["sla_snapshot"])
+        await broadcast_event("fb_messenger_updated", {"profile_id": pid, "channel_id": cid})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_inbox_conversation_detail(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    conv_id = str(request.path_params.get("conv_id") or "").strip()
+    refresh_live = str(request.query_params.get("refresh", "1")).strip() != "0"
+    try:
+        pre = await asyncio.to_thread(fb_inbox.get_facebook_conversation_detail, conv_id, False)
+        conv_pre = pre["conversation"]
+        if not auth.can_access_channel(user, conv_pre["profile_id"], conv_pre["channel_id"], require_channel=True):
+            return JSONResponse({"error": "Không có quyền xem hội thoại của Fanpage này."}, status_code=403)
+        res = await asyncio.to_thread(fb_inbox.get_facebook_conversation_detail, conv_id, refresh_live) if refresh_live else pre
+        return JSONResponse(res)
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_inbox_conversation_ai_draft(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    conv_id = str(request.path_params.get("conv_id") or "").strip()
+    try:
+        pre = await asyncio.to_thread(fb_inbox.get_facebook_conversation_detail, conv_id, False)
+        conv_pre = pre["conversation"]
+        if not auth.can_access_channel(user, conv_pre["profile_id"], conv_pre["channel_id"], require_channel=True):
+            return JSONResponse({"error": "Không có quyền thao tác hội thoại của Fanpage này."}, status_code=403)
+        body = await request.json() if await request.body() else {}
+        hint = str(body.get("hint") or "").strip()
+        res = await asyncio.to_thread(fb_inbox.generate_ai_messenger_reply, conv_id, hint)
+        return JSONResponse(res)
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_inbox_conversation_send(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    conv_id = str(request.path_params.get("conv_id") or "").strip()
+    try:
+        pre = await asyncio.to_thread(fb_inbox.get_facebook_conversation_detail, conv_id, False)
+        conv_pre = pre["conversation"]
+        if not auth.can_access_channel(user, conv_pre["profile_id"], conv_pre["channel_id"], require_channel=True):
+            return JSONResponse({"error": "Không có quyền gửi tin nhắn từ Fanpage này."}, status_code=403)
+        body = await request.json()
+        if body.get("draft_only"):
+            res = await asyncio.to_thread(fb_inbox.save_messenger_draft, conv_id, str(body.get("message_text") or ""))
+            return JSONResponse(res)
+        base_url = _resolve_public_base_url(request)
+        img_item = body.get("image_media") if isinstance(body.get("image_media"), dict) else None
+        res = await asyncio.to_thread(
+            fb_inbox.send_facebook_messenger_reply,
+            conversation_id=conv_id,
+            message_text=str(body.get("message_text") or ""),
+            image_media_item=img_item,
+            public_base_url=base_url,
+            actor=user.get("username") or "human",
+        )
+        hub.log_activity(
+            user["display_name"],
+            "fb_messenger_reply",
+            "inbox",
+            conv_id,
+            f"Trả lời Messenger khách '{conv_pre.get('customer_name')}' trên {conv_pre.get('channel_name')}",
+            user_id=user["id"],
+        )
+        if res.get("sla_snapshot"):
+            await broadcast_event("fb_inbox_sla_updated", res["sla_snapshot"])
+        await broadcast_event("fb_messenger_updated", {"conversation_id": conv_id, "profile_id": conv_pre["profile_id"]})
+        return JSONResponse(res)
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_fb_inbox_conversation_resolve(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    conv_id = str(request.path_params.get("conv_id") or "").strip()
+    try:
+        pre = await asyncio.to_thread(fb_inbox.get_facebook_conversation_detail, conv_id, False)
+        conv_pre = pre["conversation"]
+        if not auth.can_access_channel(user, conv_pre["profile_id"], conv_pre["channel_id"], require_channel=True):
+            return JSONResponse({"error": "Không có quyền thao tác hội thoại của Fanpage này."}, status_code=403)
+        body = await request.json() if await request.body() else {}
+        resolved_flag = bool(body.get("resolved", True))
+        res = await asyncio.to_thread(fb_inbox.mark_facebook_conversation_resolved, conv_id, resolved_flag)
+        if res.get("sla_snapshot"):
+            await broadcast_event("fb_inbox_sla_updated", res["sla_snapshot"])
+        await broadcast_event("fb_messenger_updated", {"conversation_id": conv_id, "profile_id": conv_pre["profile_id"]})
+        return JSONResponse(res)
+    except KeyError as ke:
+        return JSONResponse({"error": str(ke)}, status_code=404)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -8821,6 +8996,12 @@ routes = [
     Route("/api/fb/reconcile-posts", api_fb_reconcile_posts, methods=["POST"]),
     Route("/api/fb/posts/{post_id}/promote-ads", api_fb_promote_post_ads, methods=["POST"]),
     Route("/api/fb/inbox-sla/check", api_fb_inbox_sla_check, methods=["POST"]),
+    Route("/api/fb/inbox/conversations", api_fb_inbox_conversations_list, methods=["GET"]),
+    Route("/api/fb/inbox/sync", api_fb_inbox_conversations_sync, methods=["POST"]),
+    Route("/api/fb/inbox/conversations/{conv_id}", api_fb_inbox_conversation_detail, methods=["GET"]),
+    Route("/api/fb/inbox/conversations/{conv_id}/ai-draft", api_fb_inbox_conversation_ai_draft, methods=["POST"]),
+    Route("/api/fb/inbox/conversations/{conv_id}/send", api_fb_inbox_conversation_send, methods=["POST"]),
+    Route("/api/fb/inbox/conversations/{conv_id}/resolve", api_fb_inbox_conversation_resolve, methods=["POST"]),
     Route("/api/fb/tokens/inspect", api_fb_tokens_inspect, methods=["POST"]),
     Route("/api/posts/{post_id}/stage-media", api_post_stage_media, methods=["POST"]),
     Route("/api/fb/wall-slots", api_fb_wall_slots, methods=["POST"]),

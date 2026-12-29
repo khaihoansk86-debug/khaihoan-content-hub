@@ -22,6 +22,9 @@ services:
       - ./mcp_server.py:/app/mcp_server.py
       - ./auth.py:/app/auth.py
       - ./media.py:/app/media.py
+      - ./fb_inbox.py:/app/fb_inbox.py
+      - ./ops_notion_bridge.py:/app/ops_notion_bridge.py
+      - ./shopee_hub.py:/app/shopee_hub.py
       - ./zalo_notify.py:/app/zalo_notify.py
       - ./dashboard.html:/app/dashboard.html
       - ./static:/app/static

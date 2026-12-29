@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '16.9';
+    const HUB_CLIENT_UI_BUILD = '17.1';
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -382,6 +382,12 @@ const $ = id => document.getElementById(id);
           }
         } catch (_) {}
         scheduleSseReload(1200);
+      });
+      es.addEventListener('fb_messenger_updated', ev => {
+        if (!CURRENT_USER) return;
+        if (SHOP_SUBTAB === 'mod_fb' && FB_MOD_VIEW === 'inbox' && FB_INBOX_STATE.subMode === 'messenger') {
+          loadFbMessengerList(CURRENT_PAGE, false);
+        }
       });
     }
 
@@ -3559,6 +3565,711 @@ const $ = id => document.getElementById(id);
     let FB_COMMENTS_CACHE = [];
     let FB_COMMENTS_PID = '';
 
+    // =========================================================================
+    // UNIFIED MULTI-PAGE FACEBOOK MESSENGER & COMMENT INBOX STATE (v17.1)
+    // =========================================================================
+    const FB_INBOX_STATE = {
+      subMode: 'messenger', // 'messenger' | 'comments'
+      filter: 'unanswered', // 'unanswered' | 'sla' | 'phone' | 'all'
+      filterAutoInitializedPid: '',
+      search: '',
+      profileId: '',
+      conversations: [],
+      summary: { total: 0, unanswered: 0, sla_breached: 0, phone_leads: 0, by_channel: {} },
+      selectedConvId: '',
+      activeConvDetail: null,
+      loadingList: false,
+      loadingDetail: false,
+      syncing: false,
+      draftingAi: false,
+      sending: false,
+      draftsByConv: {},
+      pendingImageByConv: {},
+      aiHintByConv: {},
+    };
+
+    const _FBI_PAGE_PALETTE = ['#60a5fa', '#34d399', '#c084fc', '#fbbf24', '#f472b6', '#38bdf8', '#fb923c'];
+
+    function _fbiPageColor(fbChannels, channelId) {
+      const idx = Math.max(0, (fbChannels || []).findIndex(c => c.id === channelId));
+      return _FBI_PAGE_PALETTE[idx % _FBI_PAGE_PALETTE.length];
+    }
+
+    function _fbiShortPageName(rawName) {
+      const s = String(rawName || '').trim();
+      if (!s) return 'Fanpage';
+      let clean = s
+        .replace(/^Nhà\s*thuốc\s*Khải\s*Hoàn\s*Skincare\s*[-–—]\s*Chăm\s*sóc\s*da\s*chuẩn\s*y\s*khoa\s*/i, '')
+        .replace(/^Dược\s*mỹ\s*phẩm\s*[-–—]\s*/i, '')
+        .replace(/^Nhà\s*Thuốc\s*Khải\s*Hoàn\s*[-–—]\s*/i, '')
+        .trim();
+      if (!clean || clean.length < 3) clean = s;
+      if (/^Phan\s*Thiết$/i.test(clean) && /Skincare/i.test(s)) return 'Skincare Phan Thiết';
+      return clean.length > 26 ? clean.slice(0, 25) + '…' : clean;
+    }
+
+    function _fbiFormatWaitOrTime(conv) {
+      if (conv.needs_reply) {
+        const w = Number(conv.wait_minutes || 0);
+        if (w < 1) return 'Vừa nhắn';
+        if (w < 60) return `Chờ ${w}p`;
+        const h = Math.floor(w / 60);
+        if (h < 24) return `Chờ ${h}h${w % 60 ? `${w % 60}p` : ''}`;
+        return `Chờ ${Math.floor(h / 24)} ngày`;
+      }
+      const raw = String(conv.updated_time || '');
+      if (!raw) return '';
+      try {
+        const d = new Date(raw);
+        if (Number.isNaN(d.getTime())) return raw.slice(5, 16);
+        const now = new Date();
+        const sameDay = d.toDateString() === now.toDateString();
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        if (sameDay) return `${hh}:${mm}`;
+        return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')} ${hh}:${mm}`;
+      } catch (_) {
+        return raw.slice(5, 16);
+      }
+    }
+
+    function _fbiFormatBubbleTime(isoStr) {
+      if (!isoStr) return '';
+      try {
+        const d = new Date(isoStr);
+        if (Number.isNaN(d.getTime())) return '';
+        const hh = String(d.getHours()).padStart(2, '0');
+        const mm = String(d.getMinutes()).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        const mo = String(d.getMonth() + 1).padStart(2, '0');
+        return `${hh}:${mm} · ${dd}/${mo}`;
+      } catch (_) {
+        return '';
+      }
+    }
+
+    function _updateFbInboxTabBadgeDom(pid) {
+      const cntEl = $('fbInboxTabBadge');
+      if (!cntEl) return;
+      const msgPend = FB_INBOX_STATE.profileId === pid
+        ? Number(FB_INBOX_STATE.summary?.unanswered || 0)
+        : ((STATE.fb_inbox_sla?.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === pid).length);
+      const cmtPend = (FB_COMMENTS_PID === pid ? (FB_COMMENTS_CACHE || []) : [])
+        .filter(c => c.status !== 'replied' && c.status !== 'ignored').length;
+      const slaCnt = (STATE.fb_inbox_sla?.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === pid).length;
+      const tot = msgPend + cmtPend;
+      cntEl.textContent = String(tot);
+      cntEl.style.display = tot > 0 ? 'inline-flex' : 'none';
+      cntEl.style.background = slaCnt > 0 ? 'rgba(239,68,68,0.28)' : 'rgba(59,130,246,0.22)';
+      cntEl.style.color = slaCnt > 0 ? '#fca5a5' : '#93c5fd';
+    }
+
+    async function loadFbMessengerList(pid, showSpinner = true) {
+      if (!pid) return;
+      if (showSpinner) {
+        FB_INBOX_STATE.loadingList = true;
+        _paintFbUnifiedInboxWorkspace();
+      }
+      try {
+        const qs = new URLSearchParams({
+          profile_id: pid,
+          channel_id: FB_MOD_CHANNEL_FILTER || '',
+          filter: FB_INBOX_STATE.filter || 'all',
+          q: FB_INBOX_STATE.search || '',
+          limit: '100',
+        });
+        const res = await req(`/api/fb/inbox/conversations?${qs.toString()}`);
+        FB_INBOX_STATE.profileId = pid;
+        FB_INBOX_STATE.summary = res.summary || { total: 0, unanswered: 0, sla_breached: 0, phone_leads: 0, by_channel: {} };
+        FB_INBOX_STATE.conversations = res.conversations || [];
+
+        // Smart first-open default: if 'unanswered' has 0 items on first visit, automatically switch to 'all' so inbox never looks empty!
+        if (FB_INBOX_STATE.filterAutoInitializedPid !== pid) {
+          FB_INBOX_STATE.filterAutoInitializedPid = pid;
+          if (FB_INBOX_STATE.filter === 'unanswered' && FB_INBOX_STATE.conversations.length === 0 && Number(FB_INBOX_STATE.summary.total || 0) > 0) {
+            FB_INBOX_STATE.filter = 'all';
+            FB_INBOX_STATE.loadingList = false;
+            return loadFbMessengerList(pid, false);
+          }
+        }
+
+        _updateFbInboxTabBadgeDom(pid);
+
+        const list = FB_INBOX_STATE.conversations;
+        const stillExists = list.some(c => c.conversation_id === FB_INBOX_STATE.selectedConvId);
+        if (!stillExists) {
+          FB_INBOX_STATE.selectedConvId = list[0]?.conversation_id || '';
+          FB_INBOX_STATE.activeConvDetail = null;
+        }
+        FB_INBOX_STATE.loadingList = false;
+        _paintFbUnifiedInboxWorkspace();
+
+        if (FB_INBOX_STATE.selectedConvId && (!FB_INBOX_STATE.activeConvDetail || FB_INBOX_STATE.activeConvDetail.conversation_id !== FB_INBOX_STATE.selectedConvId)) {
+          await selectFbMessengerConversation(FB_INBOX_STATE.selectedConvId, true);
+        } else if (FB_INBOX_STATE.selectedConvId) {
+          // Refresh open conversation quietly
+          selectFbMessengerConversation(FB_INBOX_STATE.selectedConvId, false);
+        }
+      } catch (e) {
+        FB_INBOX_STATE.loadingList = false;
+        _paintFbUnifiedInboxWorkspace();
+      }
+    }
+
+    window.selectFbMessengerConversation = async (convId, showLoading = true) => {
+      if (!convId) return;
+      // Preserve current textarea draft before switching
+      const curTa = $('fbiReplyInput');
+      if (curTa && FB_INBOX_STATE.selectedConvId) {
+        FB_INBOX_STATE.draftsByConv[FB_INBOX_STATE.selectedConvId] = curTa.value;
+      }
+      FB_INBOX_STATE.selectedConvId = convId;
+      if (showLoading) {
+        FB_INBOX_STATE.loadingDetail = true;
+        _paintFbUnifiedInboxWorkspace();
+      }
+      try {
+        // First fast paint from cached SQLite messages (refresh=0), then background refresh=1 if needed
+        const fast = await req(`/api/fb/inbox/conversations/${encodeURIComponent(convId)}?refresh=0`);
+        if (fast.conversation && FB_INBOX_STATE.selectedConvId === convId) {
+          FB_INBOX_STATE.activeConvDetail = fast.conversation;
+          if (FB_INBOX_STATE.draftsByConv[convId] === undefined && fast.conversation.ai_draft_reply) {
+            FB_INBOX_STATE.draftsByConv[convId] = fast.conversation.ai_draft_reply;
+          }
+          FB_INBOX_STATE.loadingDetail = false;
+          _paintFbUnifiedInboxWorkspace(true);
+        }
+        const live = await req(`/api/fb/inbox/conversations/${encodeURIComponent(convId)}?refresh=1`);
+        if (live.conversation && FB_INBOX_STATE.selectedConvId === convId) {
+          const curTyping = $('fbiReplyInput')?.value;
+          if (curTyping !== undefined) FB_INBOX_STATE.draftsByConv[convId] = curTyping;
+          const prevCount = (FB_INBOX_STATE.activeConvDetail?.messages || []).length;
+          const newCount = (live.conversation.messages || []).length;
+          const prevUpd = FB_INBOX_STATE.activeConvDetail?.updated_time;
+          FB_INBOX_STATE.activeConvDetail = live.conversation;
+          // Update list item preview in-place
+          const idx = FB_INBOX_STATE.conversations.findIndex(x => x.conversation_id === convId);
+          if (idx >= 0) FB_INBOX_STATE.conversations[idx] = { ...FB_INBOX_STATE.conversations[idx], ...live.conversation };
+          if (newCount !== prevCount || live.conversation.updated_time !== prevUpd) {
+            _paintFbUnifiedInboxWorkspace(true);
+          }
+        }
+      } catch (e) {
+        FB_INBOX_STATE.loadingDetail = false;
+        _paintFbUnifiedInboxWorkspace();
+      }
+    };
+
+    window.syncFbUnifiedInboxNow = async (pid) => {
+      const targetPid = pid || CURRENT_PAGE;
+      if (!targetPid || FB_INBOX_STATE.syncing) return;
+      FB_INBOX_STATE.syncing = true;
+      _paintFbUnifiedInboxWorkspace();
+      try {
+        if (FB_INBOX_STATE.subMode === 'comments') {
+          await syncFbGraphCommentsNow(targetPid);
+        } else {
+          const res = await req('/api/fb/inbox/sync', {
+            method: 'POST',
+            body: JSON.stringify({ profile_id: targetPid, channel_id: FB_MOD_CHANNEL_FILTER || '' }),
+          });
+          if (res.sla_snapshot) STATE.fb_inbox_sla = res.sla_snapshot;
+          toast(`✅ Đã đồng bộ ${res.conversations_synced || 0} hội thoại Messenger từ ${res.pages_synced || 0} Fanpage!`);
+          await loadFbMessengerList(targetPid, false);
+        }
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+      } finally {
+        FB_INBOX_STATE.syncing = false;
+        if (SHOP_SUBTAB === 'mod_fb') renderFacebookModuleView();
+      }
+    };
+
+    window.setFbInboxSubMode = (mode) => {
+      FB_INBOX_STATE.subMode = mode === 'comments' ? 'comments' : 'messenger';
+      _paintFbUnifiedInboxWorkspace();
+      if (FB_INBOX_STATE.subMode === 'comments') {
+        loadFbCommentsForShop(CURRENT_PAGE, true);
+      } else {
+        loadFbMessengerList(CURRENT_PAGE, FB_INBOX_STATE.conversations.length === 0);
+      }
+    };
+
+    window.setFbInboxPageScope = (chId) => {
+      FB_MOD_CHANNEL_FILTER = (FB_MOD_CHANNEL_FILTER === chId) ? '' : (chId || '');
+      loadFbMessengerList(CURRENT_PAGE, true);
+    };
+
+    window.setFbInboxFilter = (f) => {
+      FB_INBOX_STATE.filter = f || 'all';
+      loadFbMessengerList(CURRENT_PAGE, true);
+    };
+
+    let _fbiSearchTimer = null;
+    window.onFbInboxSearchInput = (val) => {
+      FB_INBOX_STATE.search = val || '';
+      clearTimeout(_fbiSearchTimer);
+      _fbiSearchTimer = setTimeout(() => loadFbMessengerList(CURRENT_PAGE, false), 220);
+    };
+
+    window.onFbiReplyTextInput = (val) => {
+      if (FB_INBOX_STATE.selectedConvId) {
+        FB_INBOX_STATE.draftsByConv[FB_INBOX_STATE.selectedConvId] = val;
+      }
+    };
+
+    window.onFbiReplyKeydown = (ev) => {
+      if ((ev.ctrlKey || ev.metaKey) && ev.key === 'Enter') {
+        ev.preventDefault();
+        sendFbMessengerReplyNow();
+      }
+    };
+
+    window.draftAiFbMessengerReply = async (presetHint = '') => {
+      const cid = FB_INBOX_STATE.selectedConvId;
+      if (!cid || FB_INBOX_STATE.draftingAi) return;
+      const customHintInp = $('fbiAiHintInput');
+      const effHint = (presetHint || (customHintInp ? customHintInp.value : '') || '').trim();
+      FB_INBOX_STATE.draftingAi = true;
+      const btn = $('btnFbiAiDraft');
+      if (btn) { btn.disabled = true; btn.textContent = '⏳ AI Dược sĩ đang đọc hội thoại...'; }
+      try {
+        const res = await req(`/api/fb/inbox/conversations/${encodeURIComponent(cid)}/ai-draft`, {
+          method: 'POST',
+          body: JSON.stringify({ hint: effHint }),
+        });
+        if (res.reply_text) {
+          FB_INBOX_STATE.draftsByConv[cid] = res.reply_text;
+          const ta = $('fbiReplyInput');
+          if (ta) {
+            ta.value = res.reply_text;
+            ta.focus();
+          }
+          toast(`✨ AI Dược sĩ (${res.model_used || 'LLM'}) đã soạn câu trả lời khớp ngữ cảnh & vai diễn Page!`);
+        }
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+      } finally {
+        FB_INBOX_STATE.draftingAi = false;
+        if (btn) { btn.disabled = false; btn.textContent = '✨ AI Dược sĩ gợi ý'; }
+      }
+    };
+
+    window.attachFbiReplyImage = async (fileList) => {
+      const cid = FB_INBOX_STATE.selectedConvId;
+      if (!cid || !fileList || !fileList.length) return;
+      toast('⏳ Đang tải ảnh đính kèm...');
+      try {
+        const items = await _uploadMediaFilesSmart([fileList[0]]);
+        if (items[0] && items[0].url) {
+          FB_INBOX_STATE.pendingImageByConv[cid] = items[0];
+          const curTa = $('fbiReplyInput');
+          if (curTa) FB_INBOX_STATE.draftsByConv[cid] = curTa.value;
+          _paintFbUnifiedInboxWorkspace(false);
+          toast('📎 Đã đính kèm ảnh sẵn sàng gửi cho khách!');
+        }
+      } catch (e) { toast(`❌ Lỗi tải ảnh: ${e.message}`); }
+    };
+
+    window.clearFbiReplyImage = () => {
+      const cid = FB_INBOX_STATE.selectedConvId;
+      if (!cid) return;
+      const curTa = $('fbiReplyInput');
+      if (curTa) FB_INBOX_STATE.draftsByConv[cid] = curTa.value;
+      delete FB_INBOX_STATE.pendingImageByConv[cid];
+      _paintFbUnifiedInboxWorkspace(false);
+    };
+
+    window.sendFbMessengerReplyNow = async () => {
+      const cid = FB_INBOX_STATE.selectedConvId;
+      if (!cid || FB_INBOX_STATE.sending) return;
+      const ta = $('fbiReplyInput');
+      const txt = (ta ? ta.value : (FB_INBOX_STATE.draftsByConv[cid] || '')).trim();
+      const imgItem = FB_INBOX_STATE.pendingImageByConv[cid] || null;
+      if (!txt && !imgItem) {
+        return toast('Nhập nội dung trả lời hoặc đính kèm ảnh trước khi gửi!');
+      }
+      FB_INBOX_STATE.sending = true;
+      const sendBtn = $('btnFbiSendNow');
+      if (sendBtn) { sendBtn.disabled = true; sendBtn.textContent = '⏳ Đang gửi...'; }
+      try {
+        const res = await req(`/api/fb/inbox/conversations/${encodeURIComponent(cid)}/send`, {
+          method: 'POST',
+          body: JSON.stringify({ message_text: txt, image_media: imgItem }),
+        });
+        delete FB_INBOX_STATE.draftsByConv[cid];
+        delete FB_INBOX_STATE.pendingImageByConv[cid];
+        if (res.sla_snapshot) STATE.fb_inbox_sla = res.sla_snapshot;
+        if (res.conversation) {
+          FB_INBOX_STATE.activeConvDetail = res.conversation;
+        }
+        toast('🚀 Đã gửi tin nhắn trực tiếp cho khách qua Messenger API!');
+        await loadFbMessengerList(CURRENT_PAGE, false);
+        // Re-render header SLA corner pill cleanly if SLA count changed
+        renderFacebookModuleView();
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+        if (sendBtn) { sendBtn.disabled = false; sendBtn.textContent = 'Gửi tin nhắn ↵'; }
+      } finally {
+        FB_INBOX_STATE.sending = false;
+      }
+    };
+
+    window.markFbConversationResolved = async (convId, resolvedFlag = true) => {
+      const cid = convId || FB_INBOX_STATE.selectedConvId;
+      if (!cid) return;
+      try {
+        const res = await req(`/api/fb/inbox/conversations/${encodeURIComponent(cid)}/resolve`, {
+          method: 'POST',
+          body: JSON.stringify({ resolved: Boolean(resolvedFlag) }),
+        });
+        if (res.sla_snapshot) STATE.fb_inbox_sla = res.sla_snapshot;
+        if (res.conversation && FB_INBOX_STATE.selectedConvId === cid) {
+          FB_INBOX_STATE.activeConvDetail = res.conversation;
+        }
+        toast(resolvedFlag ? '✓ Đã đánh dấu hoàn tất hội thoại (gỡ khỏi hàng chờ & cảnh báo SLA)!' : '↩ Đã đưa hội thoại trở lại danh sách Cần trả lời.');
+        await loadFbMessengerList(CURRENT_PAGE, false);
+        renderFacebookModuleView();
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+      }
+    };
+
+    window.copyFbiCustomerPhone = async (phoneStr, ev = null) => {
+      if (ev) ev.stopPropagation();
+      if (!phoneStr) return;
+      try {
+        await navigator.clipboard.writeText(phoneStr);
+        toast(`📞 Đã copy SĐT khách: ${phoneStr}`);
+      } catch (_) {
+        toast(`SĐT khách: ${phoneStr}`);
+      }
+    };
+
+    function _paintFbUnifiedInboxWorkspace(scrollChatToBottom = false) {
+      const mount = $('fbUnifiedInboxMount');
+      if (!mount) return;
+      const shop = (STATE.profiles || []).find(x => x.id === CURRENT_PAGE);
+      if (!shop) return;
+      const fbChannels = _sortChannelsLogical((shop.channels || []).filter(c => c.platform === 'fb' && c.active !== false), STATE.all_posts || []);
+      const tokenizedCnt = fbChannels.filter(c => c.has_token && c.page_id).length;
+      const sum = FB_INBOX_STATE.summary || { total: 0, unanswered: 0, sla_breached: 0, phone_leads: 0, by_channel: {} };
+      const byCh = sum.by_channel || {};
+      const cmtPendCnt = (FB_COMMENTS_PID === shop.id ? (FB_COMMENTS_CACHE || []) : [])
+        .filter(c => c.status !== 'replied' && c.status !== 'ignored').length;
+
+      // Preserve active search input focus if user is typing
+      const activeElId = document.activeElement?.id || '';
+      const selStart = document.activeElement?.selectionStart ?? null;
+
+      // 1. Top Control Bar: Sub-mode Switcher + Color-coded Multi-Page Pills + Live Sync
+      const pagePillsHtml = fbChannels.filter(c => c.has_token && c.page_id).map(ch => {
+        const col = _fbiPageColor(fbChannels, ch.id);
+        const chStat = byCh[ch.id] || { total: 0, unanswered: 0, sla: 0 };
+        const isAct = FB_MOD_CHANNEL_FILTER === ch.id;
+        return `
+          <button type="button" class="fbi-page-pill ${isAct ? 'active' : ''}" onclick="setFbInboxPageScope('${esc(ch.id)}')" data-tip="${esc(ch.name)}${ch.persona ? ' · ' + esc(ch.persona) : ''}">
+            <span style="width:7px;height:7px;border-radius:50%;background:${col};flex-shrink:0;"></span>
+            <span>${esc(_fbiShortPageName(ch.name))}</span>
+            ${chStat.unanswered > 0
+              ? `<span style="padding:0 6px;border-radius:99px;font-size:10.5px;font-weight:700;background:${chStat.sla > 0 ? 'rgba(239,68,68,0.26)' : 'rgba(59,130,246,0.24)'};color:${chStat.sla > 0 ? '#fca5a5' : '#bfdbfe'};">${chStat.unanswered}</span>`
+              : `<span style="font-size:10.5px;color:#64748b;">${chStat.total}</span>`}
+          </button>
+        `;
+      }).join('');
+
+      const topBarHtml = `
+        <div class="fbi-topbar">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <div class="mp-seg">
+              <button type="button" class="mp-seg-btn ${FB_INBOX_STATE.subMode === 'messenger' ? 'active' : ''}" onclick="setFbInboxSubMode('messenger')" style="display:inline-flex;align-items:center;gap:6px;">
+                <span>💬 Hộp thư Messenger</span>
+                ${sum.unanswered > 0 ? `<span style="padding:0 6px;border-radius:99px;font-size:10.5px;font-weight:700;background:${sum.sla_breached > 0 ? 'rgba(239,68,68,0.3)' : 'rgba(255,255,255,0.16)'};color:${sum.sla_breached > 0 ? '#fecaca' : '#fff'};">${sum.unanswered}</span>` : ''}
+              </button>
+              <button type="button" class="mp-seg-btn ${FB_INBOX_STATE.subMode === 'comments' ? 'active' : ''}" onclick="setFbInboxSubMode('comments')" style="display:inline-flex;align-items:center;gap:6px;">
+                <span>💭 Bình luận Bài &amp; Reels</span>
+                ${cmtPendCnt > 0 ? `<span style="padding:0 6px;border-radius:99px;font-size:10.5px;font-weight:700;background:rgba(59,130,246,0.28);color:#bfdbfe;">${cmtPendCnt}</span>` : ''}
+              </button>
+            </div>
+
+            ${FB_INBOX_STATE.subMode === 'messenger' && tokenizedCnt > 0 ? `
+              <div class="fbi-page-pills">
+                <button type="button" class="fbi-page-pill ${!FB_MOD_CHANNEL_FILTER ? 'active' : ''}" onclick="setFbInboxPageScope('')">
+                  <span>Tất cả ${tokenizedCnt} Page</span>
+                  <span style="font-size:10.5px;color:${sum.unanswered > 0 ? '#93c5fd' : '#64748b'};">${sum.unanswered > 0 ? `${sum.unanswered} chờ` : sum.total}</span>
+                </button>
+                ${pagePillsHtml}
+              </div>
+            ` : ''}
+          </div>
+
+          <div style="display:flex;align-items:center;gap:7px;">
+            <button type="button" class="fb-card-btn" style="padding:5px 11px;font-size:11.8px;color:#93c5fd;border-color:rgba(59,130,246,0.35);" onclick="syncFbUnifiedInboxNow('${esc(shop.id)}')" ${FB_INBOX_STATE.syncing ? 'disabled' : ''}>
+              ${FB_INBOX_STATE.syncing ? '⏳ Đang kéo tin mới...' : '🔄 Đồng bộ tin mới'}
+            </button>
+          </div>
+        </div>
+      `;
+
+      if (tokenizedCnt === 0) {
+        mount.innerHTML = `
+          <div class="fbi-shell">
+            ${topBarHtml}
+            <div style="padding:42px 20px;text-align:center;color:#94a3b8;font-size:13px;">
+              Dự án chưa có Fanpage nào gắn Access Token. Bấm <b>🔑 Nạp Token</b> ở thanh trên để quản lý &amp; trả lời tập trung tin nhắn của toàn bộ Fanpage.
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // MODE B: COMMENTS VIEW
+      if (FB_INBOX_STATE.subMode === 'comments') {
+        mount.innerHTML = `
+          <div class="fbi-shell">
+            ${topBarHtml}
+            <div style="padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div style="font-size:12.5px;color:#94a3b8;">Server Xeon tự quét bình luận trên Bài viết &amp; Reels từ ${tokenizedCnt} Fanpage, tự ẩn bình luận chứa SĐT khách và hỗ trợ AI Dược sĩ trả lời qua Graph API.</div>
+              </div>
+              <div id="fbInboxListMount" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+          </div>
+        `;
+        _paintFbCommentsSection(shop.id);
+        return;
+      }
+
+      // MODE A: 2-PANE UNIFIED MULTI-PAGE MESSENGER WORKSPACE
+      const list = FB_INBOX_STATE.conversations || [];
+      const activeConv = (FB_INBOX_STATE.activeConvDetail && FB_INBOX_STATE.activeConvDetail.conversation_id === FB_INBOX_STATE.selectedConvId)
+        ? FB_INBOX_STATE.activeConvDetail
+        : (list.find(c => c.conversation_id === FB_INBOX_STATE.selectedConvId) || null);
+
+      const rowsHtml = FB_INBOX_STATE.loadingList
+        ? `<div style="padding:32px 14px;text-align:center;color:#94a3b8;font-size:12.5px;">⏳ Đang tải hộp thư đa Page...</div>`
+        : (list.length ? list.map(c => {
+            const isSel = c.conversation_id === FB_INBOX_STATE.selectedConvId;
+            const pCol = _fbiPageColor(fbChannels, c.channel_id);
+            const shortPg = _fbiShortPageName(c.channel_name);
+            const timeBadge = _fbiFormatWaitOrTime(c);
+            const timeColor = c.is_sla_breached ? '#fca5a5' : (c.needs_reply ? '#fcd34d' : '#64748b');
+            const initials = _avatarInitials(c.customer_name);
+            return `
+              <div class="fbi-thread-row ${isSel ? 'active' : ''}" onclick="selectFbMessengerConversation('${esc(c.conversation_id)}', false)">
+                <div style="position:relative;width:38px;height:38px;border-radius:50%;background:#1e2638;border:1px solid rgba(255,255,255,0.1);color:#e2e8f0;font-size:12.5px;font-weight:700;display:flex;align-items:center;justify-content:center;flex-shrink:0;margin-top:1px;">
+                  ${esc(initials)}
+                  ${c.needs_reply ? `<span style="position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:50%;background:${c.is_sla_breached ? '#ef4444' : '#3b82f6'};border:2px solid #0c0f17;"></span>` : ''}
+                </div>
+                <div style="min-width:0;flex:1;display:flex;flex-direction:column;gap:3px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                    <strong style="font-size:13.3px;color:${c.needs_reply ? '#ffffff' : '#cbd5e1'};font-weight:${c.needs_reply ? '700' : '600'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.customer_name)}</strong>
+                    <span style="font-size:11px;font-weight:600;color:${timeColor};flex-shrink:0;">${esc(timeBadge)}</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    <span style="display:inline-flex;align-items:center;gap:4px;font-size:10.8px;font-weight:600;color:#cbd5e1;padding:1px 7px;border-radius:99px;background:rgba(255,255,255,0.05);" title="${esc(c.channel_name)}">
+                      <span style="width:6px;height:6px;border-radius:50%;background:${pCol};"></span>
+                      ${esc(shortPg)}
+                    </span>
+                    ${c.detected_phone ? `<span onclick="copyFbiCustomerPhone('${esc(c.detected_phone)}', event)" style="font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:99px;background:rgba(16,185,129,0.18);color:#6ee7b7;" title="Bấm để copy SĐT">📞 ${esc(c.detected_phone)}</span>` : ''}
+                    ${!c.within_24h && c.needs_reply ? `<span style="font-size:10px;color:#94a3b8;" title="Tin cuối cách đây >24h">&gt;24h</span>` : ''}
+                  </div>
+                  <div style="font-size:12.2px;color:${c.needs_reply ? '#cbd5e1' : '#64748b'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.38;">
+                    ${!c.last_sender_is_customer ? '<span style="color:#60a5fa;">Page: </span>' : ''}${esc(c.last_message || '(Hội thoại)')}
+                  </div>
+                </div>
+              </div>
+            `;
+          }).join('') : `
+            <div style="padding:36px 16px;text-align:center;color:#94a3b8;font-size:12.5px;line-height:1.55;">
+              ${FB_INBOX_STATE.filter === 'unanswered'
+                ? '🎉 Tuyệt vời! Không còn khách nào đang chờ trả lời trong bộ lọc này.<br><button type="button" class="btn-notion" style="margin-top:10px;font-size:11.5px;" onclick="setFbInboxFilter(\'all\')">Xem tất cả hội thoại gần đây</button>'
+                : 'Chưa có hội thoại nào khớp bộ lọc. Bấm <b>🔄 Đồng bộ tin mới</b> để kéo từ Meta API.'}
+            </div>
+          `);
+
+      let rightChatHtml = '';
+      if (!activeConv) {
+        rightChatHtml = `
+          <div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px;text-align:center;color:#64748b;gap:8px;">
+            <div style="font-size:28px;opacity:0.7;">💬</div>
+            <div style="font-size:14px;font-weight:600;color:#cbd5e1;">Chọn một hội thoại bên trái để xem lịch sử &amp; trả lời nhanh</div>
+            <div style="font-size:12.5px;max-width:390px;line-height:1.5;">Quản lý tập trung toàn bộ Fanpage trong dự án · AI Dược sĩ tự đọc 12 tin nhắn gần nhất để soạn gợi ý đúng vai diễn từng Page.</div>
+          </div>
+        `;
+      } else {
+        const chObj = fbChannels.find(c => c.id === activeConv.channel_id) || null;
+        const pCol = _fbiPageColor(fbChannels, activeConv.channel_id);
+        const msgs = Array.isArray(activeConv.messages) ? activeConv.messages : [];
+        const curDraft = FB_INBOX_STATE.draftsByConv[activeConv.conversation_id] ?? activeConv.ai_draft_reply ?? '';
+        const pendingImg = FB_INBOX_STATE.pendingImageByConv[activeConv.conversation_id] || null;
+
+        const transcriptHtml = FB_INBOX_STATE.loadingDetail && !msgs.length
+          ? `<div style="margin:auto;color:#94a3b8;font-size:13px;">⏳ Đang tải nội dung cuộc trò chuyện...</div>`
+          : (msgs.length ? msgs.map(m => {
+              const isPage = Boolean(m.is_page);
+              const atts = Array.isArray(m.attachments) ? m.attachments : [];
+              const attsHtml = atts.map(a => {
+                if (a.type === 'sticker') {
+                  return `<img src="${esc(a.url)}" alt="Sticker" style="width:68px;height:68px;object-fit:contain;margin-top:3px;">`;
+                }
+                if (a.type === 'image') {
+                  const fullU = a.url || a.preview_url || '';
+                  const prevU = a.preview_url || fullU;
+                  return `<img src="${esc(prevU)}" alt="${esc(a.name || 'Ảnh')}" loading="lazy" onclick="openMediaLightbox('${esc(fullU)}','${esc(activeConv.customer_name)}')" style="max-width:230px;max-height:230px;border-radius:11px;cursor:zoom-in;border:1px solid rgba(255,255,255,0.12);display:block;margin-top:3px;">`;
+                }
+                if (a.type === 'video' && a.url) {
+                  return `<video src="${esc(a.url)}" controls playsinline preload="metadata" style="max-width:250px;max-height:240px;border-radius:11px;background:#000;display:block;margin-top:3px;"></video>`;
+                }
+                if (a.url) {
+                  return `<a href="${esc(a.url)}" target="_blank" style="font-size:12px;color:#93c5fd;text-decoration:underline;">📎 ${esc(a.name || 'Tệp đính kèm')}</a>`;
+                }
+                return '';
+              }).join('');
+
+              return `
+                <div class="fbi-msg-row ${isPage ? 'page' : 'customer'}">
+                  ${m.text ? `<div class="fbi-bubble">${_formatSocialRichHtml(m.text, isPage ? '#bfdbfe' : '#60a5fa')}</div>` : ''}
+                  ${attsHtml}
+                  <span style="font-size:10.5px;color:#64748b;padding:0 4px;">${isPage ? 'Page' : esc(activeConv.customer_name)} · ${esc(_fbiFormatBubbleTime(m.created_time))}</span>
+                </div>
+              `;
+            }).join('') : `<div style="margin:auto;color:#64748b;font-size:12.5px;">Chưa có tin nhắn văn bản hiển thị trong hội thoại này.</div>`);
+
+        rightChatHtml = `
+          <div class="fbi-chat-head">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+              <div style="width:38px;height:38px;border-radius:50%;background:linear-gradient(135deg,#1e3a8a,#2563eb);color:#fff;font-size:13px;font-weight:800;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                ${esc(_avatarInitials(activeConv.customer_name))}
+              </div>
+              <div style="min-width:0;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <strong style="font-size:14.5px;color:#f8fafc;">${esc(activeConv.customer_name)}</strong>
+                  ${activeConv.detected_phone ? `<button type="button" class="fb-card-btn" style="padding:2px 8px;font-size:11px;color:#6ee7b7;border-color:rgba(16,185,129,0.4);background:rgba(16,185,129,0.12);" onclick="copyFbiCustomerPhone('${esc(activeConv.detected_phone)}', event)">📞 Copy ${esc(activeConv.detected_phone)}</button>` : ''}
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;font-size:11.8px;color:#94a3b8;margin-top:2px;flex-wrap:wrap;">
+                  <span style="display:inline-flex;align-items:center;gap:5px;color:#cbd5e1;font-weight:600;" data-tip="${esc(chObj?.persona || '')}">
+                    <span style="width:7px;height:7px;border-radius:50%;background:${pCol};"></span>
+                    ${esc(activeConv.channel_name)}
+                  </span>
+                  <span>·</span>
+                  ${activeConv.within_24h
+                    ? `<span style="color:#6ee7b7;">● Cửa sổ 24h mở (Gửi thẳng qua API)</span>`
+                    : `<span style="color:#fcd34d;" data-tip="Tin nhắn cuối đã quá 24h — nếu Meta chặn gửi API, bấm Mở Meta Suite bên phải">● Quá 24h</span>`}
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${activeConv.needs_reply
+                ? `<button type="button" class="fb-card-btn" style="padding:5px 10px;font-size:11.5px;color:#6ee7b7;border-color:rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);" onclick="markFbConversationResolved('${esc(activeConv.conversation_id)}', true)" data-tip="Khách nhắn 'cảm ơn/ok' hoặc đã gọi Zalo xong — bấm để gỡ khỏi danh sách Cần trả lời &amp; cảnh báo SLA">✓ Đã xong</button>`
+                : (activeConv.is_resolved
+                    ? `<button type="button" class="fb-card-btn" style="padding:5px 10px;font-size:11.5px;" onclick="markFbConversationResolved('${esc(activeConv.conversation_id)}', false)">↩ Đánh dấu cần rep</button>`
+                    : '')}
+              <button type="button" class="fb-card-btn" style="padding:5px 9px;font-size:11.5px;" onclick="selectFbMessengerConversation('${esc(activeConv.conversation_id)}', true)" data-tip="Làm mới 30 tin nhắn gần nhất">🔄</button>
+              ${activeConv.inbox_url ? `<a href="${esc(activeConv.inbox_url)}" target="_blank" class="fb-card-btn" style="padding:5px 10px;font-size:11.5px;text-decoration:none;color:#93c5fd;">Meta Suite ↗</a>` : ''}
+            </div>
+          </div>
+
+          <div id="fbiTranscriptScroll" class="fbi-transcript">
+            ${transcriptHtml}
+          </div>
+
+          <div class="fbi-composer">
+            <!-- ROW 1: AI PHARMACIST CO-PILOT & 1-TAP INTENT CHIPS -->
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" id="btnFbiAiDraft" class="fb-card-btn" style="padding:4px 11px;font-size:11.8px;font-weight:600;color:#e9d5ff;border-color:rgba(192,132,252,0.45);background:rgba(147,51,234,0.18);" onclick="draftAiFbMessengerReply('')">
+                ✨ AI Dược sĩ gợi ý
+              </button>
+              <button type="button" class="fbi-quick-chip" onclick="draftAiFbMessengerReply('Trả lời khách ấm áp và mời khách gửi ảnh vùng da cam thường để Dược sĩ xem kỹ 1:1')">Xin ảnh da mộc</button>
+              <button type="button" class="fbi-quick-chip" onclick="draftAiFbMessengerReply('Tư vấn đúng trọng tâm câu hỏi của khách, báo khoảng giá minh bạch nhẹ nhàng và hỏi nhu cầu')">Tư vấn &amp; báo giá</button>
+              <button type="button" class="fbi-quick-chip" onclick="draftAiFbMessengerReply('Hỏi khách hiện ở nhà đang bôi kem/sữa rửa mặt gì để Dược sĩ tránh kê trùng hoạt chất')">Hỏi đồ đang bôi</button>
+              <button type="button" class="fbi-quick-chip" onclick="draftAiFbMessengerReply('Mời khách đặt khung giờ ghé trực tiếp Nhà thuốc & Spa Khải Hoàn 01 Vạn Thuỷ Tú, Phan Thiết để Dược sĩ soi da')">Chốt lịch ghé tiệm</button>
+              <input id="fbiAiHintInput" class="brand-input" style="flex:1;min-width:170px;padding:4px 9px;font-size:11.8px;background:#0a0d14;" placeholder="Hoặc gõ ý ngắn cho AI (vd: báo còn hàng 385k, hỏi sáng hay chiều ghé) rồi Enter..." onkeydown="if(event.key==='Enter'){event.preventDefault();draftAiFbMessengerReply(this.value);}">
+            </div>
+
+            ${pendingImg ? `
+              <div style="display:inline-flex;align-items:center;gap:8px;padding:5px 10px;border-radius:8px;background:#0b0e16;border:1px solid rgba(96,165,250,0.35);align-self:flex-start;">
+                <img src="${esc(pendingImg.url)}" alt="" style="width:38px;height:38px;border-radius:5px;object-fit:cover;">
+                <span style="font-size:11.8px;color:#cbd5e1;">📎 ${esc(pendingImg.filename || 'Ảnh gửi kèm')}</span>
+                <button type="button" class="btn-notion danger" style="padding:1px 6px;font-size:10.5px;" onclick="clearFbiReplyImage()">✕</button>
+              </div>
+            ` : ''}
+
+            <!-- ROW 2: MANUAL / EDITABLE REPLY INPUT + SEND -->
+            <textarea id="fbiReplyInput" class="native-block-textarea" rows="3" style="font-size:13.8px;line-height:1.5;background:#0a0d14;min-height:74px;resize:vertical;" placeholder="Gõ trả lời trực tiếp hoặc bấm ✨ AI Dược sĩ gợi ý rồi chỉnh lại... (Ctrl + Enter để gửi ngay)" oninput="onFbiReplyTextInput(this.value)" onkeydown="onFbiReplyKeydown(event)">${esc(curDraft)}</textarea>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:8px;">
+                <label class="fb-card-btn" style="padding:5px 10px;font-size:11.5px;cursor:pointer;margin:0;">
+                  📎 Đính ảnh
+                  <input type="file" accept="image/*" style="display:none;" onchange="attachFbiReplyImage(this.files)">
+                </label>
+                <span style="font-size:11.2px;color:#64748b;">Nhấn <kbd style="padding:1px 5px;border-radius:4px;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.1);font-size:10.5px;">Ctrl + Enter</kbd> để gửi nhanh</span>
+              </div>
+              <button type="button" id="btnFbiSendNow" class="mp-cta-btn" style="padding:7px 18px;font-size:12.8px;font-weight:600;" onclick="sendFbMessengerReplyNow()" ${FB_INBOX_STATE.sending ? 'disabled' : ''}>
+                ${FB_INBOX_STATE.sending ? '⏳ Đang gửi...' : 'Gửi tin nhắn ↵'}
+              </button>
+            </div>
+          </div>
+        `;
+      }
+
+      mount.innerHTML = `
+        <div class="fbi-shell">
+          ${topBarHtml}
+          <div class="fbi-split">
+            <!-- LEFT PANE: FILTERABLE MULTI-PAGE CONVERSATION LIST -->
+            <div class="fbi-list-pane">
+              <div class="fbi-list-controls">
+                <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                  <button type="button" class="fb-filter-chip ${FB_INBOX_STATE.filter === 'unanswered' ? 'active' : ''}" style="padding:3px 8px;font-size:11.2px;" onclick="setFbInboxFilter('unanswered')">
+                    Cần trả lời <span class="cnt">${sum.unanswered}</span>
+                  </button>
+                  <button type="button" class="fb-filter-chip ${FB_INBOX_STATE.filter === 'sla' ? 'active' : ''}" style="padding:3px 8px;font-size:11.2px;${sum.sla_breached > 0 ? 'color:#fca5a5;' : ''}" onclick="setFbInboxFilter('sla')">
+                    Trễ &gt;10p <span class="cnt">${sum.sla_breached}</span>
+                  </button>
+                  ${sum.phone_leads > 0 ? `
+                    <button type="button" class="fb-filter-chip ${FB_INBOX_STATE.filter === 'phone' ? 'active' : ''}" style="padding:3px 8px;font-size:11.2px;color:#6ee7b7;" onclick="setFbInboxFilter('phone')">
+                      📞 Có SĐT <span class="cnt">${sum.phone_leads}</span>
+                    </button>
+                  ` : ''}
+                  <button type="button" class="fb-filter-chip ${FB_INBOX_STATE.filter === 'all' ? 'active' : ''}" style="padding:3px 8px;font-size:11.2px;" onclick="setFbInboxFilter('all')">
+                    Tất cả <span class="cnt">${sum.total}</span>
+                  </button>
+                </div>
+                <input id="fbiSearchInput" class="brand-input" style="padding:6px 10px;font-size:12px;background:#080a10;" value="${esc(FB_INBOX_STATE.search)}" placeholder="🔍 Tìm tên khách, SĐT, nội dung..." oninput="onFbInboxSearchInput(this.value)">
+              </div>
+              <div class="fbi-list-scroll">
+                ${rowsHtml}
+              </div>
+            </div>
+
+            <!-- RIGHT PANE: FULL TRANSCRIPT + AI/MANUAL REPLY COMPOSER -->
+            <div class="fbi-chat-pane">
+              ${rightChatHtml}
+            </div>
+          </div>
+        </div>
+      `;
+
+      if (activeElId === 'fbiSearchInput' && $('fbiSearchInput')) {
+        const inp = $('fbiSearchInput');
+        inp.focus();
+        if (selStart !== null) { try { inp.setSelectionRange(selStart, selStart); } catch (_) {} }
+      }
+      if (scrollChatToBottom) {
+        requestAnimationFrame(() => {
+          const sc = $('fbiTranscriptScroll');
+          if (sc) sc.scrollTop = sc.scrollHeight;
+        });
+      } else {
+        const sc = $('fbiTranscriptScroll');
+        if (sc) sc.scrollTop = sc.scrollHeight;
+      }
+      refreshIcons();
+    }
+
     async function loadFbCommentsForShop(pid, forcePaint = false) {
       if (!pid) return;
       try {
@@ -3948,70 +4659,27 @@ const $ = id => document.getElementById(id);
 
       const slaRaw = STATE.fb_inbox_sla || {};
       const slaThreadsAll = (slaRaw.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === shop.id);
-      const slaThreads = FB_MOD_CHANNEL_FILTER
-        ? slaThreadsAll.filter(t => !t.channel_id || t.channel_id === FB_MOD_CHANNEL_FILTER)
-        : slaThreadsAll;
       const pendingCmtCnt = (FB_COMMENTS_PID === shop.id ? (FB_COMMENTS_CACHE || []) : [])
         .filter(c => c.status !== 'replied' && c.status !== 'ignored')
         .length;
-      const totalInboxAlertCnt = slaThreadsAll.length + pendingCmtCnt;
+      const msgPendCnt = FB_INBOX_STATE.profileId === shop.id
+        ? Number(FB_INBOX_STATE.summary?.unanswered || 0)
+        : slaThreadsAll.length;
+      const totalInboxAlertCnt = msgPendCnt + pendingCmtCnt;
 
       // Compact 1-pill corner badge in header (replaces giant red SLA banner on main canvas)
       const slaCornerPillHtml = tokenizedCnt > 0 ? (
         slaThreadsAll.length > 0
-          ? `<button type="button" onclick="FB_MOD_VIEW='inbox';renderFacebookModuleView()" style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.14);color:#fca5a5;font-size:11.2px;font-weight:600;cursor:pointer;" data-tip="Bấm để mở tab Tin nhắn &amp; Comment xử lý ngay">
+          ? `<button type="button" onclick="FB_MOD_VIEW='inbox';FB_INBOX_STATE.subMode='messenger';FB_INBOX_STATE.filter='sla';renderFacebookModuleView()" style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.14);color:#fca5a5;font-size:11.2px;font-weight:600;cursor:pointer;" data-tip="Bấm để mở Hộp thư Messenger trả lời ngay">
                <span style="width:6px;height:6px;border-radius:50%;background:#ef4444;box-shadow:0 0 6px #ef4444;"></span>
                <span>💬 ${slaThreadsAll.length} tin chờ &gt;${slaRaw.sla_minutes || 10}p</span>
              </button>`
-          : `<button type="button" onclick="FB_MOD_VIEW='inbox';renderFacebookModuleView()" style="display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;border:1px solid rgba(16,185,129,0.28);background:rgba(16,185,129,0.1);color:#6ee7b7;font-size:10.8px;font-weight:600;cursor:pointer;" data-tip="Server Xeon tự canh SLA Inbox mỗi 5 phút — bấm để mở tab Tin nhắn">
+          : `<button type="button" onclick="FB_MOD_VIEW='inbox';FB_INBOX_STATE.subMode='messenger';renderFacebookModuleView()" style="display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;border:1px solid rgba(16,185,129,0.28);background:rgba(16,185,129,0.1);color:#6ee7b7;font-size:10.8px;font-weight:600;cursor:pointer;" data-tip="Server Xeon tự canh SLA Inbox mỗi 5 phút — bấm để mở Hộp thư đa Page">
                <span>✓ Inbox &lt;10p</span>
              </button>`
       ) : '';
 
-      const inboxTabViewHtml = `
-        <div style="display:flex;flex-direction:column;gap:14px;">
-          <!-- ZONE 1: MESSENGER SLA WAITING THREADS -->
-          <div style="background:#121622;border:1px solid ${slaThreads.length ? 'rgba(239,68,68,0.38)' : 'rgba(255,255,255,0.08)'};border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-              <div>
-                <strong style="font-size:14px;color:${slaThreads.length ? '#fca5a5' : '#f8fafc'};">
-                  ${slaThreads.length ? `🚨 Hộp thư Messenger chờ trả lời quá ${slaRaw.sla_minutes || 10} phút (${slaThreads.length} khách)` : '✅ Hộp thư Messenger đạt chuẩn SLA (&lt;10 phút)'}
-                </strong>
-                <div style="font-size:12px;color:#94a3b8;margin-top:2px;">Server Xeon tự kiểm tra định kỳ mỗi 5 phút qua Meta Conversations API.</div>
-              </div>
-              <button type="button" class="fb-card-btn" style="padding:5px 11px;font-size:11.8px;" onclick="checkFbInboxSlaNow('${esc(shop.id)}')">🔄 Kiểm tra SLA ngay</button>
-            </div>
-            ${slaThreads.length ? `
-              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:9px;">
-                ${slaThreads.map(t => `
-                  <div style="padding:10px 12px;border-radius:9px;background:#0c0f18;border:1px solid rgba(239,68,68,0.28);display:flex;justify-content:space-between;align-items:center;gap:10px;">
-                    <div style="min-width:0;flex:1;">
-                      <div style="font-size:12.8px;font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">💬 ${esc(t.customer_name)} · <span style="color:#f87171;">chờ ${t.wait_minutes} phút</span></div>
-                      <div style="font-size:11.3px;color:#93c5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;">${esc(t.channel_name)}</div>
-                      <div style="font-size:12px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;">“${esc(t.last_message)}”</div>
-                    </div>
-                    <a href="${esc(t.inbox_url)}" target="_blank" class="fb-card-btn primary" style="padding:5px 11px;font-size:11.5px;text-decoration:none;flex-shrink:0;">Trả lời ↗</a>
-                  </div>
-                `).join('')}
-              </div>
-            ` : `<div style="padding:14px;border-radius:9px;background:rgba(16,185,129,0.06);border:1px dashed rgba(16,185,129,0.25);font-size:12.5px;color:#6ee7b7;">Hiện không có khách nhắn Messenger nào bị trễ quá 10 phút.</div>`}
-          </div>
-
-          <!-- ZONE 2: FANPAGE COMMENTS & REELS REPLIES -->
-          ${tokenizedCnt > 0 ? `
-            <div style="background:#121622;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                <div>
-                  <strong style="font-size:14px;color:#f8fafc;">💬 Bình luận Khách trên Bài viết &amp; Reels Fanpage</strong>
-                  <div style="font-size:12px;color:#94a3b8;margin-top:2px;">Tự kéo từ ${tokenizedCnt} Fanpage mỗi 15 phút, tự ẩn bình luận lộ SĐT và trả lời thẳng bằng Graph API.</div>
-                </div>
-                <button type="button" class="btn-notion" style="padding:5px 11px;font-size:11.8px;" onclick="syncFbGraphCommentsNow('${esc(shop.id)}')">📡 Làm mới Comment FB</button>
-              </div>
-              <div id="fbInboxListMount" style="display:flex;flex-direction:column;gap:8px;"></div>
-            </div>
-          ` : `<div style="padding:20px;text-align:center;color:#94a3b8;font-size:12.5px;border:1px dashed rgba(255,255,255,0.1);border-radius:10px;">Hãy gắn Token Fanpage để đồng bộ Tin nhắn SLA &amp; Bình luận khách tự động.</div>`}
-        </div>
-      `;
+      const inboxTabViewHtml = `<div id="fbUnifiedInboxMount"></div>`;
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:12px;">
@@ -4031,7 +4699,7 @@ const $ = id => document.getElementById(id);
             </div>
           </div>
 
-          ${fbChannels.length ? `<div class="fb-page-engine-grid">${pageCardsHtml}</div>` : ''}
+          ${FB_MOD_VIEW !== 'inbox' && fbChannels.length ? `<div class="fb-page-engine-grid">${pageCardsHtml}</div>` : ''}
 
           <div class="fb-filter-bar">
             <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
@@ -4044,7 +4712,7 @@ const $ = id => document.getElementById(id);
                 ${stCounts.ads_winners > 0 ? `<button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'ads_winners' ? 'active' : ''}" style="color:#fde68a;border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.1);" onclick="setFbStatusFilter('ads_winners')">🔥 Đề xuất Vít Ads <span class="cnt">${stCounts.ads_winners}</span></button>` : ''}
                 ${stCounts.need_media_anti > 0 ? `<button type="button" class="fb-filter-chip warn ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'active' : ''}" onclick="setFbStatusFilter('need_media_anti')"><i data-lucide="image-plus" style="width:13px;height:13px;"></i> Chờ Anti chọn ảnh <span class="cnt">${stCounts.need_media_anti}</span></button>` : ''}
                 ${stCounts.link_warn > 0 ? `<button type="button" class="fb-filter-chip danger ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'active' : ''}" onclick="setFbStatusFilter('link_warn')"><i data-lucide="alert-triangle" style="width:13px;height:13px;"></i> Bị kẹt Link <span class="cnt">${stCounts.link_warn}</span></button>` : ''}
-              ` : `<span style="font-size:12.5px;color:#cbd5e1;font-weight:600;">💬 Quản lý Tin nhắn trễ SLA &amp; Bình luận khách hàng (${FB_MOD_CHANNEL_FILTER ? 'Đang lọc 1 Page' : `Tất cả ${fbChannels.length} Fanpage`})</span>`}
+              ` : `<span style="font-size:12.5px;color:#cbd5e1;font-weight:600;">💬 Trực Hộp thư Messenger &amp; Bình luận Tập trung (${FB_MOD_CHANNEL_FILTER ? esc(_fbiShortPageName((fbChannels.find(c => c.id === FB_MOD_CHANNEL_FILTER) || {}).name)) : `${tokenizedCnt} Fanpage kết nối API`})</span>`}
             </div>
             <div class="mp-seg">
               <button type="button" class="mp-seg-btn ${FB_MOD_VIEW === 'table' ? 'active' : ''}" onclick="FB_MOD_VIEW='table';renderFacebookModuleView()"><i data-lucide="list" style="width:13px;height:13px;"></i> Danh sách</button>
@@ -4105,8 +4773,17 @@ const $ = id => document.getElementById(id);
         `;
       }
       if (tokenizedCnt > 0) {
-        if (FB_MOD_VIEW === 'inbox' && FB_COMMENTS_PID === shop.id) _paintFbCommentsSection(shop.id);
-        loadFbCommentsForShop(shop.id, FB_MOD_VIEW === 'inbox');
+        if (FB_MOD_VIEW === 'inbox') {
+          _paintFbUnifiedInboxWorkspace(false);
+          if (FB_INBOX_STATE.subMode === 'comments') {
+            loadFbCommentsForShop(shop.id, true);
+          } else {
+            loadFbMessengerList(shop.id, FB_INBOX_STATE.profileId !== shop.id || FB_INBOX_STATE.conversations.length === 0);
+            loadFbCommentsForShop(shop.id, false);
+          }
+        } else {
+          loadFbCommentsForShop(shop.id, false);
+        }
       }
       refreshIcons();
     }
