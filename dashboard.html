@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
   <link rel="preload" href="/static/styles.css?v=18.1" as="style">
-  <link rel="preload" href="/static/js/core_content.js?v=18.1" as="script">
+  <link rel="preload" href="/static/js/core_content.js?v=18.3" as="script">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
   <link rel="stylesheet" href="/static/styles.css?v=18.1">
@@ -2910,15 +2910,80 @@
         min-height: 460px;
       }
     }
+
+    /* ================================================================
+       INLINE MANUAL SCHEDULE CHIP & SIDE-PEEK DATE/TIME PICKER (v18.3)
+       ================================================================ */
+    .sched-inline-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      background: rgba(255, 255, 255, 0.035);
+      color: #cbd5e1;
+      font-size: 11.2px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      cursor: pointer;
+      transition: all 0.13s ease;
+      white-space: nowrap;
+    }
+    .sched-inline-chip:hover {
+      border-color: rgba(96, 165, 250, 0.55);
+      background: rgba(37, 99, 235, 0.16);
+      color: #ffffff;
+    }
+    .sched-inline-chip.overdue {
+      border-color: rgba(245, 158, 11, 0.45);
+      background: rgba(245, 158, 11, 0.13);
+      color: #fde68a;
+    }
+    .sched-inline-chip.overdue:hover {
+      border-color: rgba(251, 191, 36, 0.75);
+      background: rgba(245, 158, 11, 0.22);
+      color: #ffffff;
+    }
+    .peek-inline-dt-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 7px;
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      background: rgba(15, 23, 42, 0.65);
+      font-variant-numeric: tabular-nums;
+    }
+    .peek-inline-dt-wrap.overdue {
+      border-color: rgba(245, 158, 11, 0.5);
+      background: rgba(245, 158, 11, 0.12);
+    }
+    .peek-inline-dt-inp {
+      background: transparent;
+      border: none;
+      color: #e2e8f0;
+      font-size: 11.8px;
+      font-weight: 600;
+      font-family: inherit;
+      font-variant-numeric: tabular-nums;
+      padding: 0;
+      outline: none;
+      cursor: pointer;
+      color-scheme: dark;
+    }
+    .peek-inline-dt-wrap.overdue .peek-inline-dt-inp {
+      color: #fde68a;
+    }
   </style>
 
-  <script src="/static/js/core_content.js?v=18.1"></script>
+  <script src="/static/js/core_content.js?v=18.3"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
-  <script src="/static/js/review.js?v=11.5"></script>
+  <script src="/static/js/review.js?v=18.3"></script>
   <script src="/static/js/operation.js?v=18.0"></script>
   <script src="/static/js/shopee_hub.js?v=18.0"></script>
   <script src="/static/js/dev.js?v=18.1"></script>
-  <script src="/static/js/admin.js?v=11.3"></script>
+  <script src="/static/js/admin.js?v=18.3"></script>
   <script src="/static/js/notes.js?v=11.2"></script>
   <script id="phase1bOpsScript">
     // =========================================================================

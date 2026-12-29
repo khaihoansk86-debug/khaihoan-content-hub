@@ -2052,11 +2052,18 @@ def update_post(post_id: str, fields: dict[str, Any], db_path: Path = DB_PATH) -
     return _hydrate_post(row)
 
 
-def batch_approve_posts(date_str: str = "", profile_id: str = "", cluster_id: str = "", only_review: bool = True, db_path: Path = DB_PATH) -> dict[str, Any]:
-    """Approve posts in 1 click (by date, profile, or entire topic cluster)."""
+def batch_approve_posts(
+    date_str: str = "",
+    profile_id: str = "",
+    cluster_id: str = "",
+    only_review: bool = True,
+    include_overdue: bool = False,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Approve posts in 1 click (by date, profile, or entire topic cluster), safely skipping past-due schedules unless include_overdue=True."""
     clauses = ["COALESCE(deleted_at, '') = ''"]
     clauses.append("status = 'review'" if only_review else "status IN ('review', 'draft', 'idea')")
-    params = []
+    params: list[Any] = []
     if date_str:
         clauses.append("scheduled_date = ?")
         params.append(date_str)
@@ -2069,10 +2076,242 @@ def batch_approve_posts(date_str: str = "", profile_id: str = "", cluster_id: st
         clauses.append("cluster_id = ?")
         params.append(cluster_id.strip())
     where = "WHERE " + " AND ".join(clauses)
+    now_slot = dt.datetime.now().strftime("%Y-%m-%d %H:%M")
+
     with get_db(db_path) as db:
-        cur = db.execute(f"UPDATE posts SET status='approved', auto_attempt_count=0, auto_publish_error='', updated_at=? {where}", [_now(), *params])
-        count = cur.rowcount
-    return {"approved_count": count, "date": date_str, "profile_id": profile_id, "cluster_id": cluster_id}
+        cand_rows = db.execute(
+            f"SELECT id, ref_code, profile_id, scheduled_date, scheduled_time FROM posts {where} ORDER BY scheduled_date ASC, scheduled_time ASC",
+            params,
+        ).fetchall()
+        future_ids: list[str] = []
+        overdue_refs: list[str] = []
+        for r in cand_rows:
+            sd = str(r["scheduled_date"] or "").strip()
+            st = str(r["scheduled_time"] or "09:00").strip()[:5] or "09:00"
+            slot_str = f"{sd} {st}" if sd else ""
+            if include_overdue or (sd and slot_str > now_slot):
+                future_ids.append(str(r["id"]))
+            else:
+                overdue_refs.append(str(r["ref_code"] or r["id"]))
+
+        count = 0
+        if future_ids:
+            q_marks = ",".join("?" for _ in future_ids)
+            cur = db.execute(
+                f"UPDATE posts SET status='approved', auto_attempt_count=0, auto_publish_error='', updated_at=? WHERE id IN ({q_marks})",
+                [_now(), *future_ids],
+            )
+            count = cur.rowcount
+
+    return {
+        "approved_count": count,
+        "skipped_overdue_count": len(overdue_refs),
+        "skipped_overdue_refs": overdue_refs[:15],
+        "date": date_str,
+        "profile_id": profile_id,
+        "cluster_id": cluster_id,
+    }
+
+
+def reschedule_posts(
+    items: list[dict[str, Any]] | None = None,
+    post_id: str = "",
+    scheduled_date: str = "",
+    scheduled_time: str = "",
+    post_ids: list[str] | None = None,
+    profile_id: str = "",
+    channel_id: str = "",
+    platform: str = "",
+    only_overdue: bool = False,
+    start_date: str = "",
+    time_slots: list[str] | None = None,
+    also_approve: bool = False,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Reschedule 1 post, an explicit list of {post_id, scheduled_date, scheduled_time, status?},
+    or auto-spread a list of posts (or all overdue unposted posts of a profile/channel) across conflict-free daily time slots.
+    Accepts post_id as either internal ID ('post_...') or ref_code ('#KH-049', 'KH-049').
+    """
+    now_dt = dt.datetime.now()
+    now_slot = now_dt.strftime("%Y-%m-%d %H:%M")
+    updated: list[dict[str, Any]] = []
+
+    with get_db(db_path) as db:
+        if profile_id:
+            profile_id = _resolve_profile_id(db, profile_id)
+
+        # Mode A: Explicit per-item schedule updates
+        explicit_items: list[dict[str, Any]] = []
+        if isinstance(items, list) and items:
+            explicit_items.extend([x for x in items if isinstance(x, dict) and x.get("post_id")])
+        elif post_id and (scheduled_date or scheduled_time):
+            explicit_items.append({
+                "post_id": post_id,
+                "scheduled_date": scheduled_date,
+                "scheduled_time": scheduled_time,
+            })
+
+        if explicit_items:
+            for it in explicit_items:
+                rid = _resolve_post_id(db, str(it["post_id"]).strip())
+                row = db.execute("SELECT * FROM posts WHERE id=? AND COALESCE(deleted_at, '') = ''", (rid,)).fetchone()
+                if not row:
+                    raise KeyError(f"Không tìm thấy bài '{it['post_id']}'")
+                new_date = str(it.get("scheduled_date") or row["scheduled_date"] or "").strip()
+                new_time = str(it.get("scheduled_time") or row["scheduled_time"] or "09:00").strip()[:5] or "09:00"
+                new_status = str(it.get("status") or ("approved" if also_approve and row["status"] != "posted" else row["status"])).strip()
+                if new_status not in VALID_STATUSES:
+                    new_status = row["status"]
+                old_slot = f"{row['scheduled_date'] or ''} {(row['scheduled_time'] or '')[:5]}".strip()
+                db.execute(
+                    """
+                    UPDATE posts
+                    SET scheduled_date=?, scheduled_time=?, status=?, auto_attempt_count=0, auto_publish_error='', updated_at=?
+                    WHERE id=?
+                    """,
+                    (new_date, new_time, new_status, _now(), rid),
+                )
+                updated.append({
+                    "id": rid,
+                    "ref_code": row["ref_code"] or rid,
+                    "title": row["title"] or "",
+                    "profile_id": row["profile_id"],
+                    "channel_id": row["channel_id"] or "",
+                    "platform": row["platform"],
+                    "old_slot": old_slot,
+                    "scheduled_date": new_date,
+                    "scheduled_time": new_time,
+                    "status": new_status,
+                })
+            return {"ok": True, "mode": "explicit", "updated_count": len(updated), "updated": updated}
+
+        # Mode B: Smart Auto-Spread across daily time_slots
+        clean_slots: list[str] = []
+        for s in (time_slots or ["11:30", "19:30"]):
+            ts = str(s or "").strip()[:5]
+            if len(ts) == 5 and ts[2] == ":" and ts not in clean_slots:
+                clean_slots.append(ts)
+        if not clean_slots:
+            clean_slots = ["11:30", "19:30"]
+
+        target_rows: list[Any] = []
+        if isinstance(post_ids, list) and post_ids:
+            for raw_pid in post_ids:
+                if not str(raw_pid or "").strip():
+                    continue
+                rid = _resolve_post_id(db, str(raw_pid).strip())
+                r = db.execute("SELECT * FROM posts WHERE id=? AND COALESCE(deleted_at, '') = ''", (rid,)).fetchone()
+                if r and r["status"] != "posted":
+                    target_rows.append(r)
+        else:
+            q_clauses = ["COALESCE(deleted_at, '') = ''", "status != 'posted'"]
+            q_params: list[Any] = []
+            if profile_id:
+                q_clauses.append("profile_id = ?")
+                q_params.append(profile_id)
+            if channel_id:
+                q_clauses.append("channel_id = ?")
+                q_params.append(channel_id)
+            if platform:
+                q_clauses.append("platform = ?")
+                q_params.append(platform)
+            cand = db.execute(
+                f"SELECT * FROM posts WHERE {' AND '.join(q_clauses)} ORDER BY scheduled_date ASC, scheduled_time ASC, id ASC",
+                q_params,
+            ).fetchall()
+            for r in cand:
+                sd = str(r["scheduled_date"] or "").strip()
+                st = str(r["scheduled_time"] or "09:00").strip()[:5] or "09:00"
+                is_ov = (not sd) or (f"{sd} {st}" <= now_slot)
+                if (not only_overdue) or is_ov:
+                    target_rows.append(r)
+
+        if not target_rows:
+            return {"ok": True, "mode": "auto_spread", "updated_count": 0, "updated": []}
+
+        try:
+            base_date = dt.date.fromisoformat(start_date.strip()) if start_date and start_date.strip() else now_dt.date()
+        except Exception:
+            base_date = now_dt.date()
+        if base_date < now_dt.date():
+            base_date = now_dt.date()
+
+        target_id_set = {str(r["id"]) for r in target_rows}
+        occ_rows = db.execute(
+            "SELECT id, profile_id, channel_id, platform, scheduled_date, scheduled_time FROM posts WHERE COALESCE(deleted_at, '') = '' AND scheduled_date >= ?",
+            (base_date.isoformat(),),
+        ).fetchall()
+        occupied: set[tuple[str, str, str, str]] = set()
+        for oc in occ_rows:
+            if str(oc["id"]) in target_id_set:
+                continue
+            ch_key = str(oc["channel_id"] or oc["platform"] or "")
+            st_key = str(oc["scheduled_time"] or "09:00").strip()[:5] or "09:00"
+            occupied.add((str(oc["profile_id"]), ch_key, str(oc["scheduled_date"]), st_key))
+
+        # Keep independent slot cursors per (profile_id, channel_key) so multi-page batches spread in parallel
+        cursors: dict[tuple[str, str], tuple[dt.date, int]] = {}
+        for r in target_rows:
+            rid = str(r["id"])
+            ch_key = str(r["channel_id"] or r["platform"] or "")
+            c_key = (str(r["profile_id"]), ch_key)
+            cur_d, cur_idx = cursors.get(c_key, (base_date, 0))
+            assigned_d = cur_d
+            assigned_t = clean_slots[0]
+            for _guard in range(730):
+                cand_t = clean_slots[cur_idx]
+                cand_d_str = cur_d.isoformat()
+                cand_slot_str = f"{cand_d_str} {cand_t}"
+                # Require at least +15 minutes ahead of current wall-clock
+                min_future = (now_dt + dt.timedelta(minutes=15)).strftime("%Y-%m-%d %H:%M")
+                if cand_slot_str > min_future and (str(r["profile_id"]), ch_key, cand_d_str, cand_t) not in occupied:
+                    assigned_d = cur_d
+                    assigned_t = cand_t
+                    occupied.add((str(r["profile_id"]), ch_key, cand_d_str, cand_t))
+                    # Advance cursor to next slot
+                    nxt_idx = cur_idx + 1
+                    if nxt_idx >= len(clean_slots):
+                        cursors[c_key] = (cur_d + dt.timedelta(days=1), 0)
+                    else:
+                        cursors[c_key] = (cur_d, nxt_idx)
+                    break
+                cur_idx += 1
+                if cur_idx >= len(clean_slots):
+                    cur_d = cur_d + dt.timedelta(days=1)
+                    cur_idx = 0
+
+            new_date = assigned_d.isoformat()
+            new_status = "approved" if (also_approve and r["status"] != "posted") else r["status"]
+            old_slot = f"{r['scheduled_date'] or ''} {(r['scheduled_time'] or '')[:5]}".strip()
+            db.execute(
+                """
+                UPDATE posts
+                SET scheduled_date=?, scheduled_time=?, status=?, auto_attempt_count=0, auto_publish_error='', updated_at=?
+                WHERE id=?
+                """,
+                (new_date, assigned_t, new_status, _now(), rid),
+            )
+            updated.append({
+                "id": rid,
+                "ref_code": r["ref_code"] or rid,
+                "title": r["title"] or "",
+                "profile_id": r["profile_id"],
+                "channel_id": r["channel_id"] or "",
+                "platform": r["platform"],
+                "old_slot": old_slot,
+                "scheduled_date": new_date,
+                "scheduled_time": assigned_t,
+                "status": new_status,
+            })
+
+    return {
+        "ok": True,
+        "mode": "auto_spread",
+        "time_slots": clean_slots,
+        "updated_count": len(updated),
+        "updated": updated,
+    }
 
 
 def duplicate_post(post_id: str, target_platform: str = "", target_date: str = "", target_profile_id: str = "", db_path: Path = DB_PATH) -> dict[str, Any]:

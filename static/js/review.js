@@ -231,10 +231,17 @@ window.catToggleSelectAllVisible = (checked, visibleIds) => {
 
 window.catQuickStatus = async (postId, newStatus, ev) => {
   if (ev) ev.stopPropagation();
+  if (newStatus === 'approved' && typeof isPostScheduleOverdue === 'function') {
+    const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+    if (p && isPostScheduleOverdue(p) && typeof openQuickScheduleModal === 'function') {
+      openQuickScheduleModal(postId, true, null);
+      return;
+    }
+  }
   try {
     await req(`/api/posts/${postId}`, { method: 'PATCH', body: JSON.stringify({ status: newStatus }) });
     CAT_QUEUE_STATE.selectedIds.delete(postId);
-    toast(newStatus === 'approved' ? '✅ Đã phê duyệt bài!' : (newStatus === 'posted' ? '🎉 Đã đánh dấu đã đăng!' : '↩️ Đã chuyển về bản nháp'));
+    toast(newStatus === 'approved' ? '✅ Đã phê duyệt bài chờ đăng đúng lịch!' : (newStatus === 'posted' ? '🎉 Đã đánh dấu đã đăng!' : '↩️ Đã chuyển về bản nháp'));
     await loadData();
   } catch (e) { toast(e.message); }
 };
@@ -273,11 +280,25 @@ window.catConfirmReturnForEdit = async postId => {
 window.catBulkUpdateStatus = async (ids, newStatus) => {
   if (!ids || !ids.length) return toast('Chưa chọn bài nào');
   try {
+    let updatedCnt = 0;
+    let skippedOverdue = [];
     for (const id of ids) {
+      if (newStatus === 'approved' && typeof isPostScheduleOverdue === 'function') {
+        const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === id);
+        if (p && isPostScheduleOverdue(p)) {
+          skippedOverdue.push(p.ref_code || id);
+          continue;
+        }
+      }
       await req(`/api/posts/${id}`, { method: 'PATCH', body: JSON.stringify({ status: newStatus }) });
+      updatedCnt++;
     }
     CAT_QUEUE_STATE.selectedIds.clear();
-    toast(newStatus === 'approved' ? `✅ Đã duyệt nhanh ${ids.length} bài!` : `🎉 Đã cập nhật ${ids.length} bài!`);
+    if (skippedOverdue.length > 0) {
+      toast(`✅ Đã duyệt ${updatedCnt} bài lịch mới · ⚠️ Giữ lại ${skippedOverdue.length} bài quá hạn lịch cũ (${skippedOverdue.slice(0, 4).join(', ')}) — bấm vào giờ để đổi ngày mới!`);
+    } else {
+      toast(newStatus === 'approved' ? `✅ Đã duyệt nhanh ${updatedCnt} bài!` : `🎉 Đã cập nhật ${updatedCnt} bài!`);
+    }
     await loadData();
   } catch (e) { toast(e.message); }
 };
@@ -578,9 +599,10 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
           <span class="pill ${p.platform}" style="font-size:10px;padding:1px 6px;">${p.platform.toUpperCase()}</span>
           ${!CAT_QUEUE_STATE.profileId ? `<div style="font-size:10.5px;color:var(--text-dim);margin-top:2px;">${esc(prof.name)}</div>` : ''}
         </td>
-        <td style="font-size:12px;white-space:nowrap;">
-          <div style="font-weight:600;">${esc(p.scheduled_date || 'Chưa đặt ngày')}</div>
-          <div style="font-size:11px;color:var(--text-dim);">${esc(p.scheduled_time || '09:00')}</div>
+        <td onclick="event.stopPropagation()" style="font-size:12px;white-space:nowrap;">
+          ${typeof renderInteractiveScheduleChipHtml === 'function'
+            ? renderInteractiveScheduleChipHtml(p)
+            : `<div style="font-weight:600;">${esc(p.scheduled_date || 'Chưa đặt ngày')}</div><div style="font-size:11px;color:var(--text-dim);">${esc(p.scheduled_time || '09:00')}</div>`}
         </td>
         <td onclick="event.stopPropagation()" style="text-align:right;white-space:nowrap;">
           ${isReview && canApprove ? `

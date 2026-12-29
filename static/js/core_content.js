@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '18.1';
+    const HUB_CLIENT_UI_BUILD = '18.3';
     window.triggerAppleSpatialTransition = () => {
       const m = $('dbViewMount');
       if (!m) return;
@@ -2428,11 +2428,283 @@ const $ = id => document.getElementById(id);
       selectWorkspaceView('all', true);
     };
 
+    // =========================================================================
+    // INLINE SCHEDULE EDITING, OVERDUE SAFETY GATE & ANTI RESCHEDULE (v18.3)
+    // =========================================================================
+    window.getNowLocalSlotStr = () => {
+      const now = new Date();
+      const yyyy = now.getFullYear();
+      const mm = String(now.getMonth() + 1).padStart(2, '0');
+      const dd = String(now.getDate()).padStart(2, '0');
+      const hh = String(now.getHours()).padStart(2, '0');
+      const mi = String(now.getMinutes()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
+    };
+
+    window.isPostScheduleOverdue = p => {
+      if (!p || p.status === 'posted') return false;
+      const sd = String(p.scheduled_date || '').trim();
+      if (!sd) return true;
+      const st = String(p.scheduled_time || '09:00').trim().slice(0, 5) || '09:00';
+      return `${sd} ${st}` <= getNowLocalSlotStr();
+    };
+
+    window.suggestNextSmartScheduleSlot = (p = null) => {
+      const now = new Date();
+      const fmtDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const todayStr = fmtDate(now);
+      const tmr = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      const tmrStr = fmtDate(tmr);
+      const curMinutes = now.getHours() * 60 + now.getMinutes();
+      if (curMinutes < 11 * 60 + 10) return { date: todayStr, time: '11:30' };
+      if (curMinutes < 19 * 60 + 10) return { date: todayStr, time: '19:30' };
+      const origT = String(p?.scheduled_time || '').trim().slice(0, 5);
+      return { date: tmrStr, time: (origT && origT.length === 5) ? origT : '11:30' };
+    };
+
+    window.renderInteractiveScheduleChipHtml = p => {
+      if (!p) return '';
+      const sd = String(p.scheduled_date || '').trim();
+      const st = String(p.scheduled_time || '09:00').trim().slice(0, 5) || '09:00';
+      if (p.status === 'posted') {
+        return `<span style="font-size:11.2px;color:var(--text-muted);font-variant-numeric:tabular-nums;">⏰ ${esc(sd || 'Đã đăng')} ${esc(sd ? st : '')}</span>`;
+      }
+      const isOv = isPostScheduleOverdue(p);
+      const label = !sd
+        ? '⚠️ Chưa đặt lịch · Chọn giờ ✎'
+        : (isOv ? `⚠️ Lịch cũ: ${sd} · ${st} ✎` : `⏰ ${sd} · ${st} ✎`);
+      const tip = isOv
+        ? 'Lịch hẹn này đã qua — bấm để đổi ngày giờ đăng mới (hoặc nhờ Anti xếp lịch)'
+        : 'Bấm để chỉnh nhanh Ngày & Giờ đăng (hoặc nhờ Anti dời lịch)';
+      return `<button type="button" class="sched-inline-chip ${isOv ? 'overdue' : ''}" onclick="openQuickScheduleModal('${esc(p.id)}', false, event)" data-tip="${esc(tip)}">${esc(label)}</button>`;
+    };
+
+    window.applyQuickSchedulePreset = mode => {
+      const now = new Date();
+      const fmtDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const dInp = $('qmSchedDate');
+      const tInp = $('qmSchedTime');
+      if (!dInp || !tInp) return;
+      if (mode === 'plus2h') {
+        const d2 = new Date(now.getTime() + 2 * 3600 * 1000);
+        dInp.value = fmtDate(d2);
+        tInp.value = `${String(d2.getHours()).padStart(2, '0')}:${String(Math.floor(d2.getMinutes() / 15) * 15).padStart(2, '0')}`;
+      } else if (mode === 'today_1930') {
+        dInp.value = fmtDate(now);
+        tInp.value = '19:30';
+      } else {
+        const tmr = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+        dInp.value = fmtDate(tmr);
+        tInp.value = mode === 'tmr_0900' ? '09:00' : (mode === 'tmr_1930' ? '19:30' : '11:30');
+      }
+    };
+
+    window.copyAntiReschedulePrompt = async (postId, ev = null) => {
+      if (ev) ev.stopPropagation();
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (!p) return;
+      const prof = (STATE.profiles || []).find(x => x.id === p.profile_id);
+      const ch = (prof?.channels || []).find(c => c.id === p.channel_id);
+      const refTxt = _formatPostRef(p, prof);
+      const dVal = $('qmSchedDate')?.value || p.scheduled_date || '';
+      const tVal = ($('qmSchedTime')?.value || p.scheduled_time || '11:30').slice(0, 5);
+      const cmd = `Dùng tool hub_reschedule_posts dời lịch đăng bài ${refTxt} (${ch ? ch.name : p.platform.toUpperCase()} — "${p.title || 'Bài viết'}") sang ngày ${dVal || 'mai'} lúc ${tVal}`;
+      try {
+        await navigator.clipboard.writeText(cmd);
+        toast(`🤖 Đã copy lệnh dời lịch ${refTxt} — dán vào Anti / GPT là cập nhật ngay!`);
+      } catch (_) {
+        toast(`Mã bài: ${refTxt}`);
+      }
+    };
+
+    window.openQuickScheduleModal = (postId, approveIntent = false, ev = null) => {
+      if (ev) ev.stopPropagation();
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (!p) return;
+      const prof = (STATE.profiles || []).find(x => x.id === p.profile_id);
+      const ch = (prof?.channels || []).find(c => c.id === p.channel_id);
+      const refTxt = _formatPostRef(p, prof);
+      const isOv = isPostScheduleOverdue(p);
+      const smart = suggestNextSmartScheduleSlot(p);
+      const initDate = (isOv ? smart.date : p.scheduled_date) || smart.date;
+      const initTime = (isOv ? smart.time : (p.scheduled_time || '11:30').slice(0, 5)) || '11:30';
+      const oldSlotTxt = p.scheduled_date ? `${p.scheduled_date} ${(p.scheduled_time || '09:00').slice(0, 5)}` : 'Chưa đặt ngày';
+      const canApp = !CURRENT_USER || ['admin', 'manager', 'content'].includes(CURRENT_USER.role);
+
+      openQuickModal(
+        approveIntent ? `⏰ Chọn lịch hẹn mới trước khi Duyệt (${refTxt})` : `📅 Chỉnh lịch đăng bài ${refTxt}`,
+        `
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div style="font-size:12.5px;color:#cbd5e1;line-height:1.45;">
+              <strong style="color:#f8fafc;">${esc(p.title || (p.caption || '').slice(0, 70) || 'Bài viết')}</strong>
+              <div style="font-size:11.5px;color:#94a3b8;margin-top:2px;">Kênh: <strong style="color:#93c5fd;">${esc(ch ? ch.name : p.platform.toUpperCase())}</strong> · Lịch hiện tại: <span style="color:${isOv ? '#fcd34d' : '#cbd5e1'};font-weight:600;">${esc(oldSlotTxt)}</span></div>
+            </div>
+
+            ${approveIntent && isOv ? `
+              <div style="padding:9px 11px;border-radius:9px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.11);color:#fde68a;font-size:12px;line-height:1.48;">
+                ⚠️ <b>Chốt an toàn chống đăng dồn:</b> Lịch hẹn cũ (<b>${esc(oldSlotTxt)}</b>) đã qua. Hãy chọn ngày giờ mới bên dưới để bài nằm chờ đúng lịch (hoặc bấm <i>Đăng bù ngay</i> nếu muốn lên bài lập tức).
+              </div>
+            ` : ''}
+
+            <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:10px;">
+              <div>
+                <label style="display:block;font-size:11.2px;font-weight:600;color:#94a3b8;margin-bottom:4px;">📅 NGÀY ĐĂNG</label>
+                <input id="qmSchedDate" type="date" class="brand-input" style="width:100%;font-size:13px;font-weight:600;color-scheme:dark;" value="${esc(initDate)}">
+              </div>
+              <div>
+                <label style="display:block;font-size:11.2px;font-weight:600;color:#94a3b8;margin-bottom:4px;">⏰ GIỜ ĐĂNG (VN)</label>
+                <input id="qmSchedTime" type="time" class="brand-input" style="width:100%;font-size:13px;font-weight:600;color-scheme:dark;" value="${esc(initTime)}">
+              </div>
+            </div>
+
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span style="font-size:11px;color:#64748b;">Chọn nhanh:</span>
+              <button type="button" class="fbi-quick-chip" onclick="applyQuickSchedulePreset('plus2h')">Hôm nay +2h</button>
+              <button type="button" class="fbi-quick-chip" onclick="applyQuickSchedulePreset('today_1930')">Tối nay 19:30</button>
+              <button type="button" class="fbi-quick-chip" onclick="applyQuickSchedulePreset('tmr_0900')">Mai 09:00</button>
+              <button type="button" class="fbi-quick-chip" onclick="applyQuickSchedulePreset('tmr_1130')">Mai 11:30</button>
+              <button type="button" class="fbi-quick-chip" onclick="applyQuickSchedulePreset('tmr_1930')">Mai 19:30</button>
+            </div>
+
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.07);flex-wrap:wrap;">
+              <button type="button" class="btn-notion" style="font-size:11.5px;color:#e9d5ff;border-color:rgba(192,132,252,0.35);" onclick="copyAntiReschedulePrompt('${esc(p.id)}', event)">
+                🤖 Copy lệnh nhờ Anti chỉnh
+              </button>
+              <div style="display:flex;gap:7px;flex-wrap:wrap;">
+                ${approveIntent ? `
+                  <button type="button" class="btn-notion" style="font-size:11.5px;color:#fcd34d;border-color:rgba(245,158,11,0.4);" onclick="saveQuickScheduleModal('${esc(p.id)}', 'force_overdue_approve')">🚀 Vẫn đăng bù ngay</button>
+                  <button type="button" class="btn-notion primary" style="font-size:12px;background:#2563eb;" onclick="saveQuickScheduleModal('${esc(p.id)}', 'save_and_approve')">✅ Đổi lịch mới &amp; Duyệt chờ đăng</button>
+                ` : `
+                  <button type="button" class="btn-notion" style="font-size:11.8px;" onclick="saveQuickScheduleModal('${esc(p.id)}', 'save_only')">💾 Lưu lịch hẹn</button>
+                  ${canApp && p.status !== 'approved' ? `<button type="button" class="btn-notion primary" style="font-size:11.8px;background:#2563eb;" onclick="saveQuickScheduleModal('${esc(p.id)}', 'save_and_approve')">✅ Lưu &amp; Duyệt luôn</button>` : ''}
+                `}
+              </div>
+            </div>
+          </div>
+        `
+      );
+    };
+
+    window.saveQuickScheduleModal = async (postId, actionMode = 'save_only') => {
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (!p) return;
+      try {
+        if (actionMode === 'force_overdue_approve') {
+          closeQuickModal();
+          if (p.platform === 'fb') {
+            await publishFacebookPostSmart(postId, false, null);
+          } else {
+            await req(`/api/posts/${postId}`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) });
+            toast('🚀 Đã duyệt cho phép đăng bù ngay!');
+            await loadData();
+          }
+          return;
+        }
+        const sDate = ($('qmSchedDate')?.value || '').trim();
+        const sTime = ($('qmSchedTime')?.value || '11:30').trim().slice(0, 5) || '11:30';
+        if (!sDate) return toast('Vui lòng chọn Ngày đăng!');
+        if (actionMode === 'save_and_approve' && `${sDate} ${sTime}` <= getNowLocalSlotStr()) {
+          return toast('⚠️ Giờ bạn chọn vẫn đang nhỏ hơn giờ hiện tại — hãy chọn giờ lớn hơn hiện tại hoặc bấm "Vẫn đăng bù ngay"!');
+        }
+        const payload = { scheduled_date: sDate, scheduled_time: sTime };
+        if (actionMode === 'save_and_approve') payload.status = 'approved';
+        await req(`/api/posts/${postId}`, { method: 'PATCH', body: JSON.stringify(payload) });
+        closeQuickModal();
+        if (ACTIVE_DOC_ID === postId) {
+          if ($('docDate')) $('docDate').value = sDate;
+          if ($('docTime')) $('docTime').value = sTime;
+          if (actionMode === 'save_and_approve' && $('docStatus')) $('docStatus').value = 'approved';
+          renderDocReadonlyInfoBar();
+        }
+        toast(actionMode === 'save_and_approve'
+          ? `✅ Đã hẹn lịch ${sDate} ${sTime} & Duyệt chờ Xeon tự đăng đúng giờ!`
+          : `⏰ Đã lưu lịch đăng mới: ${sDate} lúc ${sTime}!`);
+        await loadData();
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+      }
+    };
+
+    window.openAutoSpreadOverdueModal = (profileId, channelId = '', platform = 'fb', ev = null) => {
+      if (ev) ev.stopPropagation();
+      const prof = (STATE.profiles || []).find(x => x.id === profileId);
+      const ch = (prof?.channels || []).find(c => c.id === channelId);
+      const overdueList = (STATE.all_posts || STATE.posts || []).filter(p =>
+        p.profile_id === profileId &&
+        (!channelId || p.channel_id === channelId) &&
+        (!platform || p.platform === platform) &&
+        p.status !== 'posted' &&
+        isPostScheduleOverdue(p)
+      );
+      const now = new Date();
+      const tmr = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      const tmrStr = `${tmr.getFullYear()}-${String(tmr.getMonth() + 1).padStart(2, '0')}-${String(tmr.getDate()).padStart(2, '0')}`;
+      const refsPreview = overdueList.slice(0, 8).map(p => _formatPostRef(p, prof)).join(', ');
+
+      openQuickModal(
+        `📅 Tự rải đều lịch ${overdueList.length} bài quá hạn`,
+        `
+          <div style="display:flex;flex-direction:column;gap:12px;">
+            <div style="font-size:12.5px;color:#cbd5e1;line-height:1.5;">
+              Đang có <strong style="color:#fde68a;">${overdueList.length} bài chưa đăng</strong> mang lịch cũ đã qua${ch ? ` trên <b>${esc(ch.name)}</b>` : ''}${refsPreview ? ` (${esc(refsPreview)}${overdueList.length > 8 ? '…' : ''})` : ''}.
+              Hệ thống sẽ tự chia đều vào các khung giờ trống mỗi ngày (không đè lên bài đã có lịch).
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1.2fr;gap:10px;">
+              <div>
+                <label style="display:block;font-size:11.2px;font-weight:600;color:#94a3b8;margin-bottom:4px;">📅 BẮT ĐẦU RẢI TỪ NGÀY</label>
+                <input id="qmSpreadStartDate" type="date" class="brand-input" style="width:100%;color-scheme:dark;" value="${esc(tmrStr)}">
+              </div>
+              <div>
+                <label style="display:block;font-size:11.2px;font-weight:600;color:#94a3b8;margin-bottom:4px;">⏰ KHUNG GIỜ MỖI NGÀY (CÁCH BỞI DẤU PHẨY)</label>
+                <input id="qmSpreadSlots" class="brand-input" style="width:100%;" value="11:30, 19:30" placeholder="09:00, 11:30, 19:30">
+              </div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.07);flex-wrap:wrap;">
+              <button type="button" class="btn-notion" style="font-size:11.5px;color:#e9d5ff;border-color:rgba(192,132,252,0.35);" onclick="navigator.clipboard.writeText('Dùng hub_reschedule_posts(profile_id=\\'${esc(profileId)}\\', channel_id=\\'${esc(channelId)}\\', platform=\\'${esc(platform)}\\', only_overdue=True, start_date=\\'' + (document.getElementById('qmSpreadStartDate')?.value || '${esc(tmrStr)}') + '\\') để rải đều lịch các bài quá hạn giúp tôi'); toast('🤖 Đã copy lệnh nhờ Anti rải lịch cả lô!')">🤖 Copy lệnh cho Anti làm</button>
+              <div style="display:flex;gap:7px;">
+                <button type="button" class="btn-notion" onclick="closeQuickModal()">Đóng</button>
+                <button type="button" class="btn-notion primary" style="background:#2563eb;" onclick="confirmAutoSpreadOverdue('${esc(profileId)}', '${esc(channelId)}', '${esc(platform)}')">📅 Tự rải lịch ngay</button>
+              </div>
+            </div>
+          </div>
+        `
+      );
+    };
+
+    window.confirmAutoSpreadOverdue = async (profileId, channelId = '', platform = 'fb') => {
+      const startDate = ($('qmSpreadStartDate')?.value || '').trim();
+      const rawSlots = ($('qmSpreadSlots')?.value || '11:30, 19:30').split(',').map(s => s.trim()).filter(Boolean);
+      try {
+        const res = await req('/api/posts/reschedule', {
+          method: 'POST',
+          body: JSON.stringify({
+            profile_id: profileId,
+            channel_id: channelId,
+            platform,
+            only_overdue: true,
+            start_date: startDate,
+            time_slots: rawSlots,
+            also_approve: false,
+          }),
+        });
+        closeQuickModal();
+        toast(`📅 Đã tự rải lịch sạch đẹp cho ${res.updated_count || 0} bài sang các khung giờ mới!`);
+        await loadData();
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+      }
+    };
+
     window.quickApproveFromHome = async (postId, ev) => {
       if (ev) ev.stopPropagation();
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (p && isPostScheduleOverdue(p)) {
+        openQuickScheduleModal(postId, true, null);
+        return;
+      }
       try {
         await req(`/api/posts/${postId}`, { method: 'PATCH', body: JSON.stringify({ status: 'approved' }) });
-        toast('Đã duyệt bài nhanh!');
+        toast(`✅ Đã duyệt — Xeon sẽ tự đăng đúng lịch ${p?.scheduled_date || ''} ${(p?.scheduled_time || '09:00').slice(0, 5)}!`);
         await loadData();
       } catch (e) { toast(e.message); }
     };
@@ -4534,6 +4806,7 @@ const $ = id => document.getElementById(id);
         draft: chFilteredPosts.filter(p => p.status === 'draft' || p.status === 'review').length,
         approved: chFilteredPosts.filter(p => p.status === 'approved' || p.status === 'filled').length,
         posted: chFilteredPosts.filter(p => p.status === 'posted').length,
+        overdue_sched: chFilteredPosts.filter(p => p.status !== 'posted' && isPostScheduleOverdue(p)).length,
         ads_winners: chFilteredPosts.filter(p => Boolean((p.platform_meta || {}).ads_recommended || Number((p.platform_meta || {}).perf_mult || 0) >= 2.2)).length,
         link_warn: chFilteredPosts.filter(p => /https?:\/\/\S+/i.test(p.caption || '')).length,
         need_media_anti: chFilteredPosts.filter(p => !(Array.isArray(p.media) && p.media.length > 0) && p.post_format !== 'text_only' && p.status !== 'posted' && (p.next_actor === 'anti' || p.status === 'draft')).length,
@@ -4615,7 +4888,7 @@ const $ = id => document.getElementById(id);
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted);">
                   <span style="display:inline-flex;align-items:center;gap:5px;color:#93c5fd;font-weight:600;" data-tip="${esc(ch ? ch.name : '')}">${_mpPlatBadgeHtml('fb')}<span>${esc(ch ? ch.name : 'Fanpage')}</span></span>
                   <span>·</span>
-                  <span>⏰ ${esc(p.scheduled_date || 'Chưa đặt ngày')} ${esc(p.scheduled_time || '')}</span>
+                  ${renderInteractiveScheduleChipHtml(p)}
                   ${pmObj.imported_from_meta ? `<span class="pill" style="font-size:10px;background:rgba(59,130,246,0.15);color:#93c5fd;">🔄 Meta Sync</span>` : ''}
                   ${fc ? `<span class="pill" style="font-size:10px;background:rgba(99,102,241,0.16);color:#c7d2fe;" title="${esc(fc)}">💬 First Comment${pmObj.first_comment_posted ? ' ✓' : (pmObj.pending_first_comment ? ' ⏳' : '')}</span>` : ''}
                   ${(p.post_format === 'video_reels' || pmObj.fb_published_kind === 'reel') ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;">🎬 Native Reels</span>` : ''}
@@ -4727,6 +5000,7 @@ const $ = id => document.getElementById(id);
                 <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" onclick="setFbStatusFilter('review')">Chờ duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'review').length}</span></button>
                 <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="setFbStatusFilter('approved')">Đã duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'approved').length}</span></button>
                 <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" onclick="setFbStatusFilter('posted')">Đã đăng <span class="cnt">${stCounts.posted}</span></button>
+                ${stCounts.overdue_sched > 0 ? `<button type="button" class="fb-filter-chip warn" style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);" onclick="openAutoSpreadOverdueModal('${esc(shop.id)}', '${esc(FB_MOD_CHANNEL_FILTER)}', 'fb', event)" data-tip="Tự động rải đều các bài chưa đăng bị quá hạn lịch cũ sang ngày mới (hoặc copy lệnh cho Anti rải)">📅 Rải lịch cũ <span class="cnt">${stCounts.overdue_sched}</span></button>` : ''}
                 ${stCounts.ads_winners > 0 ? `<button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'ads_winners' ? 'active' : ''}" style="color:#fde68a;border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.1);" onclick="setFbStatusFilter('ads_winners')">🔥 Đề xuất Vít Ads <span class="cnt">${stCounts.ads_winners}</span></button>` : ''}
                 ${stCounts.need_media_anti > 0 ? `<button type="button" class="fb-filter-chip warn ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'active' : ''}" onclick="setFbStatusFilter('need_media_anti')"><i data-lucide="image-plus" style="width:13px;height:13px;"></i> Chờ Anti chọn ảnh <span class="cnt">${stCounts.need_media_anti}</span></button>` : ''}
                 ${stCounts.link_warn > 0 ? `<button type="button" class="fb-filter-chip danger ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'active' : ''}" onclick="setFbStatusFilter('link_warn')"><i data-lucide="alert-triangle" style="width:13px;height:13px;"></i> Bị kẹt Link <span class="cnt">${stCounts.link_warn}</span></button>` : ''}
@@ -5122,7 +5396,10 @@ const $ = id => document.getElementById(id);
             <div style="font-size:13px;color:var(--text);line-height:1.5;white-space:pre-wrap;">${esc((p.caption || p.title || '(Chưa viết Tầng 1)').slice(0, 220))}</div>
             ${parts.length ? `<div style="font-size:11.5px;color:#a5b4fc;border-left:2px solid rgba(99,102,241,0.45);padding-left:9px;">↳ Tầng 2: ${esc(parts[0].slice(0, 110))}${parts[0].length > 110 ? '…' : ''}</div>` : ''}
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;" onclick="event.stopPropagation()">
-              <span style="font-size:11px;color:var(--text-dim);">📅 ${esc(p.scheduled_date || '')} ${esc(p.scheduled_time || '')} · ${(p.caption || '').length}/500 kt</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                ${renderInteractiveScheduleChipHtml(p)}
+                <span style="font-size:11px;color:var(--text-dim);">${(p.caption || '').length}/500 kt</span>
+              </div>
               <div style="display:flex;gap:5px;">
                 ${!['approved', 'filled', 'posted'].includes(p.status) ? `<button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;color:#6ee7b7;" onclick="quickApproveFromHome('${esc(p.id)}', event)">✓ Duyệt</button>` : ''}
                 <button type="button" class="btn-notion primary" style="padding:2px 9px;font-size:11px;" onclick="pushSinglePostToChromeQuick('${esc(p.id)}', event)">⚡ Đổ chuỗi sang Chrome</button>
@@ -5410,7 +5687,7 @@ const $ = id => document.getElementById(id);
                 <strong style="font-size:14px;color:var(--text);cursor:pointer;" onclick="openSidePeek('${esc(p.id)}')">${esc(p.title || 'Chưa có tiêu đề Video')}</strong>
                 <span class="pill tiktok">${esc(ch ? ch.name : 'TIKTOK')}</span>
                 <span class="pill status-${esc(p.status)}"><span class="status-dot"></span> ${esc(stMeta.label)}</span>
-                <span style="font-size:11.5px;color:var(--text-dim);">📅 ${esc(p.scheduled_date || '')} ${esc(p.scheduled_time || '')}</span>
+                ${renderInteractiveScheduleChipHtml(p)}
               </div>
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
                 <div style="background:#0c0e15;border:1px solid var(--border-subtle);border-radius:8px;padding:8px 10px;">
@@ -8015,7 +8292,7 @@ const $ = id => document.getElementById(id);
             })()}
           </td>
           <td><span class="pill ${pillarClass}">${pillarName}</span></td>
-          <td><span style="font-size:12px;color:var(--text-muted);">${esc(p.scheduled_date)} ${esc(p.scheduled_time || '')}</span></td>
+          <td onclick="event.stopPropagation()">${renderInteractiveScheduleChipHtml(p)}</td>
           <td>
             <span class="pill status-${p.status}" onclick="quickCycleStatus('${p.id}', '${p.status}')" style="cursor:pointer;" title="Bấm để đổi nhanh trạng thái">
               <span class="status-dot"></span>
@@ -8228,6 +8505,13 @@ const $ = id => document.getElementById(id);
       const order = ['idea', 'draft', 'review', 'approved', 'filled', 'posted'];
       const nextIdx = (order.indexOf(currentStatus) + 1) % order.length;
       const nextStatus = order[nextIdx];
+      if (nextStatus === 'approved') {
+        const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+        if (p && isPostScheduleOverdue(p)) {
+          openQuickScheduleModal(postId, true, null);
+          return;
+        }
+      }
       try {
         await req(`/api/posts/${postId}`, {
           method: 'PATCH',
@@ -8495,12 +8779,38 @@ const $ = id => document.getElementById(id);
       copyRefCode(projRef, projRef);
     };
 
+    window.syncInlinePeekSchedule = async () => {
+      if (!ACTIVE_DOC_ID) return;
+      const dEl = $('peekInlineDateInp');
+      const tEl = $('peekInlineTimeInp');
+      const dVal = (dEl ? dEl.value : ($('docDate')?.value || '')).trim();
+      const tVal = (tEl ? tEl.value : ($('docTime')?.value || '11:30')).trim().slice(0, 5) || '11:30';
+      if ($('docDate')) $('docDate').value = dVal;
+      if ($('docTime')) $('docTime').value = tVal;
+      try {
+        await autoSaveDoc();
+        toast(`⏰ Đã cập nhật lịch đăng: ${dVal || 'Chưa đặt'} ${tVal}`);
+        await loadData();
+        renderDocReadonlyInfoBar();
+      } catch (e) {
+        toast(`❌ ${e.message}`);
+      }
+    };
+
     window.quickSetCurrentDocStatus = async newStatus => {
       if (!ACTIVE_DOC_ID) return;
+      if (newStatus === 'approved') {
+        const curDate = ($('docDate')?.value || '').trim();
+        const curTime = ($('docTime')?.value || '09:00').trim().slice(0, 5) || '09:00';
+        if (!curDate || `${curDate} ${curTime}` <= getNowLocalSlotStr()) {
+          openQuickScheduleModal(ACTIVE_DOC_ID, true, null);
+          return;
+        }
+      }
       try {
         $('docStatus').value = newStatus;
         await autoSaveDoc();
-        toast(newStatus === 'approved' ? '✅ Đã duyệt bài viết!' : '↩️ Đã chuyển bài về trạng thái Cần sửa (Bản nháp)');
+        toast(newStatus === 'approved' ? `✅ Đã duyệt — Xeon sẽ tự đăng đúng lịch ${$('docDate')?.value || ''} ${($('docTime')?.value || '09:00').slice(0, 5)}!` : '↩️ Đã chuyển bài về trạng thái Cần sửa (Bản nháp)');
         await loadData();
         const refreshed = (STATE.all_posts || STATE.posts || []).find(x => x.id === ACTIVE_DOC_ID);
         if (refreshed) populateSidePeek(refreshed);
@@ -8573,10 +8883,19 @@ const $ = id => document.getElementById(id);
         const chFull = ch ? ch.name : ((_PLAT_META[plat] || {}).label || plat.toUpperCase());
         const chText = ch ? _compactChannelName(ch.name, 38) : chFull;
         const platLabel = (_PLAT_META[plat] || {}).label || plat.toUpperCase();
+        const isDocOv = st !== 'posted' && (!dStr || `${dStr} ${(tStr || '09:00').slice(0, 5)}` <= getNowLocalSlotStr());
+        const schedControlHtml = st !== 'posted'
+          ? `<span class="peek-inline-dt-wrap ${isDocOv ? 'overdue' : ''}" data-tip="${isDocOv ? 'Lịch hẹn đã qua — chỉnh trực tiếp ngày & giờ đăng tại đây' : 'Chỉnh trực tiếp Ngày & Giờ đăng tự động'}">
+               <span style="font-size:11px;">${isDocOv ? '⚠️' : '⏰'}</span>
+               <input id="peekInlineDateInp" type="date" class="peek-inline-dt-inp" value="${esc(dStr)}" onchange="syncInlinePeekSchedule()">
+               <span style="color:#64748b;">·</span>
+               <input id="peekInlineTimeInp" type="time" class="peek-inline-dt-inp" value="${esc((tStr || '09:00').slice(0, 5))}" onchange="syncInlinePeekSchedule()">
+             </span>`
+          : (dStr ? `<span>⏰ ${esc(dStr)}${tStr ? ` · ${esc(tStr.slice(0, 5))}` : ''}</span>` : '');
         const metaParts = [
           `<strong style="color:var(--text);font-weight:600;" data-tip="${esc(chFull)}">${esc(chText)}</strong>`,
           `<span>${esc(platLabel)}</span>`,
-          dStr ? `<span>${esc(dStr)}${tStr ? ` · ${esc(tStr)}` : ''}</span>` : '',
+          schedControlHtml,
           `<span>${esc(pillarLabel)}</span>`,
           curPostObj.cluster_id ? `<span>Chùm #${esc(curPostObj.cluster_id)}</span>` : '',
         ].filter(Boolean);
@@ -8599,7 +8918,7 @@ const $ = id => document.getElementById(id);
         if (notes) lines.push(`<div><strong style="color:#fcd34d;">📌 Ghi chú duyệt:</strong> ${esc(notes)}</div>`);
         if (purl) lines.push(`<div><strong style="color:#6ee7b7;">🔗 Đã đăng tại:</strong> <a href="${esc(purl)}" target="_blank" style="color:#93c5fd;">${esc(purl)}</a></div>`);
         if (ACTIVE_DOC_ID && curPostObj.status !== 'posted') {
-          lines.push(`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;"><span style="font-size:11px;color:var(--text-dim);">Cần đổi ảnh Eagle hoặc chỉnh chữ? Ném mã bài sang Anti xử lý:</span><button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;color:#e9d5ff;" onclick="copyFixCommandForAnti('${esc(ACTIVE_DOC_ID)}', event)">🤖 Copy lệnh sửa ${esc(refTxt)}</button></div>`);
+          lines.push(`<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;flex-wrap:wrap;"><span style="font-size:11px;color:var(--text-dim);">Cần đổi ảnh Eagle, chỉnh chữ hoặc nhờ Anti xếp lại lịch:</span><div style="display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;color:#93c5fd;" onclick="copyAntiReschedulePrompt('${esc(ACTIVE_DOC_ID)}', event)">📅 Copy lệnh Anti đổi lịch</button><button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;color:#e9d5ff;" onclick="copyFixCommandForAnti('${esc(ACTIVE_DOC_ID)}', event)">🤖 Copy lệnh sửa ${esc(refTxt)}</button></div></div>`);
         }
         extraBox.style.display = lines.length ? 'flex' : 'none';
         extraBox.innerHTML = lines.join('');
@@ -12971,10 +13290,16 @@ ${mcpJson}
           method: 'POST',
           body: JSON.stringify({
             profile_id: targetProf,
-            only_review: true
+            only_review: true,
+            include_overdue: false,
           })
         });
-        toast(`✅ Đã phê duyệt ${r.approved_count} bài viết!`);
+        const skipCnt = Number(r.skipped_overdue_count || 0);
+        if (skipCnt > 0) {
+          toast(`✅ Đã duyệt ${r.approved_count} bài lịch mới · ⚠️ Giữ lại ${skipCnt} bài lịch cũ đã quá hạn (${(r.skipped_overdue_refs || []).slice(0, 4).join(', ')}) để đổi ngày trước!`);
+        } else {
+          toast(`✅ Đã phê duyệt ${r.approved_count} bài viết!`);
+        }
         loadData();
       } catch (e) { toast(e.message); }
     };

@@ -288,7 +288,7 @@ TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="hub_batch_approve_plan",
-        description="Phê duyệt nhanh bài viết đang ở trạng thái review (chờ duyệt) cho 1 ngày hoặc 1 tiệm trong 1 click.",
+        description="Phê duyệt nhanh bài viết đang ở trạng thái review (chờ duyệt) có lịch hẹn sắp tới (mặc định tự bỏ qua bài quá hạn lịch cũ để tránh đăng dồn cùng lúc, trừ khi đặt include_overdue=true).",
         input_schema={
             "type": "object",
             "properties": {
@@ -296,6 +296,54 @@ TOOLS: list[types.Tool] = [
                 "profile_id": {"type": "string", "description": "Tiệm cần duyệt (để trống = tất cả)"},
                 "cluster_id": {"type": "string", "description": "Mã chùm chủ đề cần duyệt đồng loạt (vd: KH-C01)"},
                 "only_review": {"type": "boolean", "description": "Chỉ duyệt bài review (true) hay cả draft (false)"},
+                "include_overdue": {"type": "boolean", "description": "Mặc định false (an toàn): bỏ qua bài đã quá ngày giờ hẹn cũ"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_reschedule_posts",
+        description=(
+            "Dời ngày/giờ đăng 1 bài hoặc tự động rải đều lịch cho cả lô bài (nhận mã '#KH-049' hoặc 'post_...'). "
+            "Hỗ trợ 2 chế độ: (1) Chỉnh đích danh qua `post_id` + `scheduled_date` + `scheduled_time` hoặc mảng `items`; "
+            "(2) Rải lịch tự động không trùng giờ (`post_ids` hoặc `only_overdue=true` + `profile_id`/`channel_id` + `start_date` + `time_slots=['11:30','19:30']`)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "Mã bài lẻ cần đổi lịch (vd: '#KH-131' hoặc 'post_...')"},
+                "scheduled_date": {"type": "string", "description": "Ngày đăng mới YYYY-MM-DD (cho bài lẻ)"},
+                "scheduled_time": {"type": "string", "description": "Giờ đăng mới HH:MM (cho bài lẻ, vd: '11:30', '19:30')"},
+                "items": {
+                    "type": "array",
+                    "description": "Danh sách đổi lịch cụ thể từng bài: [{post_id, scheduled_date, scheduled_time, status?}]",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "post_id": {"type": "string"},
+                            "scheduled_date": {"type": "string"},
+                            "scheduled_time": {"type": "string"},
+                            "status": {"type": "string", "enum": ["idea", "draft", "review", "approved"]},
+                        },
+                        "required": ["post_id"],
+                    },
+                },
+                "post_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Danh sách mã bài ('#KH-046', '#KH-049'...) để hệ thống tự rải đều vào các khung giờ trống",
+                },
+                "profile_id": {"type": "string", "description": "Mã dự án (vd: 'khai_hoan') khi dùng only_overdue=true"},
+                "channel_id": {"type": "string", "description": "Mã Page/Kênh cụ thể (tùy chọn) khi rải lịch bài quá hạn"},
+                "platform": {"type": "string", "enum": ["fb", "threads", "tiktok", "ig"], "description": "Nền tảng (tùy chọn)"},
+                "only_overdue": {"type": "boolean", "description": "Đặt true để tự gom toàn bộ bài chưa đăng bị quá hạn lịch cũ và rải sang ngày mới"},
+                "start_date": {"type": "string", "description": "Ngày bắt đầu rải lịch YYYY-MM-DD (bỏ trống = từ hôm nay/ngày mai)"},
+                "time_slots": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Các khung giờ đẹp mỗi ngày khi rải tự động (mặc định ['11:30', '19:30'])",
+                },
+                "also_approve": {"type": "boolean", "description": "Đặt true nếu người dùng yêu cầu dời lịch xong duyệt chờ đăng luôn"},
             },
             "additionalProperties": False,
         },
@@ -1514,8 +1562,34 @@ async def _dispatch_async(name: str, args: dict) -> object:
             profile_id=args.get("profile_id", ""),
             only_review=bool(args.get("only_review", True)),
             cluster_id=args.get("cluster_id", ""),
+            include_overdue=bool(args.get("include_overdue", False)),
         )
         await broadcast_event("posts_updated", res)
+        return res
+    if name == "hub_reschedule_posts":
+        mcp_u = _CURRENT_MCP_USER.get()
+        req_pid = str(args.get("profile_id") or "").strip()
+        if mcp_u and req_pid and not auth.can_access_profile(mcp_u, req_pid):
+            raise PermissionError("Bạn không có quyền chỉnh lịch Dự án này.")
+        also_app = bool(args.get("also_approve", False))
+        if also_app and mcp_u and not auth.can_approve_posts(mcp_u):
+            raise PermissionError("Tài khoản của bạn không có quyền tự chuyển bài sang Đã duyệt (chỉ chỉnh lịch).")
+        res = await asyncio.to_thread(
+            hub.reschedule_posts,
+            items=args.get("items") if isinstance(args.get("items"), list) else None,
+            post_id=str(args.get("post_id") or ""),
+            scheduled_date=str(args.get("scheduled_date") or ""),
+            scheduled_time=str(args.get("scheduled_time") or ""),
+            post_ids=[str(x) for x in args["post_ids"]] if isinstance(args.get("post_ids"), list) else None,
+            profile_id=req_pid,
+            channel_id=str(args.get("channel_id") or ""),
+            platform=str(args.get("platform") or ""),
+            only_overdue=bool(args.get("only_overdue", False)),
+            start_date=str(args.get("start_date") or ""),
+            time_slots=[str(x) for x in args["time_slots"]] if isinstance(args.get("time_slots"), list) else None,
+            also_approve=also_app,
+        )
+        await broadcast_event("posts_updated", {"rescheduled": res.get("updated_count", 0)})
         return res
     if name == "hub_duplicate_post":
         res = hub.duplicate_post(
@@ -2701,7 +2775,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "18.1"
+UI_BUILD_VERSION = "18.3"
 
 
 async def api_auth_login(request):
@@ -3233,27 +3307,82 @@ async def api_posts_batch_approve(request):
         req_cluster = str(body.get("cluster_id") or "").strip()
         if req_pid and not auth.can_access_profile(user, req_pid):
             return JSONResponse({"error": "Bạn không có quyền duyệt bài của Dự án này."}, status_code=403)
+        inc_ov = bool(body.get("include_overdue", False))
         if not req_pid and user["role"] not in ("admin", "manager"):
             allowed = [p["id"] for p in hub.list_profiles() if auth.can_access_profile(user, p["id"])]
             total = 0
+            skipped_ov = 0
+            skipped_refs: list[str] = []
             for pid in allowed:
                 sub = hub.batch_approve_posts(
                     date_str=body.get("date", ""),
                     profile_id=pid,
                     only_review=bool(body.get("only_review", True)),
                     cluster_id=req_cluster,
+                    include_overdue=inc_ov,
                 )
                 total += sub["approved_count"]
-            res = {"approved_count": total, "date": body.get("date", ""), "profile_id": ",".join(allowed), "cluster_id": req_cluster}
+                skipped_ov += int(sub.get("skipped_overdue_count") or 0)
+                skipped_refs.extend(sub.get("skipped_overdue_refs") or [])
+            res = {
+                "approved_count": total,
+                "skipped_overdue_count": skipped_ov,
+                "skipped_overdue_refs": skipped_refs[:15],
+                "date": body.get("date", ""),
+                "profile_id": ",".join(allowed),
+                "cluster_id": req_cluster,
+            }
         else:
             res = hub.batch_approve_posts(
                 date_str=body.get("date", ""),
                 profile_id=req_pid,
                 only_review=bool(body.get("only_review", True)),
                 cluster_id=req_cluster,
+                include_overdue=inc_ov,
             )
-        hub.log_activity(user["display_name"], "batch_approve", "post", req_pid or req_cluster or "all", f"Duyệt nhanh {res['approved_count']} bài", user_id=user["id"])
+        hub.log_activity(user["display_name"], "batch_approve", "post", req_pid or req_cluster or "all", f"Duyệt nhanh {res['approved_count']} bài (bỏ qua {res.get('skipped_overdue_count', 0)} quá hạn)", user_id=user["id"])
         await broadcast_event("posts_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_posts_reschedule(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        req_pid = str(body.get("profile_id") or "").strip()
+        if req_pid and not auth.can_access_profile(user, req_pid):
+            return JSONResponse({"error": "Bạn không có quyền chỉnh lịch Dự án này."}, status_code=403)
+        also_app = bool(body.get("also_approve", False))
+        if also_app and not auth.can_approve_posts(user):
+            return JSONResponse({"error": "Bạn không có quyền phê duyệt bài."}, status_code=403)
+        res = await asyncio.to_thread(
+            hub.reschedule_posts,
+            items=body.get("items") if isinstance(body.get("items"), list) else None,
+            post_id=str(body.get("post_id") or ""),
+            scheduled_date=str(body.get("scheduled_date") or ""),
+            scheduled_time=str(body.get("scheduled_time") or ""),
+            post_ids=[str(x) for x in body["post_ids"]] if isinstance(body.get("post_ids"), list) else None,
+            profile_id=req_pid,
+            channel_id=str(body.get("channel_id") or ""),
+            platform=str(body.get("platform") or ""),
+            only_overdue=bool(body.get("only_overdue", False)),
+            start_date=str(body.get("start_date") or ""),
+            time_slots=[str(x) for x in body["time_slots"]] if isinstance(body.get("time_slots"), list) else None,
+            also_approve=also_app,
+        )
+        hub.log_activity(
+            user["display_name"],
+            "reschedule_posts",
+            "post",
+            req_pid or str(body.get("post_id") or "batch"),
+            f"Cập nhật/rải lịch {res.get('updated_count', 0)} bài",
+            user_id=user["id"],
+        )
+        await broadcast_event("posts_updated", {"rescheduled": res.get("updated_count", 0)})
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -9149,6 +9278,7 @@ routes = [
     Route("/api/posts/batch", api_posts_batch_create, methods=["POST"]),
     Route("/api/posts/trash", api_posts_trash, methods=["GET"]),
     Route("/api/posts/batch-approve", api_posts_batch_approve, methods=["POST"]),
+    Route("/api/posts/reschedule", api_posts_reschedule, methods=["POST"]),
     Route("/api/posts/{post_id}/duplicate", api_post_duplicate, methods=["POST"]),
     Route("/api/posts/{post_id}/restore", api_post_restore, methods=["POST"]),
     Route("/api/posts/{post_id}/restore-revision", api_post_restore_revision, methods=["POST"]),

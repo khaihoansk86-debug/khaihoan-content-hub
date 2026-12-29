@@ -323,6 +323,7 @@ Sau khi reconnect/reload MCP, xác nhận đã thấy đầy đủ bộ tool Con
 2. **Sản xuất bài viết & Clone biến thể chống trùng lặp:**
    - \`hub_one_shot_fb_post\` — Đẩy bài Facebook hoàn chỉnh (Caption Hook \`<=125\` ký tự + \`first_comment\` chứa link + ảnh/video).
    - \`hub_clone_fb_post_variants\` — Nhân bản 1 bài gốc sang các Page khác kèm biến thể ảnh/video (Pillow crop lệch + micro-tone + 0 EXIF) và rải lịch lệch giờ.
+   - \`hub_reschedule_posts\` — Dời ngày/giờ đăng 1 bài (theo mã \`#KH-xxx\`) hoặc tự động rải đều lịch cho cả lô bài quá hạn sang các khung giờ trống (\`only_overdue=true\`, \`time_slots=['11:30','19:30']\`).
    - \`hub_one_shot_threads_post\` & \`hub_list_hot_threads\` — Soạn/lướt Hot Threads.
 3. **Upload ảnh thật & Phối hợp với Gemini Web / Hub:**
    - Ảnh/clip thật lấy từ kho Eagle trên máy qua \`gphotos-content-vision\`, upload lên Xeon bằng \`POST ${baseUrl}/api/media/upload\` (\`Authorization: Bearer ${rawToken}\`, field \`files\`) rồi gắn vào bài.
