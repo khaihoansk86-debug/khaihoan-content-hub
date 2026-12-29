@@ -433,47 +433,8 @@ def migrate_all_operation_from_notion(
             report["errors"].append(f"{db_key}: {exc}")
     report["shopee_work_products"] = sp_work_cnt
 
-    # 8. Bảng quản lý Campaign (Meta Ads) -> merge into remote_kv_config['ads_fb_board']
-    try:
-        rows = shopee_hub._notion_query_all(token, DEFAULT_NOTION_OPS_DBS["meta_campaigns"], max_pages=5)
-        with hub.get_db(db_path) as db:
-            kv = db.execute("SELECT value_json FROM remote_kv_config WHERE key='ads_fb_board'").fetchone()
-            board = json.loads(kv["value_json"]) if kv and kv["value_json"] else {
-                "tool_url": "http://192.168.1.113:8000/",
-                "columns": [
-                    {"id": "task", "name": "Nhiệm vụ / Bài FB", "type": "text"},
-                    {"id": "page", "name": "Page / Dự án", "type": "text"},
-                    {"id": "budget", "name": "Ngân sách / Ngày", "type": "text"},
-                    {"id": "status", "name": "Trạng thái", "type": "status"},
-                    {"id": "note", "name": "Ghi chú / Mục tiêu", "type": "text"},
-                ],
-                "rows": [],
-            }
-            existing_rows = [x for x in (board.get("rows") or []) if not str(x.get("id", "")).startswith("ntmeta_")]
-            meta_rows = []
-            for r in rows:
-                pr = r.get("properties", {})
-                cname = shopee_hub._nt_prop_text(pr, "Campaign")
-                if not cname:
-                    continue
-                cid_meta = shopee_hub._nt_prop_text(pr, "Campaign ID Meta")
-                open_url = shopee_hub._nt_prop_text(pr, "Mở phiếu")
-                meta_rows.append({
-                    "id": f"ntmeta_{r['id'].replace('-', '')}",
-                    "task": cname,
-                    "page": cid_meta or "Meta Ads",
-                    "budget": "",
-                    "status": "Đang chạy",
-                    "note": open_url,
-                })
-            board["rows"] = [*existing_rows, *meta_rows]
-            db.execute(
-                "INSERT INTO remote_kv_config(key, value_json, updated_at) VALUES('ads_fb_board', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
-                (json.dumps(board, ensure_ascii=False), _now()),
-            )
-            report["meta_ads_board"] = len(meta_rows)
-    except Exception as exc:
-        report["errors"].append(f"meta_campaigns: {exc}")
+    # 8. Legacy Notion meta_campaigns review webhook table skipped (Operation -> Ads Facebook now uses clean Notion-style Notes)
+    report["meta_ads_board"] = 0
 
     # 9. Danh sách chủ đề Research -> ops_campaigns(kind='research')
     try:

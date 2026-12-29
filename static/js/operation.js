@@ -7,7 +7,7 @@ let OPS_CAMP_Q = '';
 let KEYWORD_TOOL_URL = localStorage.getItem('kh_keyword_tool_url') || 'http://shopeepc:8080/';
 let ADS_BOARD_CACHE = null;
 let ADS_BOARD_EDIT_URL = false;
-let ADS_FB_VIEW_MODE = 'board'; // Default to 'board' (31 live rows in 0ms); 'tool' opens proxy iframe on click
+let ADS_FB_VIEW_MODE = 'notes'; // 'notes' (Notion-style Notes Table + Side Peek, 0ms) | 'tool' (LAN Ads Tool iframe)
 const DEFAULT_ADS_TOOL_URL = 'http://192.168.1.113:8000/';
 let _OPS_CACHE_LOADED = false;
 let _OPS_CACHE_TS = 0;
@@ -230,10 +230,10 @@ async function renderOperationHubView(skipFetch = false) {
     const profiles = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : (STATE.profiles || []);
     const pMap = Object.fromEntries(profiles.map(p => [p.id, p]));
 
-    if (OPS_SUBTAB === 'ads_fb') await ensureAdsBoardLoaded();
+    if (OPS_SUBTAB === 'ads_fb' && ADS_FB_VIEW_MODE === 'tool') await ensureAdsBoardLoaded();
     if (mySeq !== _OPS_REQ_SEQ || CURRENT_PAGE !== 'operation') return;
-    const adsBoardCount = (ADS_BOARD_CACHE && Array.isArray(ADS_BOARD_CACHE.rows)) ? ADS_BOARD_CACHE.rows.length : (st.ads_board_total || 0);
-    if ($('countOpsAdsFb')) $('countOpsAdsFb').textContent = String(adsBoardCount);
+    const adsNotesCount = Array.isArray(OPS_CACHE.ads_notes) ? OPS_CACHE.ads_notes.length : (st.ads_board_total || 0);
+    if ($('countOpsAdsFb')) $('countOpsAdsFb').textContent = String(adsNotesCount);
     const bodyHtml = OPS_SUBTAB === 'handoff'
       ? buildOpsHandoffHtml(pMap)
       : (OPS_SUBTAB === 'ads_fb'
@@ -287,6 +287,9 @@ async function renderOperationHubView(skipFetch = false) {
       </div>
     `;
     refreshIcons();
+    if (OPS_SUBTAB === 'ads_fb' && ADS_FB_VIEW_MODE !== 'tool' && typeof renderNotesWorkspace === 'function') {
+      renderNotesWorkspace('ops_ads', '', { initialNotes: OPS_CACHE.ads_notes || [], skipNetwork: Array.isArray(OPS_CACHE.ads_notes) });
+    }
     if (OPS_SUBTAB === 'shopee' && typeof renderShopeeHubPanel === 'function') {
       renderShopeeHubPanel(false);
     }
@@ -296,39 +299,51 @@ async function renderOperationHubView(skipFetch = false) {
 }
 
 function buildOpsAdsFbHtml() {
-  const board = ADS_BOARD_CACHE || { tool_url: DEFAULT_ADS_TOOL_URL, columns: [], rows: [] };
   const toolUrl = getAdsToolBaseUrl();
-  const cols = board.columns || [];
-  const rows = board.rows || [];
-  const cellStyle = 'width:100%;background:transparent;border:1px solid transparent;border-radius:4px;color:var(--text);font-size:12.5px;padding:6px 8px;outline:none;';
+  const notesCount = Array.isArray(OPS_CACHE.ads_notes) ? OPS_CACHE.ads_notes.length : (OPS_CACHE.stats?.ads_board_total || 0);
+  const isTool = ADS_FB_VIEW_MODE === 'tool';
 
   const topBar = `
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:9px;">
-      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <button type="button" class="btn-notion ${ADS_FB_VIEW_MODE === 'tool' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 10px;" onclick="ADS_FB_VIEW_MODE='tool';renderOperationHubView();">🚀 Giao diện Tool Ads</button>
-        <button type="button" class="btn-notion ${ADS_FB_VIEW_MODE === 'board' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 10px;" onclick="ADS_FB_VIEW_MODE='board';renderOperationHubView();">📋 Bảng giao việc (${rows.length})</button>
-        ${ADS_BOARD_EDIT_URL ? `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:240px;">
+        <button type="button" class="btn-notion ${!isTool ? 'primary' : ''}" style="font-size:12px;padding:5px 11px;" onclick="ADS_FB_VIEW_MODE='notes';renderOperationHubView(true);">
+          📝 Ghi chú Ads (<span id="opsAdsNotesCountChip">${notesCount}</span>)
+        </button>
+        <button type="button" class="btn-notion ${isTool ? 'primary' : ''}" style="font-size:12px;padding:5px 11px;" onclick="ADS_FB_VIEW_MODE='tool';renderOperationHubView(true);">
+          🚀 Giao diện Tool Ads
+        </button>
+        ${!isTool ? `
+          <input class="filter-select" style="min-width:210px;flex:1;max-width:340px;" placeholder="🔍 Tìm ghi chú, quy tắc, nhật ký camp..." oninput="if(typeof setOpsAdsNotesFilter==='function')setOpsAdsNotesFilter(this.value, null)">
+          <select class="filter-select" onchange="if(typeof setOpsAdsNotesFilter==='function')setOpsAdsNotesFilter(null, this.value)">
+            <option value="">Mọi phân loại</option>
+            <option value="note">📝 Ghi chú</option>
+            <option value="structure">📐 Cấu trúc</option>
+            <option value="checklist">☑️ Checklist</option>
+            <option value="sop">📘 Quy trình / SOP</option>
+          </select>
+        ` : (ADS_BOARD_EDIT_URL ? `
           <input id="adsToolUrlInput" style="background:#0d0f16;border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-size:12px;width:220px;" value="${esc(toolUrl)}">
           <button type="button" class="btn-notion primary" style="padding:4px 9px;font-size:11.5px;" onclick="saveAdsToolBaseUrl(document.getElementById('adsToolUrlInput').value)">Lưu</button>
           <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11.5px;" onclick="toggleAdsUrlEditor()">Hủy</button>
         ` : `
-          <span class="pill" style="font-size:10px;background:rgba(59,130,246,0.14);color:#93c5fd;border:1px solid rgba(59,130,246,0.3);">${esc(toolUrl)}</span>
+          <span class="pill" style="font-size:10.5px;background:rgba(59,130,246,0.14);color:#93c5fd;border:1px solid rgba(59,130,246,0.3);">${esc(toolUrl)}</span>
           <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;color:var(--text-dim);" onclick="toggleAdsUrlEditor()" title="Chỉnh IP/URL Tool Ads">✏️</button>
-        `}
+        `)}
       </div>
       <div style="display:flex;align-items:center;gap:6px;">
-        ${ADS_FB_VIEW_MODE === 'tool' ? `
+        ${isTool ? `
           <button type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="const f=$('adsToolIframe');if(f)f.src='/ext-tool/ads/?_t='+Date.now()">🔄 Tải lại</button>
           <a href="${esc(toolUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:11.5px;padding:4px 11px;">🚀 Mở tab riêng ↗</a>
         ` : `
-          <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="adsBoardAddColumn()">+ Thêm cột</button>
-          <button type="button" class="btn-notion primary" style="padding:4px 11px;font-size:11.5px;" onclick="adsBoardAddRow()">+ Thêm hàng</button>
+          <button type="button" class="btn-notion primary" style="padding:5px 12px;font-size:12px;" onclick="createWorkspaceNote('ops_ads')">
+            <i data-lucide="plus"></i> Tạo ghi chú mới
+          </button>
         `}
       </div>
     </div>
   `;
 
-  if (ADS_FB_VIEW_MODE === 'tool') {
+  if (isTool) {
     return `
       <div style="display:flex;flex-direction:column;gap:8px;width:100%;">
         ${topBar}
@@ -338,59 +353,9 @@ function buildOpsAdsFbHtml() {
   }
 
   return `
-    <div style="display:flex;flex-direction:column;gap:10px;">
+    <div style="display:flex;flex-direction:column;gap:12px;">
       ${topBar}
-      <div class="notion-table-wrap" style="overflow-x:auto;">
-        <table class="notion-table" style="border-collapse:collapse;">
-          <thead>
-            <tr>
-              <th style="width:36px;text-align:center;color:var(--text-dim);">#</th>
-              ${cols.map((col, ci) => `
-                <th style="min-width:${col.id === 'status' ? '125px' : '180px'};padding:6px 8px;">
-                  <div style="display:flex;align-items:center;gap:4px;">
-                    <input value="${esc(col.name)}" style="background:transparent;border:none;color:var(--text-muted);font-size:11px;font-weight:700;text-transform:uppercase;width:100%;outline:none;" onchange="adsBoardRenameCol(${ci}, this.value)">
-                    ${ci > 0 ? `<button type="button" onclick="adsBoardDeleteCol(${ci})" style="background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:12px;padding:0 3px;" title="Xóa cột">×</button>` : ''}
-                  </div>
-                </th>
-              `).join('')}
-              <th style="width:36px;"></th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows.map((r, ri) => `
-              <tr>
-                <td style="text-align:center;color:var(--text-dim);font-size:11.5px;">${ri + 1}</td>
-                ${cols.map(col => {
-                  const val = r[col.id] || '';
-                  if (col.type === 'status' || col.id === 'status') {
-                    return `
-                      <td style="padding:4px 6px;">
-                        <select style="background:#14161f;border:1px solid var(--border);border-radius:6px;color:var(--text);font-size:12px;padding:5px 7px;width:100%;" onchange="adsBoardUpdateCell(${ri},'${esc(col.id)}',this.value)">
-                          ${['Chờ chạy', 'Đang chạy', 'Tạm dừng', 'Xong'].map(st => `<option value="${st}" ${val === st ? 'selected' : ''}>${st}</option>`).join('')}
-                        </select>
-                      </td>
-                    `;
-                  }
-                  return `
-                    <td style="padding:2px 4px;">
-                      <input value="${esc(val)}" placeholder="Nhập nội dung..." style="${cellStyle}" onfocus="this.style.background='#14161f';this.style.borderColor='var(--border)'" onblur="this.style.background='transparent';this.style.borderColor='transparent'" onchange="adsBoardUpdateCell(${ri},'${esc(col.id)}',this.value)">
-                    </td>
-                  `;
-                }).join('')}
-                <td style="text-align:center;padding:3px 4px;">
-                  <button type="button" onclick="adsBoardDeleteRow(${ri})" style="background:none;border:none;color:var(--text-dim);cursor:pointer;font-size:12px;padding:2px 5px;" title="Xóa hàng">✕</button>
-                </td>
-              </tr>
-            `).join('') || `
-              <tr>
-                <td colspan="${cols.length + 2}" style="text-align:center;padding:26px;color:var(--text-dim);font-size:12.5px;">
-                  Bảng giao việc đang trống. Bấm <b>+ Thêm hàng</b> để bắt đầu giao việc.
-                </td>
-              </tr>
-            `}
-          </tbody>
-        </table>
-      </div>
+      <div id="opsAdsNotesMount"></div>
     </div>
   `;
 }

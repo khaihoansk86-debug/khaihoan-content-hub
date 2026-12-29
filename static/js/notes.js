@@ -7,6 +7,8 @@
     let NOTE_PEEK_WIDTH = Number(localStorage.getItem('kh_note_peek_w') || 780);
     let NOTES_CTX = { scope: 'personal', profileId: '' };
     let NOTE_VIEW_MODE = 'read'; // 'read' | 'edit'
+    let NOTES_FILTER_Q = '';
+    let NOTES_FILTER_CAT = '';
     const NOTE_CAT_LABELS = { note: '📝 Ghi chú', structure: '📐 Cấu trúc', checklist: '☑️ Checklist', sop: '📘 Quy trình / SOP' };
 
     function _renderNoteMarkdown(rawText) {
@@ -74,17 +76,53 @@
     let _NOTES_REQ_SEQ = 0;
     const _NOTES_MEM_CACHE = {};
 
+    function _getNotesMount() {
+      if (NOTES_CTX.scope === 'ops_ads' && $('opsAdsNotesMount')) return $('opsAdsNotesMount');
+      return $('dbViewMount');
+    }
+
+    function _syncOpsAdsNotesCount(list) {
+      if (NOTES_CTX.scope !== 'ops_ads') return;
+      const cnt = Array.isArray(list) ? list.length : 0;
+      if (typeof OPS_CACHE === 'object' && OPS_CACHE) {
+        OPS_CACHE.ads_notes = list;
+        if (OPS_CACHE.stats) OPS_CACHE.stats.ads_board_total = cnt;
+      }
+      if ($('countOpsAdsFb')) $('countOpsAdsFb').textContent = String(cnt);
+      if ($('opsAdsNotesCountChip')) $('opsAdsNotesCountChip').textContent = String(cnt);
+    }
+
     function _isStillOnNotesTab(scope, profileId) {
       if (scope === 'personal') return CURRENT_PAGE === 'private_notes';
+      if (scope === 'ops_ads') {
+        return CURRENT_PAGE === 'operation'
+          && typeof OPS_SUBTAB !== 'undefined' && OPS_SUBTAB === 'ads_fb'
+          && (typeof ADS_FB_VIEW_MODE === 'undefined' || ADS_FB_VIEW_MODE === 'notes');
+      }
       return SHOP_SUBTAB === 'shop_notes' && CURRENT_PAGE === (profileId || '');
     }
 
+    window.setOpsAdsNotesFilter = (qVal = null, catVal = null) => {
+      if (qVal !== null) NOTES_FILTER_Q = String(qVal || '');
+      if (catVal !== null) NOTES_FILTER_CAT = String(catVal || '');
+      const m = _getNotesMount();
+      if (m) drawNotesSplitUI(m);
+    };
+
     async function renderNotesWorkspace(scope, profileId, opts = {}) {
+      if (NOTES_CTX.scope !== scope || NOTES_CTX.profileId !== (profileId || '')) {
+        NOTES_FILTER_Q = '';
+        NOTES_FILTER_CAT = '';
+      }
       NOTES_CTX = { scope, profileId: profileId || '' };
-      const mount = $('dbViewMount');
+      const mount = _getNotesMount();
       if (!mount) return;
       const cacheKey = `${scope}:${profileId || ''}`;
       const mySeq = ++_NOTES_REQ_SEQ;
+
+      if (Array.isArray(opts.initialNotes) && !Array.isArray(_NOTES_MEM_CACHE[cacheKey])) {
+        _NOTES_MEM_CACHE[cacheKey] = opts.initialNotes;
+      }
 
       // Instant render from memory cache (0ms response, no laggy flash)
       if (Array.isArray(_NOTES_MEM_CACHE[cacheKey])) {
@@ -93,13 +131,18 @@
           ACTIVE_NOTE_ID = null;
           NOTE_PEEK_OPEN = false;
         }
+        _syncOpsAdsNotesCount(NOTES_CACHE);
         drawNotesSplitUI(mount);
       } else {
         mount.innerHTML = `<div style="padding:28px;text-align:center;color:var(--text-dim);font-size:13px;">Đang tải ghi chú...</div>`;
       }
 
+      if (opts.skipNetwork && Array.isArray(_NOTES_MEM_CACHE[cacheKey])) return;
+
       try {
-        const qs = scope === 'shop' ? `scope=shop&profile_id=${encodeURIComponent(profileId)}` : 'scope=personal';
+        const qs = scope === 'shop'
+          ? `scope=shop&profile_id=${encodeURIComponent(profileId)}`
+          : (scope === 'ops_ads' ? 'scope=ops_ads' : 'scope=personal');
         const res = await req('/api/notes?' + qs);
         // Guard against stale async response if user already switched tabs or triggered a newer load
         if (mySeq !== _NOTES_REQ_SEQ || !_isStillOnNotesTab(scope, profileId)) return;
@@ -109,18 +152,21 @@
         _NOTES_MEM_CACHE[cacheKey] = freshNotes;
         NOTES_CACHE = freshNotes;
         if (scope === 'personal' && $('countPersonalNotes')) $('countPersonalNotes').textContent = NOTES_CACHE.length;
+        _syncOpsAdsNotesCount(NOTES_CACHE);
         if (!NOTES_CACHE.some(n => n.id === ACTIVE_NOTE_ID)) {
           ACTIVE_NOTE_ID = null;
           NOTE_PEEK_OPEN = false;
         }
         // Only redraw if data changed or forced (avoids resetting scroll/focus)
-        if (opts.force || prevSig !== nextSig) {
-          drawNotesSplitUI(mount);
+        const targetMount = _getNotesMount();
+        if (targetMount && (opts.force || prevSig !== nextSig)) {
+          drawNotesSplitUI(targetMount);
         }
       } catch (e) {
         if (mySeq !== _NOTES_REQ_SEQ || !_isStillOnNotesTab(scope, profileId)) return;
-        if (!Array.isArray(_NOTES_MEM_CACHE[cacheKey])) {
-          mount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
+        const targetMount = _getNotesMount();
+        if (targetMount && !Array.isArray(_NOTES_MEM_CACHE[cacheKey])) {
+          targetMount.innerHTML = `<div style="padding:20px;color:#f87171;">${esc(e.message)}</div>`;
         }
       }
     }
@@ -131,40 +177,56 @@
     }
 
     function drawNotesSplitUI(mount) {
+      if (!mount) return;
       const active = NOTE_PEEK_OPEN ? (NOTES_CACHE.find(n => n.id === ACTIVE_NOTE_ID) || null) : null;
-      const badgeLabel = NOTES_CTX.scope === 'personal' ? '🔒 Riêng tư cá nhân' : '📁 Nội bộ Tiệm';
+      const isOpsAds = NOTES_CTX.scope === 'ops_ads';
+      const badgeLabel = NOTES_CTX.scope === 'personal'
+        ? '🔒 Riêng tư cá nhân'
+        : (isOpsAds ? '📝 Ghi chú Vận hành Ads' : '📁 Nội bộ Tiệm');
+      const footerShareLabel = NOTES_CTX.scope === 'personal'
+        ? '🔒 Chỉ duy nhất tài khoản của bạn thấy nội dung này'
+        : (isOpsAds ? '⚡ Ghi chú chung khu Vận hành Ads (Anti & đội ngũ đều đọc/sửa được)' : '👥 Chia sẻ cho nhân sự được phân quyền Tiệm này');
+      const qLow = (NOTES_FILTER_Q || '').trim().toLowerCase();
+      const visibleNotes = NOTES_CACHE.filter(n => {
+        if (NOTES_FILTER_CAT && n.category !== NOTES_FILTER_CAT) return false;
+        if (qLow && !(`${n.title || ''} ${n.content || ''}`).toLowerCase().includes(qLow)) return false;
+        return true;
+      });
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:14px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;">
-            <div style="display:flex;align-items:center;gap:10px;">
-              <span style="font-size:13px;font-weight:700;color:var(--text);">${badgeLabel}</span>
-              <span class="pill" style="font-size:11px;">${NOTES_CACHE.length} trang</span>
-              <span style="font-size:11.5px;color:var(--text-dim);">Bấm vào từng dòng để mở Side Peek đọc &amp; chỉnh sửa</span>
+          ${isOpsAds ? '' : `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span style="font-size:13px;font-weight:700;color:var(--text);">${badgeLabel}</span>
+                <span class="pill" style="font-size:11px;">${NOTES_CACHE.length} trang</span>
+                <span style="font-size:11.5px;color:var(--text-dim);">Bấm vào từng dòng để mở Side Peek đọc &amp; chỉnh sửa</span>
+              </div>
+              <button class="btn-notion primary" onclick="createWorkspaceNote()">
+                <i data-lucide="plus"></i> Tạo ghi chú / cấu trúc mới
+              </button>
             </div>
-            <button class="btn-notion primary" onclick="createWorkspaceNote()">
-              <i data-lucide="plus"></i> Tạo ghi chú / cấu trúc mới
-            </button>
-          </div>
+          `}
 
           <div class="notion-table-wrap">
             <table class="notion-table">
               <thead>
                 <tr>
-                  <th>Tiêu đề &amp; Tóm tắt</th>
-                  <th style="width:150px;">Phân loại</th>
+                  <th>Trang ghi chú &amp; Tóm tắt</th>
+                  <th style="width:155px;">Phân loại</th>
                   <th style="width:130px;">Cập nhật</th>
-                  <th style="width:170px;text-align:right;">Thao tác</th>
+                  <th style="width:150px;text-align:right;">Thao tác</th>
                 </tr>
               </thead>
               <tbody>
-                ${NOTES_CACHE.map(n => `
+                ${visibleNotes.map(n => `
                   <tr style="cursor:pointer;" onclick="selectWorkspaceNote('${n.id}')">
                     <td>
-                      <div style="display:flex;align-items:center;gap:6px;">
-                        <strong style="font-size:13.5px;color:#f8fafc;">${n.is_pinned ? '📌 ' : ''}${esc(n.title)}</strong>
+                      <div style="display:flex;align-items:center;gap:7px;">
+                        <span style="font-size:14px;">${n.is_pinned ? '📌' : '📄'}</span>
+                        <strong style="font-size:13.5px;color:#f8fafc;">${esc(n.title)}</strong>
                       </div>
-                      <div style="font-size:11.5px;color:var(--text-dim);margin-top:3px;">${esc(_notePreviewSnippet(n.content) || 'Chưa có nội dung')}</div>
+                      <div style="font-size:11.5px;color:var(--text-dim);margin-top:3px;padding-left:21px;">${esc(_notePreviewSnippet(n.content) || 'Chưa có nội dung — bấm để viết...')}</div>
                     </td>
                     <td><span class="pill" style="font-size:11px;">${NOTE_CAT_LABELS[n.category] || n.category}</span></td>
                     <td style="font-size:11.5px;color:var(--text-muted);">${esc((n.updated_at || '').slice(5, 16).replace('T', ' '))}</td>
@@ -178,7 +240,7 @@
                 `).join('') || `
                   <tr>
                     <td colspan="4" style="text-align:center;padding:42px 20px;color:var(--text-muted);">
-                      Chưa có ghi chú nào. Bấm <b>+ Tạo ghi chú / cấu trúc mới</b> để bắt đầu.
+                      ${NOTES_CACHE.length ? 'Không có ghi chú nào khớp bộ lọc.' : 'Chưa có ghi chú nào. Bấm <b>+ Tạo ghi chú mới</b> để bắt đầu.'}
                     </td>
                   </tr>
                 `}
@@ -220,7 +282,7 @@
               `}
 
               <div style="display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--text-dim);padding-top:4px;border-top:1px solid var(--border-subtle);">
-                <span>${NOTES_CTX.scope === 'personal' ? '🔒 Chỉ duy nhất tài khoản của bạn thấy nội dung này' : '👥 Chia sẻ cho nhân sự được phân quyền Tiệm này'}</span>
+                <span>${footerShareLabel}</span>
                 <span id="noteSaveStatus" style="color:var(--tag-green);">● Đã lưu</span>
               </div>
             </aside>
@@ -232,19 +294,19 @@
 
     window.setNoteViewMode = mode => {
       NOTE_VIEW_MODE = mode === 'edit' ? 'edit' : 'read';
-      drawNotesSplitUI($('dbViewMount'));
+      drawNotesSplitUI(_getNotesMount());
       if (NOTE_VIEW_MODE === 'edit') setTimeout(() => $('noteContentTextarea')?.focus(), 30);
     };
 
     window.closeNoteSidePeek = () => {
       NOTE_PEEK_OPEN = false;
       NOTE_PEEK_FULLSCREEN = false;
-      drawNotesSplitUI($('dbViewMount'));
+      drawNotesSplitUI(_getNotesMount());
     };
 
     window.toggleNotePeekFullscreen = () => {
       NOTE_PEEK_FULLSCREEN = !NOTE_PEEK_FULLSCREEN;
-      drawNotesSplitUI($('dbViewMount'));
+      drawNotesSplitUI(_getNotesMount());
     };
 
     window.startNotePeekResize = ev => {
@@ -273,25 +335,32 @@
       NOTE_PEEK_OPEN = true;
       const picked = NOTES_CACHE.find(n => n.id === nid);
       NOTE_VIEW_MODE = (picked && String(picked.content || '').trim()) ? 'read' : 'edit';
-      drawNotesSplitUI($('dbViewMount'));
+      drawNotesSplitUI(_getNotesMount());
     };
 
-    window.createWorkspaceNote = async () => {
+    window.createWorkspaceNote = async (scopeOverride = '') => {
+      if (scopeOverride) {
+        NOTES_CTX = { scope: scopeOverride, profileId: '' };
+      }
       try {
         const created = await req('/api/notes', {
           method: 'POST',
           body: JSON.stringify({
             scope: NOTES_CTX.scope,
             profile_id: NOTES_CTX.profileId,
-            title: 'Trang ghi chú mới',
-            category: 'structure',
+            title: NOTES_CTX.scope === 'ops_ads' ? 'Ghi chú Ads mới' : 'Trang ghi chú mới',
+            category: NOTES_CTX.scope === 'ops_ads' ? 'note' : 'structure',
             content: '',
           }),
         });
+        const cacheKey = `${NOTES_CTX.scope}:${NOTES_CTX.profileId || ''}`;
+        _NOTES_MEM_CACHE[cacheKey] = [created, ...(Array.isArray(_NOTES_MEM_CACHE[cacheKey]) ? _NOTES_MEM_CACHE[cacheKey] : [])];
+        NOTES_CACHE = _NOTES_MEM_CACHE[cacheKey];
+        _syncOpsAdsNotesCount(NOTES_CACHE);
         ACTIVE_NOTE_ID = created.id;
         NOTE_PEEK_OPEN = true;
         NOTE_VIEW_MODE = 'edit';
-        await renderNotesWorkspace(NOTES_CTX.scope, NOTES_CTX.profileId);
+        drawNotesSplitUI(_getNotesMount());
         setTimeout(() => $('noteTitleInput')?.select(), 40);
       } catch (e) { toast(e.message); }
     };
@@ -322,6 +391,9 @@
           }),
         });
         Object.assign(cur, updated);
+        const cacheKey = `${NOTES_CTX.scope}:${NOTES_CTX.profileId || ''}`;
+        _NOTES_MEM_CACHE[cacheKey] = NOTES_CACHE;
+        _syncOpsAdsNotesCount(NOTES_CACHE);
         const st = $('noteSaveStatus');
         if (st) st.textContent = '● Đã tự động lưu';
       } catch (e) { toast(e.message); }

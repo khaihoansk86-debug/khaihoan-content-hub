@@ -220,6 +220,7 @@ const $ = id => document.getElementById(id);
         opts.fromSse && (
           CURRENT_PAGE === 'private_notes' ||
           SHOP_SUBTAB === 'shop_notes' ||
+          (CURRENT_PAGE === 'operation' && typeof OPS_SUBTAB !== 'undefined' && OPS_SUBTAB === 'ads_fb') ||
           (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN)
         )
       );
@@ -313,6 +314,7 @@ const $ = id => document.getElementById(id);
       es.addEventListener('dev_updated', () => scheduleSseReload(1200));
       es.addEventListener('operation_updated', () => {
         if (typeof invalidateOpsCache === 'function') invalidateOpsCache();
+        if (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN) return;
         if (CURRENT_USER && CURRENT_PAGE === 'operation') renderOperationHubView(false);
         if (CURRENT_USER && CURRENT_PAGE === 'shopee' && typeof renderShopeeWorkspaceView === 'function') renderShopeeWorkspaceView();
       });
@@ -332,6 +334,8 @@ const $ = id => document.getElementById(id);
           renderNotesWorkspace('shop', CURRENT_PAGE);
         } else if (CURRENT_PAGE === 'private_notes' && typeof renderNotesWorkspace === 'function') {
           renderNotesWorkspace('personal', '');
+        } else if (CURRENT_PAGE === 'operation' && typeof OPS_SUBTAB !== 'undefined' && OPS_SUBTAB === 'ads_fb' && typeof renderNotesWorkspace === 'function') {
+          renderNotesWorkspace('ops_ads', '');
         }
       });
       es.addEventListener('comment_created', ev => {

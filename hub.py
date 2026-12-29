@@ -3662,8 +3662,8 @@ def upsert_note(
     note_id: str = "",
     db_path: Path = DB_PATH,
 ) -> dict[str, Any]:
-    if scope not in ("personal", "shop"):
-        raise ValueError("scope phải là 'personal' hoặc 'shop'")
+    if scope not in ("personal", "shop", "ops_ads"):
+        raise ValueError("scope phải là 'personal', 'shop' hoặc 'ops_ads'")
     if scope == "shop" and not profile_id:
         raise ValueError("Ghi chú Tiệm cần có profile_id")
     cat = category if category in VALID_NOTE_CATEGORIES else "note"
@@ -8490,72 +8490,17 @@ def promote_fb_post_to_ads_handoff(
         db_path=db_path,
     )
 
-    # Sync directly into `ads_fb_board` in remote_kv_config
-    default_cols = [
-        {"id": "task", "name": "Nhiệm vụ / Bài FB", "type": "text"},
-        {"id": "page", "name": "Page / Dự án", "type": "text"},
-        {"id": "budget", "name": "Ngân sách / Ngày", "type": "text"},
-        {"id": "status", "name": "Trạng thái", "type": "status"},
-        {"id": "note", "name": "Ghi chú / Mục tiêu & Link", "type": "text"},
-    ]
-    now_iso = _now()
-    with get_db(db_path) as db:
-        row = db.execute("SELECT value_json FROM remote_kv_config WHERE key='ads_fb_board'").fetchone()
-        board: dict[str, Any] = {}
-        if row and row["value_json"]:
-            try:
-                board = json.loads(row["value_json"])
-            except Exception:
-                board = {}
-        if not isinstance(board, dict):
-            board = {}
-        board.setdefault("tool_url", "http://192.168.1.113:8000/")
-        if not board.get("columns"):
-            board["columns"] = default_cols
-        rows_list = list(board.get("rows") or [])
-
-        ref_lbl = f"#{post.get('ref_code')} " if post.get("ref_code") else ""
-        task_str = f"{ref_lbl}{(post.get('title') or post.get('caption') or 'Bài Facebook')[:85]}"
-        note_str = f"{obj} · {perf_tag}"
-        if post.get("post_url"):
-            note_str += f" · {post['post_url']}"
-        elif fb_pid:
-            note_str += f" · PostID:{fb_pid}"
-
-        existing_r = next((r for r in rows_list if isinstance(r, dict) and r.get("post_id") == post["id"]), None)
-        if existing_r:
-            existing_r["task"] = task_str
-            existing_r["page"] = ch_name
-            existing_r["budget"] = existing_r.get("budget") or budget_hint
-            existing_r["note"] = note_str
-        else:
-            rows_list.insert(0, {
-                "id": f"ar_{int(time.time()*1000)}",
-                "post_id": post["id"],
-                "fb_post_id": fb_pid,
-                "task": task_str,
-                "page": ch_name,
-                "budget": budget_hint,
-                "status": "Chờ chạy",
-                "note": note_str,
-            })
-        board["rows"] = rows_list
-        db.execute(
-            "INSERT INTO remote_kv_config(key, value_json, updated_at) VALUES('ads_fb_board', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
-            (json.dumps(board, ensure_ascii=False), now_iso),
-        )
-
     create_hub_notification(
         category="ads_handoff",
         severity="priority",
-        title=f"🚀 Đã đẩy bài {post.get('ref_code') or ''} sang hàng đợi Vít Ads Facebook",
+        title=f"🚀 Đã đẩy bài {post.get('ref_code') or ''} sang Bài chạy Ads & Seeding",
         body=f"[{ch_name}] {perf_tag} — {budget_hint}",
         profile_id=post["profile_id"],
         link_url=post.get("post_url") or "",
         meta={"post_id": post["id"], "fb_post_id": fb_pid},
         db_path=db_path,
     )
-    return {"ok": True, "post": updated_post, "ads_board_rows": len(rows_list)}
+    return {"ok": True, "post": updated_post}
 
 
 def check_facebook_inbox_sla_via_graph_api(
@@ -10771,9 +10716,8 @@ def get_ops_summary_stats(db_path: Path = DB_PATH) -> dict[str, int]:
         ).fetchone()
         ads_board_total = 0
         try:
-            ab_row = db.execute("SELECT value_json FROM remote_kv_config WHERE key='ads_fb_board'").fetchone()
-            if ab_row and ab_row["value_json"]:
-                ads_board_total = len(json.loads(ab_row["value_json"]).get("rows") or [])
+            an_row = db.execute("SELECT COUNT(*) AS c FROM workspace_notes WHERE scope = 'ops_ads'").fetchone()
+            ads_board_total = int(an_row["c"] or 0) if an_row else 0
         except Exception:
             ads_board_total = 0
         campaigns_total = 0
