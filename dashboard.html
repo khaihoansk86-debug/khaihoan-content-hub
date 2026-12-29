@@ -379,7 +379,7 @@
         <button id="btnBatchApproveTop" class="btn-notion" style="display:none;color:var(--tag-yellow);white-space:nowrap;" onclick="batchApproveCurrentView()">
           <i data-lucide="check-check"></i> Duyệt tuần
         </button>
-        <button id="btnNewDocTop" class="btn-notion primary" style="white-space:nowrap;" onclick="openMetaComposerModal()">
+        <button id="btnNewDocTop" class="btn-notion primary" style="display:none;white-space:nowrap;" onclick="openMetaComposerModal()">
           <i data-lucide="plus"></i> Bài mới
         </button>
         <button id="btnConnectGitTop" class="btn-notion" style="display:none;" onclick="if(typeof openConnectGitModal==='function') openConnectGitModal()">
@@ -885,8 +885,8 @@
             <i data-lucide="plus" style="width:16px;height:16px;"></i>
           </div>
           <div>
-            <strong style="font-size:15px;color:#f8fafc;display:block;line-height:1.25;">Bài mới</strong>
-            <span style="font-size:11.5px;color:#94a3b8;">Tải ảnh hoặc clip .MP4/.MOV (tới 500MB) · Xem trước trực tiếp trên Điện thoại &amp; Máy tính</span>
+            <strong id="mbsModalHeaderTitle" style="font-size:15px;color:#f8fafc;display:block;line-height:1.25;">Bài mới</strong>
+            <span id="mbsModalHeaderSub" style="font-size:11.5px;color:#94a3b8;">Chọn một hoặc nhiều Page trong dự án · Tải ảnh hoặc clip .MP4/.MOV (tới 500MB) · Xem trước ĐT &amp; Máy tính</span>
           </div>
         </div>
         <button type="button" class="btn-notion" style="padding:5px 10px;" onclick="closeMetaComposerModal()">✕ Đóng</button>
@@ -2524,7 +2524,7 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=16.7"></script>
+  <script src="/static/js/core_content.js?v=16.8"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=11.5"></script>
   <script src="/static/js/operation.js?v=14.3"></script>

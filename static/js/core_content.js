@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '16.7';
+    const HUB_CLIENT_UI_BUILD = '16.8';
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -807,9 +807,11 @@ const $ = id => document.getElementById(id);
       if ($('sidebarSupportSection')) $('sidebarSupportSection').style.display = (pillar === 'admin' || (!canContent && pillar === 'private_notes')) ? 'block' : 'none';
 
       // Contextual Topbar Right Action Buttons
+      const nonShopPagesForBtn = ['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'];
+      const isInActiveProject = Boolean(CURRENT_PAGE && !nonShopPagesForBtn.includes(CURRENT_PAGE) && (STATE.profiles || []).some(p => p.id === CURRENT_PAGE));
       const canApprove = CURRENT_USER && ['admin', 'manager', 'content'].includes(CURRENT_USER.role) && canContent;
       if ($('btnBatchApproveTop')) $('btnBatchApproveTop').style.display = (pillar === 'content' && canApprove && reviewCount > 0) ? 'inline-flex' : 'none';
-      if ($('btnNewDocTop')) $('btnNewDocTop').style.display = (pillar === 'content' && canContent) ? 'inline-flex' : 'none';
+      if ($('btnNewDocTop')) $('btnNewDocTop').style.display = (pillar === 'content' && canContent && isInActiveProject) ? 'inline-flex' : 'none';
       if ($('btnNewItTaskTop')) $('btnNewItTaskTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
       if ($('btnConnectGitTop')) $('btnConnectGitTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
       if ($('btnNewOpsProdTop')) $('btnNewOpsProdTop').style.display = pillar === 'operation' ? 'inline-flex' : 'none';
@@ -1111,7 +1113,11 @@ const $ = id => document.getElementById(id);
     function renderCurrentPage() {
       const all = STATE.all_posts || STATE.posts || [];
       let posts = all;
-      const isShop = !['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'].includes(CURRENT_PAGE);
+      const isShop = !['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'].includes(CURRENT_PAGE)
+        && (STATE.profiles || []).some(x => x.id === CURRENT_PAGE);
+      if ($('btnNewDocTop')) {
+        $('btnNewDocTop').style.display = (hasTab('content') && isShop) ? 'inline-flex' : 'none';
+      }
 
       $('shopSubTabsWrap').style.display = isShop ? 'flex' : 'none';
       if (isShop) {
@@ -2568,9 +2574,6 @@ const $ = id => document.getElementById(id);
               <button type="button" class="btn-notion primary" style="flex:1;justify-content:center;padding:7px 10px;font-size:12px;" onclick="selectShopPage('${esc(m.pr.id)}')">
                 📂 Mở Kế hoạch Dự án
               </button>
-              <button type="button" class="btn-notion" style="padding:7px 10px;font-size:11.5px;" onclick="createNewPostForShop('${esc(m.pr.id)}')">
-                + Bài mới
-              </button>
             </div>
           </div>
         `;
@@ -2682,25 +2685,9 @@ const $ = id => document.getElementById(id);
       `;
     }
 
-    window.createNewPostForShopDate = async (pid, dateStr) => {
-      try {
-        const newDoc = await req('/api/posts', {
-          method: 'POST',
-          body: JSON.stringify({
-            profile_id: pid,
-            platform: 'fb',
-            title: '',
-            caption: '',
-            pillar: 'knowledge',
-            scheduled_date: dateStr,
-            scheduled_time: '09:00',
-            status: 'draft',
-            owner_agent: 'human',
-          }),
-        });
-        await loadData();
-        openSidePeek(newDoc.id);
-      } catch (e) { toast(e.message); }
+    window.createNewPostForShopDate = (pid, dateStr) => {
+      if (pid && CURRENT_PAGE !== pid) selectShopPage(pid);
+      openMetaComposerModal(pid, '', '', 'post', dateStr);
     };
 
     // -----------------------------------------------------------------
@@ -11493,9 +11480,13 @@ ${mcpJson}
         if (typeof promptAddShop === 'function') promptAddShop();
         return;
       }
-      const nonShopPages = ['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      const nonShopPages = ['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'];
       const ctxProfId = presetProfId || (!nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : '');
-      const prof = profiles.find(p => p.id === ctxProfId) || profiles[0];
+      const prof = profiles.find(p => p.id === ctxProfId);
+      if (!prof) {
+        toast('Hãy bấm vào một Dự án trước để tạo bài mới cho các Page trong dự án đó!');
+        return;
+      }
       const allChs = (prof.channels || []).filter(c => c.active !== false);
 
       let targetPlat = presetPlat || '';
@@ -11811,8 +11802,10 @@ ${mcpJson}
     function _renderMetaComposerModal() {
       const body = $('metaComposerBody');
       if (!body) return;
-      const profiles = STATE.profiles || [];
       const prof = _getMbsActiveProfile();
+      if ($('mbsModalHeaderTitle')) {
+        $('mbsModalHeaderTitle').textContent = prof ? `Bài mới · ${prof.name}` : 'Bài mới';
+      }
       const allChs = (prof?.channels || []).filter(c => c.active !== false);
       const selChs = _getMbsSelectedChannels();
       const fbChs = allChs.filter(c => c.platform === 'fb');
@@ -11882,17 +11875,15 @@ ${mcpJson}
       body.innerHTML = `
         <!-- LEFT PANE: META BUSINESS COMPOSER CONTROLS -->
         <div class="mbs-col-left">
-          <!-- 1. CHỌN DỰ ÁN & PAGE ĐÍCH (HỖ TRỢ ĐĂNG ĐỒNG LOẠT NHIỀU FANPAGE) -->
+          <!-- 1. CHỌN PAGE ĐÍCH TRONG DỰ ÁN HIỆN TẠI (HỖ TRỢ ĐĂNG ĐỒNG LOẠT NHIỀU PAGE) -->
           <div class="mbs-section-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <span style="font-size:12px;font-weight:700;color:#93c5fd;text-transform:uppercase;letter-spacing:0.03em;">1. Đăng lên Page / Kênh</span>
-              <div style="display:flex;align-items:center;gap:7px;">
-                ${profiles.length > 1 ? `
-                  <select class="filter-select" style="padding:4px 8px;font-size:12px;" onchange="mbsChangeProfile(this.value)">
-                    ${profiles.map(p => `<option value="${esc(p.id)}" ${p.id === prof?.id ? 'selected' : ''}>📁 ${esc(p.name)}</option>`).join('')}
-                  </select>
-                ` : `<span style="font-size:12px;color:#94a3b8;">📁 ${esc(prof?.name || '')}</span>`}
-                ${fbChs.length > 1 ? `<button type="button" class="fb-card-btn" style="padding:3px 8px;font-size:11px;" onclick="mbsSelectAllFbPages()">Chọn tất cả ${fbChs.length} Fanpage</button>` : ''}
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span style="font-size:12px;font-weight:700;color:#93c5fd;text-transform:uppercase;letter-spacing:0.03em;">1. Chọn Page / Kênh đăng</span>
+                <span style="font-size:11.5px;padding:2px 8px;border-radius:6px;background:rgba(59,130,246,0.14);color:#bfdbfe;font-weight:600;">📁 ${esc(prof?.name || '')}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${fbChs.length > 1 ? `<button type="button" class="fb-card-btn" style="padding:3px 9px;font-size:11px;" onclick="mbsSelectAllFbPages()">${fbChs.every(c => MBS_COMPOSER_STATE.selectedChannelIds.includes(c.id)) ? 'Bỏ chọn bớt Fanpage' : `Chọn tất cả ${fbChs.length} Fanpage`}</button>` : ''}
               </div>
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;">
