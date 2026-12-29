@@ -130,6 +130,9 @@ async function renderShopeeHubPanel(forceNetwork = false) {
     }
     const st = SHOPEE_CACHE.stats || {};
     _syncShopeeSidebarState();
+    if (typeof applyOpsCanvasLayout === 'function') {
+      applyOpsCanvasLayout(SHOPEE_TAB === 'keyword_tool');
+    }
 
     let bodyHtml = '';
     if (SHOPEE_TAB === 'products') bodyHtml = buildShopeeMasterProductsHtml();

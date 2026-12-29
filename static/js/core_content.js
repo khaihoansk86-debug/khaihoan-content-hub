@@ -1162,6 +1162,9 @@ const $ = id => document.getElementById(id);
     };
 
     function renderCurrentPage() {
+      if (typeof applyOpsCanvasLayout === 'function' && CURRENT_PAGE !== 'operation' && CURRENT_PAGE !== 'shopee') {
+        applyOpsCanvasLayout(false);
+      }
       const all = STATE.all_posts || STATE.posts || [];
       let posts = all;
       const isShop = !['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'].includes(CURRENT_PAGE)

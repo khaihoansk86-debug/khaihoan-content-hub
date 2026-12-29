@@ -250,9 +250,43 @@ async function renderOperationHubView(skipFetch = false) {
             ? buildOpsCampaignsHtml()
             : (OPS_SUBTAB === 'keyword_tool' ? buildOpsKeywordToolHtml() : buildOpsProductsHtml()))));
 
+window.applyOpsCanvasLayout = (isToolEmbed = false) => {
+  const docCont = document.querySelector('.doc-container');
+  const bc = document.querySelector('.doc-breadcrumb-line');
+  const ph = document.querySelector('.page-header-row');
+  if (!docCont) return;
+  const inOps = typeof CURRENT_PAGE !== 'undefined' && (CURRENT_PAGE === 'operation' || CURRENT_PAGE === 'shopee');
+  if (!inOps) {
+    docCont.style.maxWidth = '';
+    docCont.style.margin = '';
+    docCont.style.padding = '';
+    docCont.style.gap = '';
+    docCont.style.overflow = '';
+    if (bc) bc.style.display = '';
+    if (ph) ph.style.display = '';
+    return;
+  }
+  docCont.style.maxWidth = 'none';
+  docCont.style.margin = '0';
+  if (isToolEmbed) {
+    docCont.style.padding = '8px 10px 8px';
+    docCont.style.gap = '6px';
+    docCont.style.overflow = 'hidden';
+    if (bc) bc.style.display = 'none';
+    if (ph) ph.style.display = 'none';
+  } else {
+    docCont.style.padding = '16px 20px 36px';
+    docCont.style.gap = '12px';
+    docCont.style.overflow = '';
+    if (bc) bc.style.display = '';
+    if (ph) ph.style.display = '';
+  }
+};
+
     const isFullWidthTab = OPS_SUBTAB === 'keyword_tool'
       || (OPS_SUBTAB === 'ads_fb' && ADS_FB_VIEW_MODE === 'tool')
       || (OPS_SUBTAB === 'shopee' && typeof SHOPEE_TAB !== 'undefined' && SHOPEE_TAB === 'keyword_tool');
+    window.applyOpsCanvasLayout(isFullWidthTab);
     const syncInfo = OPS_FILTERS.channel === 'web_pharma'
       ? (OPS_CACHE.web_pharma_sync || {})
       : (OPS_CACHE.web_derma_sync || {});
@@ -270,7 +304,7 @@ async function renderOperationHubView(skipFetch = false) {
       },
     }[OPS_SUBTAB];
     mount.innerHTML = `
-      <div class="home-wrap" style="${isFullWidthTab ? 'max-width:none;width:100%;padding:4px 6px;gap:8px;margin:0;' : ''}">
+      <div class="home-wrap" style="${isFullWidthTab ? 'max-width:none;width:100%;padding:0;gap:6px;margin:0;' : ''}">
         ${secMeta ? `
           <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
             <div style="display:flex;align-items:center;gap:9px;">
@@ -351,9 +385,9 @@ function buildOpsAdsFbHtml() {
 
   if (isTool) {
     return `
-      <div style="display:flex;flex-direction:column;gap:8px;width:100%;">
+      <div style="display:flex;flex-direction:column;gap:6px;width:100%;">
         ${topBar}
-        <iframe id="adsToolIframe" src="/ext-tool/ads/" style="width:100%;height:calc(100vh - 155px);min-height:680px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
+        <iframe id="adsToolIframe" src="/ext-tool/ads/" style="width:100%;height:calc(100vh - 108px);min-height:640px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
       </div>
     `;
   }
@@ -477,7 +511,7 @@ window.toggleKeywordToolFullscreen = () => {
     wrap.style.padding = KEYWORD_TOOL_FULLSCREEN ? '10px 14px' : '0';
   }
   if (frame) {
-    frame.style.height = KEYWORD_TOOL_FULLSCREEN ? 'calc(100vh - 58px)' : 'calc(100vh - 165px)';
+    frame.style.height = KEYWORD_TOOL_FULLSCREEN ? 'calc(100vh - 58px)' : 'calc(100vh - 108px)';
   }
   if (btn) btn.textContent = KEYWORD_TOOL_FULLSCREEN ? '◫ Thu gọn' : '⛶ Toàn màn hình';
 };
@@ -502,7 +536,7 @@ function buildOpsKeywordToolHtml() {
         </div>
       </div>
 
-      <iframe id="kwToolIframe" src="${embedSrc}" style="width:100%;height:calc(100vh - 165px);min-height:680px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
+      <iframe id="kwToolIframe" src="${embedSrc}" style="width:100%;height:calc(100vh - 108px);min-height:640px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
     </div>
   `;
 }
