@@ -17,6 +17,7 @@ import html
 import io
 import json
 import os
+import socket
 import urllib.parse
 import zipfile
 from pathlib import Path
@@ -6669,7 +6670,7 @@ async def api_post_media_revert(request):
 
 
 _DEFAULT_ADS_FB_BOARD = {
-    "tool_url": "http://192.168.1.113:8000/",
+    "tool_url": "http://192.168.1.140:8897/",
     "columns": [
         {"id": "task", "name": "Nhiệm vụ / Bài FB", "type": "text"},
         {"id": "page", "name": "Page / Dự án", "type": "text"},
@@ -6679,6 +6680,8 @@ _DEFAULT_ADS_FB_BOARD = {
     ],
     "rows": [],
 }
+
+_STALE_ADS_TOOL_URLS = {"http://192.168.1.113:8000", "http://192.168.1.3:8000"}
 
 
 async def api_operation_ads_board_get(request):
@@ -6691,7 +6694,10 @@ async def api_operation_ads_board_get(request):
         try:
             data = json.loads(row["value_json"])
             if isinstance(data, dict):
-                return JSONResponse({"board": {**_DEFAULT_ADS_FB_BOARD, **data}, "updated_at": row["updated_at"]})
+                merged = {**_DEFAULT_ADS_FB_BOARD, **data}
+                if str(merged.get("tool_url") or "").strip().rstrip("/") in _STALE_ADS_TOOL_URLS:
+                    merged["tool_url"] = _DEFAULT_ADS_FB_BOARD["tool_url"]
+                return JSONResponse({"board": merged, "updated_at": row["updated_at"]})
         except Exception:
             pass
     return JSONResponse({"board": dict(_DEFAULT_ADS_FB_BOARD), "updated_at": ""})
@@ -7671,6 +7677,37 @@ async def api_local_stub(request):
     return JSONResponse({"ok": False, "found": False, "profiles": [], "local_agent": False})
 
 
+def _build_ext_tool_api_bridge_script(prefix: str) -> str:
+    """Client-side fetch/XHR/EventSource interceptor so embedded LAN apps route `/api/*` through `/ext-tool/{tool}/api/*`."""
+    return (
+        "<script>(function(){"
+        f"var P='{prefix}';"
+        "function rw(u){return (typeof u==='string'&&u.startsWith('/api/'))?(P+u):u;}"
+        "var _f=window.fetch;"
+        "if(_f)window.fetch=function(i,init){"
+        "if(typeof i==='string')i=rw(i);"
+        "else if(i&&typeof Request!=='undefined'&&i instanceof Request&&i.url){"
+        "try{var p=new URL(i.url,location.origin);if(p.origin===location.origin&&p.pathname.startsWith('/api/'))i=new Request(P+p.pathname+p.search,i);}catch(_){}"
+        "}"
+        "return _f.call(this,i,init);};"
+        "var _xo=XMLHttpRequest.prototype.open;"
+        "XMLHttpRequest.prototype.open=function(m,u){arguments[1]=rw(u);return _xo.apply(this,arguments);};"
+        "if(window.EventSource){var _ES=window.EventSource;window.EventSource=function(u,c){return new _ES(rw(u),c);};window.EventSource.prototype=_ES.prototype;}"
+        "})();</script>"
+    )
+
+
+def _extract_proxy_forward_headers(request, req_ct: str) -> dict[str, str]:
+    hdrs: dict[str, str] = {"Accept": request.headers.get("accept", "*/*")}
+    if req_ct:
+        hdrs["Content-Type"] = req_ct
+    for h_name in ("cookie", "x-csrf-token", "authorization"):
+        h_val = request.headers.get(h_name, "")
+        if h_val:
+            hdrs[h_name] = h_val
+    return hdrs
+
+
 async def api_proxy_keyword_tool(request):
     """Reverse proxy LAN Scraping Tool Keyword - Pro (shopeepc:8080) onto Hub origin so HTTPS iframe works cleanly."""
     user, err = _require_user(request)
@@ -7688,6 +7725,7 @@ async def api_proxy_keyword_tool(request):
     method = request.method.upper()
     req_body = await request.body() if method in ("POST", "PUT", "PATCH") else None
     req_ct = request.headers.get("content-type", "")
+    fwd_headers = _extract_proxy_forward_headers(request, req_ct)
 
     def _forward():
         import urllib.error
@@ -7695,8 +7733,8 @@ async def api_proxy_keyword_tool(request):
 
         bases = [
             os.environ.get("KEYWORD_TOOL_UPSTREAM", "").strip().rstrip("/"),
-            "http://shopeepc:8080",
             "http://192.168.1.67:8080",
+            "http://shopeepc:8080",
         ]
         last_err = None
         for base in [b for b in bases if b]:
@@ -7711,25 +7749,23 @@ async def api_proxy_keyword_tool(request):
                     last_err = probe_exc
                     continue
             url = f"{base}{suffix}"
-            headers = {"Accept": request.headers.get("accept", "*/*")}
-            if req_ct:
-                headers["Content-Type"] = req_ct
-            r = urllib.request.Request(url, data=req_body, headers=headers, method=method)
+            r = urllib.request.Request(url, data=req_body, headers=fwd_headers, method=method)
             try:
                 with urllib.request.urlopen(r, timeout=18) as resp:
                     raw = resp.read()
                     ct = resp.headers.get("Content-Type", "application/octet-stream")
                     cd = resp.headers.get("Content-Disposition", "")
-                    return resp.status, raw, ct, cd
+                    set_cookies = resp.headers.get_all("Set-Cookie") or []
+                    return resp.status, raw, ct, cd, set_cookies
             except urllib.error.HTTPError as he:
-                return he.code, he.read(), he.headers.get("Content-Type", "text/plain"), ""
+                return he.code, he.read(), he.headers.get("Content-Type", "text/plain"), "", (he.headers.get_all("Set-Cookie") or [])
             except Exception as exc:
                 last_err = exc
                 continue
         raise ConnectionError(f"Không kết nối được shopeepc:8080 ({last_err})")
 
     try:
-        status_code, raw_bytes, ct, cd = await asyncio.to_thread(_forward)
+        status_code, raw_bytes, ct, cd, set_cookies = await asyncio.to_thread(_forward)
     except Exception as exc:
         return HTMLResponse(
             f"<div style='font-family:sans-serif;padding:24px;color:#fca5a5;background:#0b0e17;'><h3>Không kết nối được shopeepc:8080</h3><p>{html.escape(str(exc))}</p></div>",
@@ -7742,8 +7778,10 @@ async def api_proxy_keyword_tool(request):
     if "text/html" in ct.lower():
         txt = raw_bytes.decode("utf-8", errors="replace")
         txt = txt.replace("'/api/", "'/ext-tool/keyword/api/").replace('"/api/', '"/ext-tool/keyword/api/')
-        if "<base " not in txt.lower() and "<head>" in txt.lower():
-            txt = txt.replace("<head>", "<head>\n<base href=\"/ext-tool/keyword/\">", 1)
+        bridge_head = '<base href="/ext-tool/keyword/">' + _build_ext_tool_api_bridge_script("/ext-tool/keyword")
+        if "<head>" in txt.lower():
+            idx_open = txt.lower().find("<head>") + len("<head>")
+            txt = txt[:idx_open] + "\n" + bridge_head + txt[idx_open:]
         inject_css = (
             "<style>"
             "html,body{margin:0!important;padding:0!important;overflow-x:hidden!important;}"
@@ -7760,12 +7798,16 @@ async def api_proxy_keyword_tool(request):
         if "</head>" in txt.lower():
             idx_h = txt.lower().rfind("</head>")
             txt = txt[:idx_h] + inject_css + txt[idx_h:]
-        return HTMLResponse(txt, status_code=status_code, headers=out_headers)
-    return Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
+        resp_out: Response = HTMLResponse(txt, status_code=status_code, headers=out_headers)
+    else:
+        resp_out = Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
+    for sc in set_cookies:
+        resp_out.raw_headers.append((b"set-cookie", sc.encode("latin-1", errors="ignore")))
+    return resp_out
 
 
 async def api_proxy_ads_tool(request):
-    """Reverse proxy LAN Khai Hoan Ads Tool onto Hub origin so HTTPS iframe works cleanly inside Ads Facebook tab."""
+    """Reverse proxy Khai Hoan Ads Cockpit (:8897 on Xeon / LAN) onto Hub origin so HTTPS iframe works cleanly."""
     user, err = _require_user(request)
     if err:
         return err
@@ -7781,13 +7823,16 @@ async def api_proxy_ads_tool(request):
     method = request.method.upper()
     req_body = await request.body() if method in ("POST", "PUT", "PATCH") else None
     req_ct = request.headers.get("content-type", "")
+    fwd_headers = _extract_proxy_forward_headers(request, req_ct)
 
     saved_url = ""
     try:
         with hub.get_db() as db:
             kv = db.execute("SELECT value_json FROM remote_kv_config WHERE key='ads_fb_board'").fetchone()
             if kv and kv["value_json"]:
-                saved_url = str(json.loads(kv["value_json"]).get("tool_url") or "").strip().rstrip("/")
+                cand_u = str(json.loads(kv["value_json"]).get("tool_url") or "").strip().rstrip("/")
+                if cand_u and cand_u not in _STALE_ADS_TOOL_URLS:
+                    saved_url = cand_u
     except Exception:
         saved_url = ""
 
@@ -7799,8 +7844,10 @@ async def api_proxy_ads_tool(request):
             b for b in (
                 saved_url,
                 os.environ.get("ADS_TOOL_UPSTREAM", "").strip().rstrip("/"),
+                "http://host.docker.internal:8897",
+                "http://192.168.1.140:8897",
+                "http://127.0.0.1:8897",
                 "http://192.168.1.113:8000",
-                "http://192.168.1.3:8000",
             ) if b
         ]))
         last_err = None
@@ -7816,28 +7863,26 @@ async def api_proxy_ads_tool(request):
                     last_err = probe_exc
                     continue
             url = f"{base}{suffix}"
-            headers = {"Accept": request.headers.get("accept", "*/*")}
-            if req_ct:
-                headers["Content-Type"] = req_ct
-            r = urllib.request.Request(url, data=req_body, headers=headers, method=method)
+            r = urllib.request.Request(url, data=req_body, headers=fwd_headers, method=method)
             try:
-                with urllib.request.urlopen(r, timeout=18) as resp:
+                with urllib.request.urlopen(r, timeout=22) as resp:
                     raw = resp.read()
                     ct = resp.headers.get("Content-Type", "application/octet-stream")
                     cd = resp.headers.get("Content-Disposition", "")
-                    return resp.status, raw, ct, cd
+                    set_cookies = resp.headers.get_all("Set-Cookie") or []
+                    return resp.status, raw, ct, cd, set_cookies
             except urllib.error.HTTPError as he:
-                return he.code, he.read(), he.headers.get("Content-Type", "text/plain"), ""
+                return he.code, he.read(), he.headers.get("Content-Type", "text/plain"), "", (he.headers.get_all("Set-Cookie") or [])
             except Exception as exc:
                 last_err = exc
                 continue
         raise ConnectionError(f"Không kết nối được Khai Hoan Ads Tool ({', '.join(bases)}): {last_err}")
 
     try:
-        status_code, raw_bytes, ct, cd = await asyncio.to_thread(_forward)
+        status_code, raw_bytes, ct, cd, set_cookies = await asyncio.to_thread(_forward)
     except Exception as exc:
         return HTMLResponse(
-            f"<div style='font-family:sans-serif;padding:24px;color:#fca5a5;background:#0b0e17;'><h3>Không kết nối được Khai Hoan Ads Tool</h3><p>{html.escape(str(exc))}</p><p style='color:#94a3b8;font-size:13px;'>Hãy kiểm tra máy chạy Ads Tool đã bật chưa hoặc bấm nút ✏️ chỉnh IP/URL ở thanh trên.</p></div>",
+            f"<div style='font-family:sans-serif;padding:24px;color:#fca5a5;background:#0b0e17;'><h3>Không kết nối được Khai Hoan Ads Tool</h3><p>{html.escape(str(exc))}</p><p style='color:#94a3b8;font-size:13px;'>Hãy kiểm tra tiến trình Ads Cockpit (:8897) trên Server Xeon đã bật chưa hoặc bấm nút ✏️ chỉnh IP/URL ở thanh trên.</p></div>",
             status_code=502,
         )
 
@@ -7848,10 +7893,16 @@ async def api_proxy_ads_tool(request):
         txt = raw_bytes.decode("utf-8", errors="replace")
         txt = txt.replace("'/api/", "'/ext-tool/ads/api/").replace('"/api/', '"/ext-tool/ads/api/')
         txt = txt.replace("'/static/", "'/ext-tool/ads/static/").replace('"/static/', '"/ext-tool/ads/static/')
-        if "<base " not in txt.lower() and "<head>" in txt.lower():
-            txt = txt.replace("<head>", '<head>\n<base href="/ext-tool/ads/">', 1)
-        return HTMLResponse(txt, status_code=status_code, headers=out_headers)
-    return Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
+        bridge_head = '<base href="/ext-tool/ads/">' + _build_ext_tool_api_bridge_script("/ext-tool/ads")
+        if "<head>" in txt.lower():
+            idx_open = txt.lower().find("<head>") + len("<head>")
+            txt = txt[:idx_open] + "\n" + bridge_head + txt[idx_open:]
+        resp_out = HTMLResponse(txt, status_code=status_code, headers=out_headers)
+    else:
+        resp_out = Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
+    for sc in set_cookies:
+        resp_out.raw_headers.append((b"set-cookie", sc.encode("latin-1", errors="ignore")))
+    return resp_out
 
 
 # ---------------------------------------------------------------------------

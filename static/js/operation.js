@@ -8,19 +8,25 @@ let KEYWORD_TOOL_URL = localStorage.getItem('kh_keyword_tool_url') || 'http://sh
 let ADS_BOARD_CACHE = null;
 let ADS_BOARD_EDIT_URL = false;
 let ADS_FB_VIEW_MODE = 'notes'; // 'notes' (Notion-style Notes Table + Side Peek, 0ms) | 'tool' (LAN Ads Tool iframe)
-const DEFAULT_ADS_TOOL_URL = 'http://192.168.1.113:8000/';
+const DEFAULT_ADS_TOOL_URL = 'http://192.168.1.140:8897/';
+const _LEGACY_ADS_TOOL_URLS = ['http://192.168.1.113:8000', 'http://192.168.1.3:8000'];
 let _OPS_CACHE_LOADED = false;
 let _OPS_CACHE_TS = 0;
 let _OPS_REQ_SEQ = 0;
 let OPS_CAMP_PAGE_LIMIT = 80;
 
 function getAdsToolBaseUrl() {
-  if (ADS_BOARD_CACHE && ADS_BOARD_CACHE.tool_url) return ADS_BOARD_CACHE.tool_url;
-  try {
-    return (localStorage.getItem('kh_ads_tool_url') || DEFAULT_ADS_TOOL_URL).trim() || DEFAULT_ADS_TOOL_URL;
-  } catch (_) {
-    return DEFAULT_ADS_TOOL_URL;
+  const norm = u => String(u || '').trim();
+  const isStale = u => _LEGACY_ADS_TOOL_URLS.includes(norm(u).replace(/\/+$/, ''));
+  if (ADS_BOARD_CACHE && ADS_BOARD_CACHE.tool_url && !isStale(ADS_BOARD_CACHE.tool_url)) {
+    return ADS_BOARD_CACHE.tool_url;
   }
+  try {
+    const ls = norm(localStorage.getItem('kh_ads_tool_url'));
+    if (ls && !isStale(ls)) return ls;
+    if (isStale(ls)) localStorage.removeItem('kh_ads_tool_url');
+  } catch (_) {}
+  return DEFAULT_ADS_TOOL_URL;
 }
 
 async function ensureAdsBoardLoaded() {
