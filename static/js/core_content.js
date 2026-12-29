@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '16.8';
+    const HUB_CLIENT_UI_BUILD = '16.9';
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -3471,7 +3471,7 @@ const $ = id => document.getElementById(id);
     let FB_MOD_CHANNEL_FILTER = '';
     let FB_MOD_STATUS_FILTER = '';
     let FB_MOD_SLOT_DATE = '';
-    let FB_MOD_VIEW = 'table'; // 'table' | 'calendar'
+    let FB_MOD_VIEW = 'table'; // 'table' | 'calendar' | 'inbox'
     let FB_MOD_SORT_COL = 'scheduled_date'; // 'ref_code' | 'channel' | 'scheduled_date' | 'status'
     let FB_MOD_SORT_DIR = 'desc'; // 'desc' | 'asc'
     const FB_EXPANDED_CAPTIONS = new Set();
@@ -3506,8 +3506,19 @@ const $ = id => document.getElementById(id);
         const res = await req(`/api/fb/comments?profile_id=${encodeURIComponent(pid)}&limit=40`);
         FB_COMMENTS_CACHE = res.comments || [];
         FB_COMMENTS_PID = pid;
-        if (SHOP_SUBTAB === 'mod_fb' && CURRENT_PAGE === pid && (forcePaint || $('fbInboxListMount'))) {
-          _paintFbCommentsSection(pid);
+        if (SHOP_SUBTAB === 'mod_fb' && CURRENT_PAGE === pid) {
+          if (forcePaint || $('fbInboxListMount')) _paintFbCommentsSection(pid);
+          const cntEl = $('fbInboxTabBadge');
+          if (cntEl) {
+            const slaRaw = STATE.fb_inbox_sla || {};
+            const slaCnt = (slaRaw.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === pid).length;
+            const cmtPend = (FB_COMMENTS_CACHE || []).filter(c => c.status !== 'replied' && c.status !== 'ignored').length;
+            const tot = slaCnt + cmtPend;
+            cntEl.textContent = String(tot);
+            cntEl.style.display = tot > 0 ? 'inline-flex' : 'none';
+            cntEl.style.background = slaCnt > 0 ? 'rgba(239,68,68,0.28)' : 'rgba(59,130,246,0.22)';
+            cntEl.style.color = slaCnt > 0 ? '#fca5a5' : '#93c5fd';
+          }
         }
       } catch (_) {}
     }
@@ -3877,27 +3888,71 @@ const $ = id => document.getElementById(id);
       }).join('') || `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào. Giao lệnh cho <b>Anti</b> hoặc bấm <b>🔄 Kéo bài &amp; Reels từ Meta</b>.</td></tr>`;
 
       const slaRaw = STATE.fb_inbox_sla || {};
-      const slaThreads = (slaRaw.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === shop.id);
-      const slaBannerHtml = slaThreads.length ? `
-        <div style="padding:11px 14px;border-radius:10px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.08);display:flex;flex-direction:column;gap:8px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <strong style="font-size:13px;color:#fca5a5;">🚨 Cảnh báo SLA Trực Inbox: Có ${slaThreads.length} khách nhắn Messenger quá ${slaRaw.sla_minutes || 10} phút chưa được trả lời!</strong>
-            <button type="button" class="fb-card-btn" style="padding:3px 9px;font-size:11px;" onclick="checkFbInboxSlaNow('${esc(shop.id)}')">🔄 Kiểm tra lại</button>
-          </div>
-          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:8px;">
-            ${slaThreads.slice(0, 6).map(t => `
-              <div style="padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid rgba(239,68,68,0.28);display:flex;justify-content:space-between;align-items:center;gap:8px;">
-                <div style="min-width:0;flex:1;">
-                  <div style="font-size:12px;font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">💬 ${esc(t.customer_name)} · <span style="color:#f87171;">chờ ${t.wait_minutes} phút</span></div>
-                  <div style="font-size:11px;color:#93c5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(t.channel_name)}</div>
-                  <div style="font-size:11.3px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">“${esc(t.last_message)}”</div>
-                </div>
-                <a href="${esc(t.inbox_url)}" target="_blank" class="fb-card-btn primary" style="padding:4px 9px;font-size:11px;text-decoration:none;flex-shrink:0;">Trả lời ↗</a>
+      const slaThreadsAll = (slaRaw.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === shop.id);
+      const slaThreads = FB_MOD_CHANNEL_FILTER
+        ? slaThreadsAll.filter(t => !t.channel_id || t.channel_id === FB_MOD_CHANNEL_FILTER)
+        : slaThreadsAll;
+      const pendingCmtCnt = (FB_COMMENTS_PID === shop.id ? (FB_COMMENTS_CACHE || []) : [])
+        .filter(c => c.status !== 'replied' && c.status !== 'ignored')
+        .length;
+      const totalInboxAlertCnt = slaThreadsAll.length + pendingCmtCnt;
+
+      // Compact 1-pill corner badge in header (replaces giant red SLA banner on main canvas)
+      const slaCornerPillHtml = tokenizedCnt > 0 ? (
+        slaThreadsAll.length > 0
+          ? `<button type="button" onclick="FB_MOD_VIEW='inbox';renderFacebookModuleView()" style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;border:1px solid rgba(239,68,68,0.45);background:rgba(239,68,68,0.14);color:#fca5a5;font-size:11.2px;font-weight:600;cursor:pointer;" data-tip="Bấm để mở tab Tin nhắn &amp; Comment xử lý ngay">
+               <span style="width:6px;height:6px;border-radius:50%;background:#ef4444;box-shadow:0 0 6px #ef4444;"></span>
+               <span>💬 ${slaThreadsAll.length} tin chờ &gt;${slaRaw.sla_minutes || 10}p</span>
+             </button>`
+          : `<button type="button" onclick="FB_MOD_VIEW='inbox';renderFacebookModuleView()" style="display:inline-flex;align-items:center;gap:5px;padding:2px 9px;border-radius:999px;border:1px solid rgba(16,185,129,0.28);background:rgba(16,185,129,0.1);color:#6ee7b7;font-size:10.8px;font-weight:600;cursor:pointer;" data-tip="Server Xeon tự canh SLA Inbox mỗi 5 phút — bấm để mở tab Tin nhắn">
+               <span>✓ Inbox &lt;10p</span>
+             </button>`
+      ) : '';
+
+      const inboxTabViewHtml = `
+        <div style="display:flex;flex-direction:column;gap:14px;">
+          <!-- ZONE 1: MESSENGER SLA WAITING THREADS -->
+          <div style="background:#121622;border:1px solid ${slaThreads.length ? 'rgba(239,68,68,0.38)' : 'rgba(255,255,255,0.08)'};border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:14px;color:${slaThreads.length ? '#fca5a5' : '#f8fafc'};">
+                  ${slaThreads.length ? `🚨 Hộp thư Messenger chờ trả lời quá ${slaRaw.sla_minutes || 10} phút (${slaThreads.length} khách)` : '✅ Hộp thư Messenger đạt chuẩn SLA (&lt;10 phút)'}
+                </strong>
+                <div style="font-size:12px;color:#94a3b8;margin-top:2px;">Server Xeon tự kiểm tra định kỳ mỗi 5 phút qua Meta Conversations API.</div>
               </div>
-            `).join('')}
+              <button type="button" class="fb-card-btn" style="padding:5px 11px;font-size:11.8px;" onclick="checkFbInboxSlaNow('${esc(shop.id)}')">🔄 Kiểm tra SLA ngay</button>
+            </div>
+            ${slaThreads.length ? `
+              <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:9px;">
+                ${slaThreads.map(t => `
+                  <div style="padding:10px 12px;border-radius:9px;background:#0c0f18;border:1px solid rgba(239,68,68,0.28);display:flex;justify-content:space-between;align-items:center;gap:10px;">
+                    <div style="min-width:0;flex:1;">
+                      <div style="font-size:12.8px;font-weight:700;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">💬 ${esc(t.customer_name)} · <span style="color:#f87171;">chờ ${t.wait_minutes} phút</span></div>
+                      <div style="font-size:11.3px;color:#93c5fd;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;">${esc(t.channel_name)}</div>
+                      <div style="font-size:12px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px;">“${esc(t.last_message)}”</div>
+                    </div>
+                    <a href="${esc(t.inbox_url)}" target="_blank" class="fb-card-btn primary" style="padding:5px 11px;font-size:11.5px;text-decoration:none;flex-shrink:0;">Trả lời ↗</a>
+                  </div>
+                `).join('')}
+              </div>
+            ` : `<div style="padding:14px;border-radius:9px;background:rgba(16,185,129,0.06);border:1px dashed rgba(16,185,129,0.25);font-size:12.5px;color:#6ee7b7;">Hiện không có khách nhắn Messenger nào bị trễ quá 10 phút.</div>`}
           </div>
+
+          <!-- ZONE 2: FANPAGE COMMENTS & REELS REPLIES -->
+          ${tokenizedCnt > 0 ? `
+            <div style="background:#121622;border:1px solid rgba(255,255,255,0.08);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:10px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:14px;color:#f8fafc;">💬 Bình luận Khách trên Bài viết &amp; Reels Fanpage</strong>
+                  <div style="font-size:12px;color:#94a3b8;margin-top:2px;">Tự kéo từ ${tokenizedCnt} Fanpage mỗi 15 phút, tự ẩn bình luận lộ SĐT và trả lời thẳng bằng Graph API.</div>
+                </div>
+                <button type="button" class="btn-notion" style="padding:5px 11px;font-size:11.8px;" onclick="syncFbGraphCommentsNow('${esc(shop.id)}')">📡 Làm mới Comment FB</button>
+              </div>
+              <div id="fbInboxListMount" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
+          ` : `<div style="padding:20px;text-align:center;color:#94a3b8;font-size:12.5px;border:1px dashed rgba(255,255,255,0.1);border-radius:10px;">Hãy gắn Token Fanpage để đồng bộ Tin nhắn SLA &amp; Bình luận khách tự động.</div>`}
         </div>
-      ` : '';
+      `;
 
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:12px;">
@@ -3906,74 +3961,67 @@ const $ = id => document.getElementById(id);
               ${_mpPlatBadgeHtml('fb')}
               <strong style="font-size:14px;color:#f8fafc;letter-spacing:-0.01em;">Fanpage Facebook</strong>
               <span class="fb-status-pill api" style="font-size:11px;padding:2px 8px;">${tokenizedCnt}/${fbChannels.length} kết nối API</span>
-              ${slaThreads.length === 0 && tokenizedCnt > 0 ? `<span class="pill" style="font-size:10.5px;background:rgba(16,185,129,0.12);color:#6ee7b7;" data-tip="Server Xeon tự canh SLA Inbox mỗi 5 phút">✓ Inbox SLA &lt;10p</span>` : ''}
+              ${slaCornerPillHtml}
               ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="fb-card-btn" onclick="toggleFbModulePageFilter('')"><i data-lucide="x" style="width:12px;height:12px;"></i> Hiện tất cả ${fbChannels.length} Page</button>` : ''}
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
               ${tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;color:#93c5fd;border-color:rgba(59,130,246,0.35);" onclick="reconcileFbPublishedPostsNow('${esc(shop.id)}')" data-tip="Đồng bộ ngược bài & Reels đã đăng trên Meta về Lịch Hub + chấm điểm bài thắng để Vít Ads">🔄 Kéo bài &amp; Reels Meta</button>` : ''}
-              ${tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;" onclick="checkFbInboxSlaNow('${esc(shop.id)}')" data-tip="Kiểm tra khách nhắn Messenger quá 10 phút chưa ai trả lời">💬 Check SLA Inbox</button>` : ''}
               ${isMgr && tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;" onclick="inspectFbTokensHealthNow('${esc(shop.id)}')" data-tip="Kiểm tra hạn Token của toàn bộ Fanpage">🛡️ Hạn Token</button>` : ''}
               ${isMgr ? `<button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;color:#6ee7b7;border-color:rgba(16,185,129,0.35);background:rgba(16,185,129,0.08);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')"><i data-lucide="key-round" style="width:13px;height:13px;"></i> Nạp Token</button>` : ''}
               <button type="button" class="mp-cta-btn" onclick="openMetaComposerModal('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}', 'post')"><i data-lucide="plus" style="width:14px;height:14px;"></i> Bài mới</button>
             </div>
           </div>
 
-          ${slaBannerHtml}
-
           ${fbChannels.length ? `<div class="fb-page-engine-grid">${pageCardsHtml}</div>` : ''}
 
           <div class="fb-filter-bar">
             <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
-              <button type="button" class="fb-filter-chip ${!FB_MOD_STATUS_FILTER ? 'active' : ''}" onclick="setFbStatusFilter('')">Tất cả <span class="cnt">${stCounts.all}</span></button>
-              <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'draft' ? 'active' : ''}" onclick="setFbStatusFilter('draft')">Nháp <span class="cnt">${chFilteredPosts.filter(p => p.status === 'draft').length}</span></button>
-              <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" onclick="setFbStatusFilter('review')">Chờ duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'review').length}</span></button>
-              <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="setFbStatusFilter('approved')">Đã duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'approved').length}</span></button>
-              <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" onclick="setFbStatusFilter('posted')">Đã đăng <span class="cnt">${stCounts.posted}</span></button>
-              ${stCounts.ads_winners > 0 ? `<button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'ads_winners' ? 'active' : ''}" style="color:#fde68a;border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.1);" onclick="setFbStatusFilter('ads_winners')">🔥 Đề xuất Vít Ads <span class="cnt">${stCounts.ads_winners}</span></button>` : ''}
-              ${stCounts.need_media_anti > 0 ? `<button type="button" class="fb-filter-chip warn ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'active' : ''}" onclick="setFbStatusFilter('need_media_anti')"><i data-lucide="image-plus" style="width:13px;height:13px;"></i> Chờ Anti chọn ảnh <span class="cnt">${stCounts.need_media_anti}</span></button>` : ''}
-              ${stCounts.link_warn > 0 ? `<button type="button" class="fb-filter-chip danger ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'active' : ''}" onclick="setFbStatusFilter('link_warn')"><i data-lucide="alert-triangle" style="width:13px;height:13px;"></i> Bị kẹt Link <span class="cnt">${stCounts.link_warn}</span></button>` : ''}
+              ${FB_MOD_VIEW !== 'inbox' ? `
+                <button type="button" class="fb-filter-chip ${!FB_MOD_STATUS_FILTER ? 'active' : ''}" onclick="setFbStatusFilter('')">Tất cả <span class="cnt">${stCounts.all}</span></button>
+                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'draft' ? 'active' : ''}" onclick="setFbStatusFilter('draft')">Nháp <span class="cnt">${chFilteredPosts.filter(p => p.status === 'draft').length}</span></button>
+                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" onclick="setFbStatusFilter('review')">Chờ duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'review').length}</span></button>
+                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="setFbStatusFilter('approved')">Đã duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'approved').length}</span></button>
+                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" onclick="setFbStatusFilter('posted')">Đã đăng <span class="cnt">${stCounts.posted}</span></button>
+                ${stCounts.ads_winners > 0 ? `<button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'ads_winners' ? 'active' : ''}" style="color:#fde68a;border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.1);" onclick="setFbStatusFilter('ads_winners')">🔥 Đề xuất Vít Ads <span class="cnt">${stCounts.ads_winners}</span></button>` : ''}
+                ${stCounts.need_media_anti > 0 ? `<button type="button" class="fb-filter-chip warn ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'active' : ''}" onclick="setFbStatusFilter('need_media_anti')"><i data-lucide="image-plus" style="width:13px;height:13px;"></i> Chờ Anti chọn ảnh <span class="cnt">${stCounts.need_media_anti}</span></button>` : ''}
+                ${stCounts.link_warn > 0 ? `<button type="button" class="fb-filter-chip danger ${FB_MOD_STATUS_FILTER === 'link_warn' ? 'active' : ''}" onclick="setFbStatusFilter('link_warn')"><i data-lucide="alert-triangle" style="width:13px;height:13px;"></i> Bị kẹt Link <span class="cnt">${stCounts.link_warn}</span></button>` : ''}
+              ` : `<span style="font-size:12.5px;color:#cbd5e1;font-weight:600;">💬 Quản lý Tin nhắn trễ SLA &amp; Bình luận khách hàng (${FB_MOD_CHANNEL_FILTER ? 'Đang lọc 1 Page' : `Tất cả ${fbChannels.length} Fanpage`})</span>`}
             </div>
             <div class="mp-seg">
               <button type="button" class="mp-seg-btn ${FB_MOD_VIEW === 'table' ? 'active' : ''}" onclick="FB_MOD_VIEW='table';renderFacebookModuleView()"><i data-lucide="list" style="width:13px;height:13px;"></i> Danh sách</button>
               <button type="button" class="mp-seg-btn ${FB_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="FB_MOD_VIEW='calendar';renderFacebookModuleView()"><i data-lucide="calendar-days" style="width:13px;height:13px;"></i> Lịch đăng</button>
+              <button type="button" class="mp-seg-btn ${FB_MOD_VIEW === 'inbox' ? 'active' : ''}" onclick="FB_MOD_VIEW='inbox';renderFacebookModuleView()" style="display:inline-flex;align-items:center;gap:5px;">
+                <i data-lucide="message-circle" style="width:13px;height:13px;"></i>
+                <span>Tin nhắn</span>
+                <span id="fbInboxTabBadge" style="display:${totalInboxAlertCnt > 0 ? 'inline-flex' : 'none'};align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;border-radius:99px;font-size:10.5px;font-weight:700;background:${slaThreadsAll.length > 0 ? 'rgba(239,68,68,0.28)' : 'rgba(59,130,246,0.22)'};color:${slaThreadsAll.length > 0 ? '#fca5a5' : '#93c5fd'};">${totalInboxAlertCnt}</span>
+              </button>
             </div>
           </div>
 
           <div id="fbPostsViewBody">
-            ${FB_MOD_VIEW === 'table' ? (() => {
-              const sortMark = col => FB_MOD_SORT_COL === col
-                ? `<span style="color:#60a5fa;margin-left:3px;">${FB_MOD_SORT_DIR === 'asc' ? '↑' : '↓'}</span>`
-                : `<span style="color:var(--text-dim);opacity:0.45;margin-left:3px;">↕</span>`;
-              return `
-              <div class="notion-table-wrap" style="overflow-x:auto;">
-                <table class="notion-table">
-                  <thead>
-                    <tr>
-                      <th style="width:94px;cursor:pointer;user-select:none;" onclick="toggleFbSortCol('ref_code')">Số hiệu${sortMark('ref_code')}</th>
-                      <th>Bài viết, Fanpage &amp; Lịch đăng</th>
-                      <th style="width:120px;cursor:pointer;user-select:none;" onclick="toggleFbSortCol('status')">Trạng thái${sortMark('status')}</th>
-                      <th style="width:155px;text-align:right;">Duyệt &amp; Đăng</th>
-                    </tr>
-                  </thead>
-                  <tbody>${rowsHtml}</tbody>
-                </table>
-              </div>
-              `;
-            })() : `<div id="fbCalendarMount"></div>`}
+            ${FB_MOD_VIEW === 'inbox'
+              ? inboxTabViewHtml
+              : (FB_MOD_VIEW === 'table' ? (() => {
+                  const sortMark = col => FB_MOD_SORT_COL === col
+                    ? `<span style="color:#60a5fa;margin-left:3px;">${FB_MOD_SORT_DIR === 'asc' ? '↑' : '↓'}</span>`
+                    : `<span style="color:var(--text-dim);opacity:0.45;margin-left:3px;">↕</span>`;
+                  return `
+                  <div class="notion-table-wrap" style="overflow-x:auto;">
+                    <table class="notion-table">
+                      <thead>
+                        <tr>
+                          <th style="width:94px;cursor:pointer;user-select:none;" onclick="toggleFbSortCol('ref_code')">Số hiệu${sortMark('ref_code')}</th>
+                          <th>Bài viết, Fanpage &amp; Lịch đăng</th>
+                          <th style="width:120px;cursor:pointer;user-select:none;" onclick="toggleFbSortCol('status')">Trạng thái${sortMark('status')}</th>
+                          <th style="width:155px;text-align:right;">Duyệt &amp; Đăng</th>
+                        </tr>
+                      </thead>
+                      <tbody>${rowsHtml}</tbody>
+                    </table>
+                  </div>
+                  `;
+                })() : `<div id="fbCalendarMount"></div>`)}
           </div>
-
-          ${tokenizedCnt > 0 ? `
-            <div style="background:#131622;border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;display:flex;flex-direction:column;gap:10px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                <div>
-                  <strong style="font-size:13.8px;color:var(--text);">💬 Khách Comment Trên Fanpage (Server Xeon Tự Canh &amp; Trả Lời Qua Token API)</strong>
-                  <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Server Xeon tự kéo comment từ ${tokenizedCnt} Fanpage mỗi 15 phút và cho phép trả lời thẳng bằng Graph API — không cần mở Chrome.</div>
-                </div>
-                <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="syncFbGraphCommentsNow('${esc(shop.id)}')">📡 Làm mới Comment FB</button>
-              </div>
-              <div id="fbInboxListMount" style="display:flex;flex-direction:column;gap:8px;"></div>
-            </div>
-          ` : ''}
         </div>
       `;
       if (FB_MOD_VIEW === 'calendar' && $('fbCalendarMount')) {
@@ -3998,8 +4046,8 @@ const $ = id => document.getElementById(id);
         `;
       }
       if (tokenizedCnt > 0) {
-        if (FB_COMMENTS_PID === shop.id) _paintFbCommentsSection(shop.id);
-        loadFbCommentsForShop(shop.id, true);
+        if (FB_MOD_VIEW === 'inbox' && FB_COMMENTS_PID === shop.id) _paintFbCommentsSection(shop.id);
+        loadFbCommentsForShop(shop.id, FB_MOD_VIEW === 'inbox');
       }
       refreshIcons();
     }

@@ -1463,19 +1463,24 @@ async def _dispatch_async(name: str, args: dict) -> object:
         await broadcast_event("dev_updated", res)
         return res
     if name == "hub_list_shop_notes":
-        return hub.list_notes(scope="shop", profile_id=args["profile_id"])
+        pid_arg = str(args.get("profile_id") or "").strip()
+        if pid_arg in ("ops_ads", "ads_fb"):
+            return hub.list_notes(scope="ops_ads")
+        return hub.list_notes(scope="shop", profile_id=pid_arg)
     if name == "hub_upsert_shop_note":
+        pid_arg = str(args.get("profile_id") or "").strip()
+        is_ops_ads = pid_arg in ("ops_ads", "ads_fb")
         res = hub.upsert_note(
-            scope="shop",
+            scope="ops_ads" if is_ops_ads else "shop",
             owner_user_id="mcp_agent",
-            profile_id=args["profile_id"],
+            profile_id="" if is_ops_ads else pid_arg,
             title=args["title"],
             category=args.get("category", "structure"),
             content=args.get("content", ""),
             is_pinned=bool(args.get("is_pinned", False)),
             note_id=args.get("note_id", ""),
         )
-        await broadcast_event("notes_updated", {"scope": "shop", "profile_id": args["profile_id"], "id": res["id"]})
+        await broadcast_event("notes_updated", {"scope": "ops_ads" if is_ops_ads else "shop", "profile_id": "" if is_ops_ads else pid_arg, "id": res["id"]})
         return res
     if name == "hub_list_devices":
         return hub.list_device_bindings(profile_id=args.get("profile_id", ""))
@@ -2511,7 +2516,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "16.8"
+UI_BUILD_VERSION = "16.9"
 
 
 async def api_auth_login(request):
@@ -3607,6 +3612,7 @@ def _build_operation_overview_payload() -> dict[str, Any]:
     handoff_posts = hub.list_ops_handoff_posts()
     products = hub.list_ops_products(slim=True)
     campaigns = ops_notion_bridge.list_ops_campaigns()
+    ads_notes = hub.list_notes(scope="ops_ads")
     last_web_sync = {}
     last_pharma_sync = {}
     pickable: list[dict[str, Any]] = []
@@ -3651,6 +3657,7 @@ def _build_operation_overview_payload() -> dict[str, Any]:
         "handoff_posts": handoff_posts,
         "products": products,
         "campaigns": campaigns,
+        "ads_notes": ads_notes,
         "pickable_posts": pickable,
         "stats": stats,
         "web_derma_sync": last_web_sync,
@@ -4647,6 +4654,11 @@ async def api_notes_list(request):
             return JSONResponse({"error": "Bạn không có quyền xem ghi chú của Tiệm này."}, status_code=403)
         notes = hub.list_notes(scope="shop", profile_id=profile_id)
         return JSONResponse({"notes": notes})
+    if scope == "ops_ads":
+        if not auth.can_access_tab(user, "operation"):
+            return JSONResponse({"error": "Bạn không có quyền truy cập Khu Vận Hành (Operation)."}, status_code=403)
+        notes = hub.list_notes(scope="ops_ads")
+        return JSONResponse({"notes": notes})
     return JSONResponse({"error": "scope không hợp lệ"}, status_code=400)
 
 
@@ -4671,6 +4683,9 @@ async def api_notes_upsert(request):
         elif scope == "shop":
             if not auth.can_access_tab(user, "content") or not auth.can_access_profile(user, profile_id):
                 return JSONResponse({"error": "Bạn không có quyền sửa ghi chú của Tiệm này."}, status_code=403)
+        elif scope == "ops_ads":
+            if not auth.can_access_tab(user, "operation"):
+                return JSONResponse({"error": "Bạn không có quyền sửa ghi chú Ads."}, status_code=403)
         res = hub.upsert_note(
             scope=scope,
             owner_user_id=user["id"],
@@ -4681,8 +4696,8 @@ async def api_notes_upsert(request):
             is_pinned=bool(body.get("is_pinned", False)),
             note_id=note_id,
         )
-        if scope == "shop":
-            await broadcast_event("notes_updated", {"scope": "shop", "profile_id": profile_id, "id": res["id"]})
+        if scope in ("shop", "ops_ads"):
+            await broadcast_event("notes_updated", {"scope": scope, "profile_id": profile_id, "id": res["id"]})
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -4699,9 +4714,11 @@ async def api_notes_delete(request):
             return JSONResponse({"error": "Không được xóa ghi chú riêng tư của người khác."}, status_code=403)
         if existing["scope"] == "shop" and not auth.can_access_profile(user, existing["profile_id"]):
             return JSONResponse({"error": "Không có quyền xóa ghi chú của Tiệm này."}, status_code=403)
+        if existing["scope"] == "ops_ads" and not auth.can_access_tab(user, "operation"):
+            return JSONResponse({"error": "Không có quyền xóa ghi chú Ads."}, status_code=403)
         res = hub.delete_note(nid)
-        if existing["scope"] == "shop":
-            await broadcast_event("notes_updated", {"scope": "shop", "profile_id": existing["profile_id"], "deleted": nid})
+        if existing["scope"] in ("shop", "ops_ads"):
+            await broadcast_event("notes_updated", {"scope": existing["scope"], "profile_id": existing["profile_id"], "deleted": nid})
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
