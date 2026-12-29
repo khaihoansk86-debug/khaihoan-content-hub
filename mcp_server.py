@@ -26,6 +26,7 @@ from mcp import types
 from mcp.server import Server
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
@@ -3602,12 +3603,7 @@ async def api_admin_zalo_test(request):
 # Operation Hub API (Content <-> Dev/Ads Handoff & Product Listing Pipeline)
 # ---------------------------------------------------------------------------
 
-async def api_operation_overview(request):
-    user, err = _require_user(request)
-    if err:
-        return err
-    if not auth.can_access_tab(user, "operation"):
-        return JSONResponse({"error": "Bạn không có quyền truy cập Khu Vận Hành (Operation)."}, status_code=403)
+def _build_operation_overview_payload() -> dict[str, Any]:
     handoff_posts = hub.list_ops_handoff_posts()
     products = hub.list_ops_products(slim=True)
     campaigns = ops_notion_bridge.list_ops_campaigns()
@@ -3619,10 +3615,16 @@ async def api_operation_overview(request):
             for k_sync, target_d in (("web_derma_last_sync", "derma"), ("web_pharma_last_sync", "pharma")):
                 row = db.execute("SELECT value_json FROM remote_kv_config WHERE key=?", (k_sync,)).fetchone()
                 if row and row["value_json"]:
+                    parsed_sync = json.loads(row["value_json"])
+                    slim_sync = {
+                        "synced_at": parsed_sync.get("synced_at", ""),
+                        "total_products": parsed_sync.get("total_products", 0),
+                        "in_stock": parsed_sync.get("in_stock", 0),
+                    }
                     if target_d == "derma":
-                        last_web_sync = json.loads(row["value_json"])
+                        last_web_sync = slim_sync
                     else:
-                        last_pharma_sync = json.loads(row["value_json"])
+                        last_pharma_sync = slim_sync
             pk_rows = db.execute(
                 """
                 SELECT id, ref_code, profile_id, platform, title, substr(caption, 1, 90) AS caption, post_url
@@ -3645,7 +3647,7 @@ async def api_operation_overview(request):
         1 for pr in products
         if pr.get("channel") == "web_pharma" and pr.get("in_stock", True) and int(pr.get("social_post_count") or 0) == 0
     )
-    return JSONResponse({
+    return {
         "handoff_posts": handoff_posts,
         "products": products,
         "campaigns": campaigns,
@@ -3653,7 +3655,17 @@ async def api_operation_overview(request):
         "stats": stats,
         "web_derma_sync": last_web_sync,
         "web_pharma_sync": last_pharma_sync,
-    })
+    }
+
+
+async def api_operation_overview(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "operation"):
+        return JSONResponse({"error": "Bạn không có quyền truy cập Khu Vận Hành (Operation)."}, status_code=403)
+    payload = await asyncio.to_thread(_build_operation_overview_payload)
+    return JSONResponse(payload)
 
 
 async def api_operation_campaigns_upsert(request):
@@ -4084,7 +4096,8 @@ async def api_shopee_overview(request):
     user, err = _require_ops_user(request)
     if err:
         return err
-    return JSONResponse(shopee_hub.get_shopee_overview())
+    payload = await asyncio.to_thread(shopee_hub.get_shopee_overview)
+    return JSONResponse(payload)
 
 
 async def api_shopee_returns_list(request):
@@ -7670,13 +7683,23 @@ async def api_proxy_keyword_tool(request):
         ]
         last_err = None
         for base in [b for b in bases if b]:
+            parsed_kw = urllib.parse.urlparse(base)
+            kw_host = parsed_kw.hostname or ""
+            kw_port = parsed_kw.port or (443 if parsed_kw.scheme == "https" else 80)
+            if kw_host:
+                try:
+                    with socket.create_connection((kw_host, kw_port), timeout=1.2):
+                        pass
+                except Exception as probe_exc:
+                    last_err = probe_exc
+                    continue
             url = f"{base}{suffix}"
             headers = {"Accept": request.headers.get("accept", "*/*")}
             if req_ct:
                 headers["Content-Type"] = req_ct
             r = urllib.request.Request(url, data=req_body, headers=headers, method=method)
             try:
-                with urllib.request.urlopen(r, timeout=60) as resp:
+                with urllib.request.urlopen(r, timeout=18) as resp:
                     raw = resp.read()
                     ct = resp.headers.get("Content-Type", "application/octet-stream")
                     cd = resp.headers.get("Content-Disposition", "")
@@ -8683,8 +8706,23 @@ class NoCacheDynamicMiddleware:
         await self.app(scope, receive, send_with_nocache)
 
 
+class SelectiveGZipMiddleware:
+    """Compress JSON/HTML/JS/CSS payloads >= 1KB with GZip while leaving /api/events SSE untouched."""
+    def __init__(self, app):
+        self.app = app
+        self.gzip_app = GZipMiddleware(app, minimum_size=1000, compresslevel=5)
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") == "http":
+            path = str(scope.get("path") or "")
+            if path not in ("/api/events", "/mcp") and not path.startswith("/api/media/"):
+                await self.gzip_app(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 app = CORSMiddleware(
-    NoCacheDynamicMiddleware(MCPAuthMiddleware(raw_app)),
+    SelectiveGZipMiddleware(NoCacheDynamicMiddleware(MCPAuthMiddleware(raw_app))),
     allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],

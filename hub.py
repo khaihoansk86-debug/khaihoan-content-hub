@@ -104,14 +104,10 @@ VALID_NOTE_CATEGORIES = ("note", "structure", "checklist", "sop")
 # SQLite Database (Single source of truth: Social Content Board + Auth + Logs)
 # ---------------------------------------------------------------------------
 
-@contextlib.contextmanager
-def get_db(db_path: Path = DB_PATH):
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(db_path), timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=15000")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA synchronous=NORMAL")
+_INITIALIZED_DB_PATHS: set[str] = set()
+
+
+def _init_db_schema_once(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS profiles (
@@ -616,6 +612,21 @@ def get_db(db_path: Path = DB_PATH):
     _seed_default_knowledge(conn)
     _backfill_ref_codes(conn)
     _backfill_ops_product_codes(conn)
+
+
+@contextlib.contextmanager
+def get_db(db_path: Path = DB_PATH):
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    db_key = str(db_path.resolve())
+    conn = sqlite3.connect(str(db_path), timeout=30.0)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=15000")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    if db_key not in _INITIALIZED_DB_PATHS or not db_path.exists() or db_path.stat().st_size == 0:
+        conn.execute("PRAGMA journal_mode=WAL")
+        _init_db_schema_once(conn)
+        conn.commit()
+        _INITIALIZED_DB_PATHS.add(db_key)
     try:
         yield conn
         conn.commit()
@@ -2158,13 +2169,18 @@ def _hydrate_ops_product_row(
     d["social_platforms"] = sorted(list(cov["platforms"])) if cov else []
 
     if slim:
+        for drop_k in ("notes", "created_by", "synced_at", "assignee", "regular_price_vnd"):
+            d.pop(drop_k, None)
         raw_body = str(d.get("content_body") or "")
         d["content_body_len"] = len(raw_body)
         if not d.get("short_desc") and raw_body:
-            d["short_desc"] = re.sub(r"\s+", " ", raw_body).strip()[:180]
-        elif isinstance(d.get("short_desc"), str) and len(d["short_desc"]) > 200:
-            d["short_desc"] = d["short_desc"][:200] + "…"
-        d["content_body"] = ""
+            d["short_desc"] = re.sub(r"\s+", " ", raw_body).strip()[:140]
+        elif isinstance(d.get("short_desc"), str) and len(d["short_desc"]) > 150:
+            d["short_desc"] = d["short_desc"][:150] + "…"
+        if isinstance(d.get("insight_hook"), str) and len(d["insight_hook"]) > 140:
+            d["insight_hook"] = d["insight_hook"][:140] + "…"
+        d.pop("content_body", None)
+        d.pop("images", None)
     return d
 
 

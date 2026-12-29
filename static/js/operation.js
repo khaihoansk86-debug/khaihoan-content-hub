@@ -178,6 +178,26 @@ const OPS_PROD_STATUS_META = {
   issue: { label: '⚠️ Thiếu TT / Lỗi', cls: 'prio-high' },
 };
 
+let _OPS_INFLIGHT = null;
+
+window.prefetchOperationHub = () => {
+  if (_OPS_CACHE_LOADED && (Date.now() - _OPS_CACHE_TS < 120000)) return _OPS_INFLIGHT;
+  if (_OPS_INFLIGHT) return _OPS_INFLIGHT;
+  _OPS_INFLIGHT = req('/api/operation/overview').then(freshData => {
+    OPS_CACHE = freshData;
+    _OPS_CACHE_LOADED = true;
+    _OPS_CACHE_TS = Date.now();
+    if (typeof STATE !== 'undefined' && STATE && freshData.stats) {
+      STATE.ops_stats = freshData.stats;
+      if (typeof syncOpsSidebarBadges === 'function') syncOpsSidebarBadges(freshData.stats);
+    }
+    return freshData;
+  }).catch(() => null).finally(() => {
+    _OPS_INFLIGHT = null;
+  });
+  return _OPS_INFLIGHT;
+};
+
 window.switchOpsSubTab = sub => {
   OPS_SUBTAB = sub;
   renderOperationHubView(true);
@@ -191,14 +211,14 @@ async function renderOperationHubView(skipFetch = false) {
   const mount = $('dbViewMount');
   if (!mount) return;
   const mySeq = ++_OPS_REQ_SEQ;
-  const cacheFresh = _OPS_CACHE_LOADED && (skipFetch || (Date.now() - _OPS_CACHE_TS < 45000));
+  const cacheFresh = _OPS_CACHE_LOADED && (skipFetch || (Date.now() - _OPS_CACHE_TS < 180000));
   try {
     if (!cacheFresh) {
       if (!_OPS_CACHE_LOADED) {
         mount.innerHTML = `<div class="home-wrap"><div class="brand-voice-card" style="padding:26px;text-align:center;color:var(--text-muted);font-size:13px;">⏳ Đang tải dữ liệu Khu Vận Hành (Operation)...</div></div>`;
       }
-      const freshData = await req('/api/operation/overview');
-      if (mySeq !== _OPS_REQ_SEQ || CURRENT_PAGE !== 'operation') return;
+      const freshData = await (_OPS_INFLIGHT || req('/api/operation/overview'));
+      if (!freshData || mySeq !== _OPS_REQ_SEQ || CURRENT_PAGE !== 'operation') return;
       OPS_CACHE = freshData;
       _OPS_CACHE_LOADED = true;
       _OPS_CACHE_TS = Date.now();

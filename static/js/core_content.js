@@ -80,10 +80,15 @@ const $ = id => document.getElementById(id);
       return `${y}-${m}-${day}`;
     }
 
+    let _ICON_RAF = 0;
     function refreshIcons() {
-      if (window.lucide && typeof lucide.createIcons === 'function') {
-        lucide.createIcons();
-      }
+      if (_ICON_RAF) return;
+      _ICON_RAF = requestAnimationFrame(() => {
+        _ICON_RAF = 0;
+        if (window.lucide && typeof lucide.createIcons === 'function') {
+          lucide.createIcons();
+        }
+      });
     }
 
     function toast(msg) {
@@ -231,6 +236,12 @@ const $ = id => document.getElementById(id);
         }
       }
       refreshIcons();
+      if (!opts.fromSse && hasTab('operation') && typeof prefetchOperationHub === 'function') {
+        setTimeout(() => {
+          prefetchOperationHub();
+          if (typeof prefetchShopeeHub === 'function') prefetchShopeeHub();
+        }, 250);
+      }
     }
 
     function hasTab(tab) {
@@ -814,15 +825,15 @@ const $ = id => document.getElementById(id);
       if ($('btnNewDocTop')) $('btnNewDocTop').style.display = (pillar === 'content' && canContent && isInActiveProject) ? 'inline-flex' : 'none';
       if ($('btnNewItTaskTop')) $('btnNewItTaskTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
       if ($('btnConnectGitTop')) $('btnConnectGitTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
-      if ($('btnNewOpsProdTop')) $('btnNewOpsProdTop').style.display = pillar === 'operation' ? 'inline-flex' : 'none';
+      if ($('btnNewOpsProdTop')) $('btnNewOpsProdTop').style.display = 'none';
       if ($('btnNewShopTop')) $('btnNewShopTop').style.display = (pillar === 'fleet' && isMgr) ? 'inline-flex' : 'none';
 
       document.querySelectorAll('.nav-item[data-nav]').forEach(el => {
         el.classList.toggle('active', el.dataset.nav === CURRENT_PAGE);
       });
 
-      // Render IT Sidebar Module Tree
-      if ($('sidebarItModulesList')) {
+      // Render IT Sidebar Module Tree (only when IT pillar is visible)
+      if (pillar === 'it' && canDev && $('sidebarItModulesList')) {
         const curMod = typeof DEV_FILTER_MODULE !== 'undefined' ? DEV_FILTER_MODULE : '';
         const curTab = typeof DEV_MAIN_TAB !== 'undefined' ? DEV_MAIN_TAB : 'tasks';
         if ($('itNavOverview')) $('itNavOverview').classList.toggle('active', CURRENT_PAGE === 'it_home');
@@ -861,7 +872,7 @@ const $ = id => document.getElementById(id);
         setTxt('countSpReplacements', st.shopee_replacements_queued != null ? st.shopee_replacements_queued : 0);
       };
 
-      if ($('sidebarOpsChannelsList') && typeof OPS_CHANNEL_META !== 'undefined') {
+      if ((pillar === 'operation' || pillar === 'shopee') && $('sidebarOpsChannelsList') && typeof OPS_CHANNEL_META !== 'undefined') {
         const curSub = typeof OPS_SUBTAB !== 'undefined' ? OPS_SUBTAB : 'handoff';
         const curCh = typeof OPS_FILTERS !== 'undefined' ? OPS_FILTERS.channel : '';
         const st = (STATE && STATE.ops_stats) || {};
@@ -921,9 +932,9 @@ const $ = id => document.getElementById(id);
         }
       }
 
-      // Render Notion Knowledge Tree in Sidebar
+      // Render Notion Knowledge Tree in Sidebar (only when Content sidebar is visible)
       const kbMount = $('sidebarKnowledgeTree');
-      if (kbMount) {
+      if (showMainContentSidebar && kbMount) {
         const cats = STATE.knowledge_categories || [];
         const kbItems = STATE.knowledge || [];
         const skillsCnt = (STATE.skills || []).length;
@@ -946,9 +957,9 @@ const $ = id => document.getElementById(id);
         `;
       }
 
-      // Render Compact Machine List in Sidebar (click Machine -> view Profiles & Pages inside Workspace)
+      // Render Compact Machine List in Sidebar (only when Fleet pillar is visible)
       const fleetMount = $('sidebarFleetTree');
-      if (fleetMount) {
+      if (pillar === 'fleet' && fleetMount) {
         const byMachine = new Map();
         for (const d of devs) {
           const mName = getDeviceMachineName(d);
@@ -990,30 +1001,32 @@ const $ = id => document.getElementById(id);
         `;
       }
 
-      // Render Clean Project List in Sidebar (clicking a project jumps straight to its big Platform Tabs)
-      $('sidebarShopsList').innerHTML = (STATE.profiles || []).map(p => {
-        const shopPosts = all.filter(x => x.profile_id === p.id);
-        const isShopActive = CURRENT_PAGE === p.id;
-        const pDevs = devs.filter(d => d.profile_id === p.id);
-        const hasWarn = pDevs.some(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
-        const hasOnline = pDevs.some(d => d.is_online);
-        const dotHtml = hasWarn
-          ? '<span class="dev-dot warn" title="Cảnh báo: Thiết bị bị out nick / checkpoint"></span>'
-          : (hasOnline ? '<span class="dev-dot online" title="Đang có máy Content online"></span>' : '');
-        const delBtnHtml = (isMgr && canContent)
-          ? `<button type="button" class="sb-tree-del-btn" title="Bỏ dự án này" onclick="deleteShopProfile('${esc(p.id)}', event)">🗑️</button>`
-          : '';
+      // Render Clean Project List in Sidebar (only when Content sidebar is visible)
+      if (showMainContentSidebar && $('sidebarShopsList')) {
+        $('sidebarShopsList').innerHTML = (STATE.profiles || []).map(p => {
+          const shopPosts = all.filter(x => x.profile_id === p.id);
+          const isShopActive = CURRENT_PAGE === p.id;
+          const pDevs = devs.filter(d => d.profile_id === p.id);
+          const hasWarn = pDevs.some(d => d.auth_state === 'login_required' || d.auth_state === 'checkpoint');
+          const hasOnline = pDevs.some(d => d.is_online);
+          const dotHtml = hasWarn
+            ? '<span class="dev-dot warn" title="Cảnh báo: Thiết bị bị out nick / checkpoint"></span>'
+            : (hasOnline ? '<span class="dev-dot online" title="Đang có máy Content online"></span>' : '');
+          const delBtnHtml = (isMgr && canContent)
+            ? `<button type="button" class="sb-tree-del-btn" title="Bỏ dự án này" onclick="deleteShopProfile('${esc(p.id)}', event)">🗑️</button>`
+            : '';
 
-        return `
-          <div class="sb-tree-item ${isShopActive ? 'active' : ''}" data-tip="${esc(p.name)}" onclick="selectShopPage('${esc(p.id)}')">
-            <span style="flex-shrink:0;">📁</span>
-            <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</span>
-            ${dotHtml}
-            ${delBtnHtml}
-            <span class="sb-cnt-badge">${shopPosts.length}</span>
-          </div>
-        `;
-      }).join('');
+          return `
+            <div class="sb-tree-item ${isShopActive ? 'active' : ''}" data-tip="${esc(p.name)}" onclick="selectShopPage('${esc(p.id)}')">
+              <span style="flex-shrink:0;">📁</span>
+              <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(p.name)}</span>
+              ${dotHtml}
+              ${delBtnHtml}
+              <span class="sb-cnt-badge">${shopPosts.length}</span>
+            </div>
+          `;
+        }).join('');
+      }
       refreshIcons();
     }
 
@@ -1209,7 +1222,7 @@ const $ = id => document.getElementById(id);
         $('pageHeaderTitle').textContent = 'Khu Vận Hành & Bàn Giao (Operation Hub)';
         $('pageHeaderDesc').textContent = 'Cầu nối chung giữa Content ↔ Dev / Ads / IT: Ánh xạ bài chạy Ads, bơm Traffic, Seeding và bàn giao lên Sản phẩm Web/Shopee.';
         $('planControlsMount').style.display = 'none';
-        renderOperationHubView();
+        renderOperationHubView(true);
         return;
       } else if (CURRENT_PAGE === 'dev') {
         $('breadcrumbCurrent').textContent = 'Dev & IT Hub';

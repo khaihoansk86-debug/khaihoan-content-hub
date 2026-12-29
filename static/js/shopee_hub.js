@@ -95,6 +95,22 @@ window.openDrivePreviewModal = (url, title = 'Thư mục ảnh Google Drive') =>
   `);
 };
 
+let _SHOPEE_INFLIGHT = null;
+
+window.prefetchShopeeHub = () => {
+  if (_SHOPEE_CACHE_LOADED && (Date.now() - _SHOPEE_CACHE_TS < 120000)) return _SHOPEE_INFLIGHT;
+  if (_SHOPEE_INFLIGHT) return _SHOPEE_INFLIGHT;
+  _SHOPEE_INFLIGHT = req('/api/shopee/overview').then(fresh => {
+    SHOPEE_CACHE = fresh;
+    _SHOPEE_CACHE_LOADED = true;
+    _SHOPEE_CACHE_TS = Date.now();
+    return fresh;
+  }).catch(() => null).finally(() => {
+    _SHOPEE_INFLIGHT = null;
+  });
+  return _SHOPEE_INFLIGHT;
+};
+
 async function renderShopeeHubPanel(forceNetwork = false) {
   const host = $('shopeeHubHost');
   if (!host) return;
@@ -104,10 +120,10 @@ async function renderShopeeHubPanel(forceNetwork = false) {
   const prevSelStart = wasFilterInput ? activeEl.selectionStart : null;
 
   try {
-    const cacheFresh = _SHOPEE_CACHE_LOADED && !forceNetwork && (Date.now() - _SHOPEE_CACHE_TS < 45000);
+    const cacheFresh = _SHOPEE_CACHE_LOADED && !forceNetwork && (Date.now() - _SHOPEE_CACHE_TS < 180000);
     if (!cacheFresh) {
-      const fresh = await req('/api/shopee/overview');
-      if (mySeq !== _SHOPEE_REQ_SEQ) return;
+      const fresh = await (_SHOPEE_INFLIGHT || req('/api/shopee/overview'));
+      if (!fresh || mySeq !== _SHOPEE_REQ_SEQ) return;
       SHOPEE_CACHE = fresh;
       _SHOPEE_CACHE_LOADED = true;
       _SHOPEE_CACHE_TS = Date.now();
