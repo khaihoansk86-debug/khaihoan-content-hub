@@ -1,5 +1,12 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '17.3';
+    const HUB_CLIENT_UI_BUILD = '18.0';
+    window.triggerAppleSpatialTransition = () => {
+      const m = $('dbViewMount');
+      if (!m) return;
+      m.classList.remove('apple-view-enter');
+      void m.offsetWidth;
+      m.classList.add('apple-view-enter');
+    };
     function _checkServerUiBuildHotReload(serverBuild) {
       const sb = String(serverBuild || '').trim();
       if (!sb || sb === HUB_CLIENT_UI_BUILD) return false;
@@ -206,6 +213,9 @@ const $ = id => document.getElementById(id);
       }
       _LOAD_DATA_INFLIGHT = false;
       if (_checkServerUiBuildHotReload(STATE.ui_build)) return;
+      if (STATE && (!Array.isArray(STATE.posts) || !STATE.posts.length) && Array.isArray(STATE.all_posts)) {
+        STATE.posts = STATE.all_posts;
+      }
       CURRENT_USER = STATE.user || CURRENT_USER;
       hideLoginOverlay();
       applyRoleVisibility();
@@ -307,7 +317,8 @@ const $ = id => document.getElementById(id);
     }
 
     function setupSSE() {
-      const es = new EventSource('/api/events');
+      const es = window._HUB_SSE || new EventSource('/api/events');
+      window._HUB_SSE = es;
       es.addEventListener('posts_updated', () => scheduleSseReload(1000));
       es.addEventListener('profiles_updated', () => scheduleSseReload(1200));
       es.addEventListener('message_created', () => scheduleSseReload(1200));
@@ -1080,6 +1091,7 @@ const $ = id => document.getElementById(id);
       }
       renderSidebar();
       renderCurrentPage();
+      triggerAppleSpatialTransition();
     };
 
     window.selectShopPage = pid => {
@@ -1095,6 +1107,7 @@ const $ = id => document.getElementById(id);
       CHANNEL_BAR_SEARCH = '';
       renderSidebar();
       renderCurrentPage();
+      triggerAppleSpatialTransition();
     };
 
     window.selectProfileChannel = chId => {
@@ -1159,6 +1172,7 @@ const $ = id => document.getElementById(id);
       if (activeTab) activeTab.classList.add('active');
       renderSidebar();
       renderCurrentPage();
+      triggerAppleSpatialTransition();
     };
 
     function renderCurrentPage() {

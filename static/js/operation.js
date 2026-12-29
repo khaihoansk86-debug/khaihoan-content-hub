@@ -207,6 +207,7 @@ window.prefetchOperationHub = () => {
 window.switchOpsSubTab = sub => {
   OPS_SUBTAB = sub;
   renderOperationHubView(true);
+  if (typeof triggerAppleSpatialTransition === 'function') triggerAppleSpatialTransition();
 };
 
 window.invalidateOpsCache = () => {

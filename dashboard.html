@@ -5,15 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Khải Hoàn Ops Hub · Trung Tâm Vận Hành</title>
   
-  <!-- Modern Typography: Inter & Plus Jakarta Sans -->
+  <!-- Modern Typography & Preconnect Hints -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
+  <link rel="preload" href="/static/styles.css?v=18.0" as="style">
+  <link rel="preload" href="/static/js/core_content.js?v=18.0" as="script">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
-  <!-- Lucide Icons -->
-  <script src="https://unpkg.com/lucide@latest"></script>
+  <link rel="stylesheet" href="/static/styles.css?v=18.0">
 
-  <link rel="stylesheet" href="/static/styles.css?v=17.1">
+  <!-- Non-blocking pinned Lucide Icons (0ms render blocking, zero CDN redirect) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js" onload="if(window.lucide)lucide.createIcons()"></script>
 </head>
 <body>
 
@@ -520,7 +523,22 @@
       </div>
 
       <!-- MAIN DATABASE OR BRAND VOICE VIEW CONTAINER -->
-      <div id="dbViewMount"></div>
+      <div id="dbViewMount">
+        <div class="apple-boot-skeleton" aria-hidden="true">
+          <div class="apple-skeleton-grid">
+            <div class="apple-skeleton-card"><div class="apple-shimmer-bar w-40"></div><div class="apple-shimmer-bar h-lg w-60"></div><div class="apple-shimmer-bar w-80"></div></div>
+            <div class="apple-skeleton-card"><div class="apple-shimmer-bar w-40"></div><div class="apple-shimmer-bar h-lg w-50"></div><div class="apple-shimmer-bar w-70"></div></div>
+            <div class="apple-skeleton-card"><div class="apple-shimmer-bar w-40"></div><div class="apple-shimmer-bar h-lg w-60"></div><div class="apple-shimmer-bar w-75"></div></div>
+            <div class="apple-skeleton-card"><div class="apple-shimmer-bar w-40"></div><div class="apple-shimmer-bar h-lg w-50"></div><div class="apple-shimmer-bar w-65"></div></div>
+          </div>
+          <div class="apple-skeleton-table">
+            <div class="apple-shimmer-bar w-30"></div>
+            <div class="apple-shimmer-bar w-100"></div>
+            <div class="apple-shimmer-bar w-95"></div>
+            <div class="apple-shimmer-bar w-90"></div>
+          </div>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -2889,11 +2907,11 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=17.3"></script>
+  <script src="/static/js/core_content.js?v=18.0"></script>
   <script src="/static/js/studio.js?v=8.0"></script>
   <script src="/static/js/review.js?v=11.5"></script>
-  <script src="/static/js/operation.js?v=14.8"></script>
-  <script src="/static/js/shopee_hub.js?v=3.7"></script>
+  <script src="/static/js/operation.js?v=18.0"></script>
+  <script src="/static/js/shopee_hub.js?v=18.0"></script>
   <script src="/static/js/dev.js?v=17.1"></script>
   <script src="/static/js/admin.js?v=11.3"></script>
   <script src="/static/js/notes.js?v=11.2"></script>
@@ -3119,7 +3137,8 @@
     function bindPhase1BSSE() {
       if (P1B.sseBound) return;
       P1B.sseBound = true;
-      const es = new EventSource('/api/events');
+      const es = window._HUB_SSE || new EventSource('/api/events');
+      window._HUB_SSE = es;
       es.addEventListener('notification_created', (ev) => {
         if (!CURRENT_USER) return;
         try {

@@ -2687,7 +2687,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "17.3"
+UI_BUILD_VERSION = "18.0"
 
 
 async def api_auth_login(request):
@@ -2903,7 +2903,7 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
     posts_day = [
         p for p in hub.list_posts(date_str=date_str)
         if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)
-    ] if has_content else []
+    ] if (has_content and date_str and date_str.strip()) else []
     all_posts = [
         p for p in hub.list_posts(start_date=win_start, end_date=win_end, include_active_unfinished=True, limit=1500)
         if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)
@@ -9300,6 +9300,22 @@ class NoCacheDynamicMiddleware:
         path = str(scope.get("path") or "")
         if path.startswith("/api/media/"):
             await self.app(scope, receive, send)
+            return
+
+        # Immutable 1-year browser cache for versioned `/static/*?v=...` assets (0ms reload while HTML stays no-store)
+        qs_bytes = bytes(scope.get("query_string") or b"")
+        if path.startswith("/static/") and b"v=" in qs_bytes:
+            async def send_with_immutable_cache(message):
+                if message.get("type") == "http.response.start":
+                    headers = [
+                        (k, v) for (k, v) in (message.get("headers") or [])
+                        if k.lower() not in (b"cache-control", b"pragma")
+                    ]
+                    headers.append((b"cache-control", b"public, max-age=31536000, immutable"))
+                    message = {**message, "headers": headers}
+                await send(message)
+
+            await self.app(scope, receive, send_with_immutable_cache)
             return
 
         async def send_with_nocache(message):

@@ -29,6 +29,7 @@ window.switchShopeeTab = tab => {
   SHOPEE_TAB = tab || 'products';
   SHOPEE_FILTERS.q = '';
   renderShopeeHubPanel();
+  if (typeof triggerAppleSpatialTransition === 'function') triggerAppleSpatialTransition();
 };
 
 function _syncShopeeSidebarState() {
