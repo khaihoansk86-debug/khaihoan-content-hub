@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '18.11';
+    const HUB_CLIENT_UI_BUILD = '18.12';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -4063,6 +4063,7 @@ const $ = id => document.getElementById(id);
     let FB_MOD_VIEW = 'table'; // 'table' | 'calendar' | 'inbox'
     let FB_MOD_SORT_COL = 'scheduled_date'; // 'ref_code' | 'channel' | 'scheduled_date' | 'status'
     let FB_MOD_SORT_DIR = 'desc'; // 'desc' | 'asc'
+    let FB_MOD_PAGE_LIMIT = 35;
     const FB_EXPANDED_CAPTIONS = new Set();
 
     window.toggleFbSortCol = col => {
@@ -5083,7 +5084,18 @@ const $ = id => document.getElementById(id);
         `;
       }).join('');
 
-      const rowsHtml = allFbPosts.map(p => {
+      const visibleFbPosts = allFbPosts.slice(0, FB_MOD_PAGE_LIMIT);
+      const fbMoreRowHtml = allFbPosts.length > FB_MOD_PAGE_LIMIT ? `
+        <tr>
+          <td colspan="4" style="text-align:center;padding:12px;">
+            <button type="button" class="btn-notion" onclick="FB_MOD_PAGE_LIMIT+=50;renderFacebookModuleView();">
+              <i data-lucide="chevrons-down" style="width:13px;height:13px;"></i>
+              Hiển thị ${visibleFbPosts.length}/${allFbPosts.length} bài · Bấm xem thêm ${Math.min(50, allFbPosts.length - FB_MOD_PAGE_LIMIT)} bài cũ hơn
+            </button>
+          </td>
+        </tr>
+      ` : '';
+      const rowsHtml = (visibleFbPosts.map(p => {
         const ch = chMap[p.channel_id] || fbChannels[0] || null;
         const hasApi = Boolean(ch && ch.has_token && ch.page_id);
         const refTxt = _formatPostRef(p, shop);
@@ -5173,7 +5185,7 @@ const $ = id => document.getElementById(id);
             </td>
           </tr>
         `;
-      }).join('') || `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào. Giao lệnh cho <b>Anti</b> hoặc bấm <b>🔄 Kéo bài &amp; Reels từ Meta</b>.</td></tr>`;
+      }).join('') + fbMoreRowHtml) || `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào. Giao lệnh cho <b>Anti</b> hoặc bấm <b>🔄 Kéo bài &amp; Reels từ Meta</b>.</td></tr>`;
 
       const slaRaw = STATE.fb_inbox_sla || {};
       const slaThreadsAll = (slaRaw.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === shop.id);
@@ -5331,6 +5343,7 @@ const $ = id => document.getElementById(id);
 
     window.setFbStatusFilter = st => {
       FB_MOD_STATUS_FILTER = (FB_MOD_STATUS_FILTER === st) ? '' : (st || '');
+      FB_MOD_PAGE_LIMIT = 35;
       renderFacebookModuleView();
     };
 
@@ -5438,6 +5451,7 @@ const $ = id => document.getElementById(id);
 
     window.toggleFbModulePageFilter = chId => {
       FB_MOD_CHANNEL_FILTER = (FB_MOD_CHANNEL_FILTER === chId) ? '' : (chId || '');
+      FB_MOD_PAGE_LIMIT = 35;
       renderFacebookModuleView();
     };
 
