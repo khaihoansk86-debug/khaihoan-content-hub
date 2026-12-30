@@ -378,7 +378,7 @@ function buildOpsAdsFbHtml() {
     return `
       <div style="display:flex;flex-direction:column;gap:6px;width:100%;">
         ${topBar}
-        <iframe id="adsToolIframe" src="/ext-tool/ads/" style="width:100%;height:calc(100vh - 108px);min-height:640px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
+        <iframe id="adsToolIframe" src="/ext-tool/ads/" style="width:100%;height:calc(100vh - 122px);min-height:630px;border:1px solid var(--border);border-radius:12px;background:#0f121c;box-shadow:var(--shadow-3d-frame);"></iframe>
       </div>
     `;
   }
@@ -502,7 +502,7 @@ window.toggleKeywordToolFullscreen = () => {
     wrap.style.padding = KEYWORD_TOOL_FULLSCREEN ? '10px 14px' : '0';
   }
   if (frame) {
-    frame.style.height = KEYWORD_TOOL_FULLSCREEN ? 'calc(100vh - 58px)' : 'calc(100vh - 108px)';
+    frame.style.height = KEYWORD_TOOL_FULLSCREEN ? 'calc(100vh - 58px)' : 'calc(100vh - 122px)';
   }
   if (btn) btn.innerHTML = KEYWORD_TOOL_FULLSCREEN
     ? '<i data-lucide="minimize-2" style="width:12.5px;height:12.5px;"></i> Thu gọn'
@@ -515,7 +515,7 @@ function buildOpsKeywordToolHtml() {
 
   return `
     <div id="kwToolWrap" style="display:flex;flex-direction:column;gap:8px;width:100%;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:9px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 12px;background:var(--surface-3d-bar);border:1px solid var(--border);border-radius:11px;box-shadow:var(--shadow-3d-bar);">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <i data-lucide="search-code" style="width:15px;height:15px;color:#409cff;"></i>
           <strong style="font-size:13px;color:var(--text);">Tool Từ Khóa Shopee (Scraping Tool Keyword - Pro)</strong>
@@ -530,7 +530,7 @@ function buildOpsKeywordToolHtml() {
         </div>
       </div>
 
-      <iframe id="kwToolIframe" src="${embedSrc}" style="width:100%;height:calc(100vh - 108px);min-height:640px;border:1px solid var(--border);border-radius:10px;background:#0f121c;"></iframe>
+      <iframe id="kwToolIframe" src="${embedSrc}" style="width:100%;height:calc(100vh - 122px);min-height:630px;border:1px solid var(--border);border-radius:12px;background:#0f121c;box-shadow:var(--shadow-3d-frame);"></iframe>
     </div>
   `;
 }
