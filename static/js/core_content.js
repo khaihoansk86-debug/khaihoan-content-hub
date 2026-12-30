@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '18.12';
+    const HUB_CLIENT_UI_BUILD = '19.0';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -11,7 +11,7 @@ const $ = id => document.getElementById(id);
         '.ov-strip', '.cat-staff-bar', '.project-card', '.home-panel', '.home-kpi-card',
         '.fb-mod-head', '.fb-page-engine-card', '.fb-filter-bar', '.p1b-ops-strip', '.p1b-zone-card',
         '.p2-acc-rail', '.mp-shell', '.fbi-shell', '.filter-bar', '.notion-table-wrap',
-        '.it-server-card', '.it-project-block', '.it-toolbar', '.studio-panel', '.kb-tree-panel',
+        '.it-server-card', '.it-project-block', '.it-dev-filter-bar', '.it-proj-table-wrap', '.it-toolbar', '.studio-panel', '.kb-tree-panel',
       ].join(',');
       const targets = [];
       const found = m.querySelectorAll(selector);
@@ -506,7 +506,8 @@ const $ = id => document.getElementById(id);
       es.addEventListener('message_created', () => scheduleSseReload(1200));
       es.addEventListener('dev_updated', () => {
         const peekOpen = ($('devPeekPanel') && $('devPeekPanel').classList.contains('open'))
-          || ($('devUpdatePeekPanel') && $('devUpdatePeekPanel').classList.contains('open'));
+          || ($('devUpdatePeekPanel') && $('devUpdatePeekPanel').classList.contains('open'))
+          || ($('devProjectPeekPanel') && $('devProjectPeekPanel').classList.contains('open'));
         if (peekOpen) return;
         scheduleSseReload(900);
       });
@@ -999,10 +1000,13 @@ const $ = id => document.getElementById(id);
       const devReposList = STATE.dev_repos || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.repos : []) || [];
       const devDbsList = STATE.dev_databases || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.databases : []) || [];
       const devUpdatesList = STATE.dev_updates || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.updates : []) || [];
+      const devCommentsList = STATE.dev_comments || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.comments : []) || [];
+      const openProjCmtsCnt = devCommentsList.filter(c => c.status !== 'done').length;
       const pendingUpdCnt = devUpdatesList.filter(u => ['planned', 'deploying', 'verifying'].includes(u.status)).length
         + devReposList.filter(r => r.needs_update).length;
 
       $('countDevTasks').textContent = openDevCnt;
+      if ($('countDevComments')) $('countDevComments').textContent = openProjCmtsCnt;
       if ($('countDevDbs')) $('countDevDbs').textContent = devDbsList.length;
       if ($('countDevUpdates')) $('countDevUpdates').textContent = pendingUpdCnt;
       if ($('countDevRepos')) $('countDevRepos').textContent = devReposList.length;
@@ -1017,7 +1021,7 @@ const $ = id => document.getElementById(id);
       if ($('pillarCount_content')) $('pillarCount_content').textContent = reviewCount > 0 ? `${reviewCount} duyệt` : all.length;
       if ($('pillarCount_it')) {
         const activeUpdOnly = (STATE.dev_updates || []).filter(u => ['planned', 'deploying', 'verifying'].includes(u.status)).length;
-        $('pillarCount_it').textContent = activeUpdOnly > 0 ? `${openDevCnt + activeUpdOnly}` : openDevCnt;
+        $('pillarCount_it').textContent = openProjCmtsCnt + openDevCnt + activeUpdOnly;
       }
       if ($('pillarCount_shopee') && STATE.ops_stats) {
         const spRet = STATE.ops_stats.shopee_returns_pending || 0;
@@ -1057,8 +1061,8 @@ const $ = id => document.getElementById(id);
       const canApprove = CURRENT_USER && ['admin', 'manager', 'content'].includes(CURRENT_USER.role) && canContent;
       if ($('btnBatchApproveTop')) $('btnBatchApproveTop').style.display = (pillar === 'content' && canApprove && reviewCount > 0) ? 'inline-flex' : 'none';
       if ($('btnNewDocTop')) $('btnNewDocTop').style.display = (pillar === 'content' && canContent && isInActiveProject) ? 'inline-flex' : 'none';
-      if ($('btnNewItTaskTop')) $('btnNewItTaskTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
-      if ($('btnNewItUpdateTop')) $('btnNewItUpdateTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
+      if ($('btnNewItTaskTop')) $('btnNewItTaskTop').style.display = (pillar === 'it' && canDev && CURRENT_PAGE !== 'it_home') ? 'inline-flex' : 'none';
+      if ($('btnNewItUpdateTop')) $('btnNewItUpdateTop').style.display = (pillar === 'it' && canDev && CURRENT_PAGE !== 'it_home') ? 'inline-flex' : 'none';
       if ($('btnConnectGitTop')) $('btnConnectGitTop').style.display = (pillar === 'it' && canDev) ? 'inline-flex' : 'none';
       if ($('btnNewOpsProdTop')) $('btnNewOpsProdTop').style.display = 'none';
       if ($('btnNewShopTop')) $('btnNewShopTop').style.display = (pillar === 'fleet' && isMgr) ? 'inline-flex' : 'none';
@@ -1067,38 +1071,36 @@ const $ = id => document.getElementById(id);
         el.classList.toggle('active', el.dataset.nav === CURRENT_PAGE);
       });
 
-      // Render IT Sidebar Dynamic Project Groups Tree (only when IT pillar is visible)
+      // Render IT Sidebar Dynamic Root Projects Tree (only when IT pillar is visible)
       if (pillar === 'it' && canDev && $('sidebarItModulesList')) {
         const curMod = typeof DEV_FILTER_MODULE !== 'undefined' ? DEV_FILTER_MODULE : '';
         const curRepoGrp = typeof DEV_REPO_FILTER_GROUP !== 'undefined' ? DEV_REPO_FILTER_GROUP : '';
         const curTab = typeof DEV_MAIN_TAB !== 'undefined' ? DEV_MAIN_TAB : 'tasks';
-        if ($('itNavOverview')) $('itNavOverview').classList.toggle('active', CURRENT_PAGE === 'it_home');
+        const curRootFilter = typeof IT_ROOT_FILTER !== 'undefined' ? IT_ROOT_FILTER : '';
+        if ($('itNavOverview')) $('itNavOverview').classList.toggle('active', CURRENT_PAGE === 'it_home' && !curRootFilter);
         if ($('itNavInfra')) $('itNavInfra').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'infra');
         if ($('itNavTasks')) $('itNavTasks').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'tasks' && !curMod);
         if ($('itNavUpdates')) $('itNavUpdates').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'updates');
         if ($('itNavRepos')) $('itNavRepos').classList.toggle('active', CURRENT_PAGE === 'dev' && curTab === 'repos' && !curRepoGrp);
 
-        const groupSet = new Set();
-        devReposList.forEach(r => { if (r.project_group) groupSet.add(r.project_group); });
-        devTasks.forEach(t => { if (t.module) groupSet.add(t.module); });
-        if (!groupSet.size) {
-          ['Content Hub', 'POS & Cửa Hàng', 'Web Derma/Pharma', 'Shopee & E-com', 'Ads & Marketing', 'Zalo & Automation'].forEach(g => groupSet.add(g));
+        const devProjs = STATE.dev_projects || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.projects : []) || [];
+        const rootProjs = devProjs.filter(p => !p.parent_id);
+        if (rootProjs.length) {
+          $('sidebarItModulesList').innerHTML = rootProjs.map(rt => {
+            const act = CURRENT_PAGE === 'it_home' && curRootFilter === rt.id;
+            const cmtCnt = rt.tree_open_comments_count || rt.open_comments_count || 0;
+            const kidCnt = rt.children_count || 0;
+            return `
+              <div class="sb-tree-item ${act ? 'active' : ''}" onclick="filterItByRootProject('${esc(rt.id)}')" title="${esc(rt.display_title)} (${kidCnt} dự án con)">
+                <span class="sb-tree-caret" style="font-family:ui-monospace,monospace;font-size:10px;color:#7dd3fc;">${esc(rt.code)}</span>
+                <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(rt.display_title)}</span>
+                ${cmtCnt ? `<span class="sb-cnt-badge">${cmtCnt}</span>` : (kidCnt ? `<span style="font-size:10px;color:var(--text-dim);">+${kidCnt}</span>` : '')}
+              </div>
+            `;
+          }).join('');
+        } else {
+          $('sidebarItModulesList').innerHTML = '';
         }
-        const mods = Array.from(groupSet).sort((a, b) => a.localeCompare(b, 'vi'));
-        $('sidebarItModulesList').innerHTML = mods.map(m => {
-          const tCnt = devTasks.filter(t => t.module === m && t.status !== 'done').length;
-          const rCnt = devReposList.filter(r => (r.project_group || 'Chung') === m).length;
-          const act = CURRENT_PAGE === 'dev' && ((curTab === 'tasks' && curMod === m) || (curTab === 'repos' && curRepoGrp === m));
-          const targetTab = (curTab === 'repos' || (tCnt === 0 && rCnt > 0 && curTab !== 'tasks')) ? 'repos' : 'tasks';
-          return `
-            <div class="sb-tree-item ${act ? 'active' : ''}" onclick="selectItNav('${targetTab}', '${esc(m)}')" title="${rCnt} repo · ${tCnt} việc mở">
-              <span class="sb-tree-caret">·</span>
-              <i data-lucide="layers" style="width:13px;height:13px;color:var(--text-dim);flex-shrink:0;"></i>
-              <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(m)}</span>
-              ${tCnt ? `<span class="sb-cnt-badge">${tCnt}</span>` : (rCnt ? `<span style="font-size:10.5px;color:var(--text-dim);">${rCnt}r</span>` : '')}
-            </div>
-          `;
-        }).join('');
       }
 
       // Render Operation Sidebar Channels & Live Badges (Web + Ads + Campaigns + Shopee)
@@ -1431,10 +1433,10 @@ const $ = id => document.getElementById(id);
         renderShopMetricsView();
         return;
       } else if (CURRENT_PAGE === 'it_home') {
-        $('breadcrumbCurrent').textContent = 'Tổng quan Dự án · Repo · Database · Server';
-        $('pageHeaderIcon').innerHTML = '<i data-lucide="cpu" style="color:#30d158;"></i>';
-        $('pageHeaderTitle').textContent = 'Bản Đồ Tổng Quan Dự Án, Kho Git, Database & Tình Trạng Server';
-        $('pageHeaderDesc').textContent = 'Quan sát trực tiếp tình trạng Server Xeon / Hosting, Database nào nằm ở máy nào, tóm tắt từng Dự án kèm toàn bộ các Repo liên quan.';
+        $('breadcrumbCurrent').textContent = 'Bảng Dự án · Repo · Giao việc Đa Dev';
+        $('pageHeaderIcon').innerHTML = '<i data-lucide="folder-tree" style="color:#38bdf8;"></i>';
+        $('pageHeaderTitle').textContent = 'Bảng Quản Lý Dự Án, Repo Đi Kèm & Giao Việc Đa Dev';
+        $('pageHeaderDesc').textContent = 'Gom theo Dự án gốc → Dự án con liên thông · Phân công trực tiếp cho từng IT · Để lại Comment tại dự án để IT hoặc Anti vào Repo đọc Server & xử lý ngay.';
         $('planControlsMount').style.display = 'none';
         if (typeof renderDevOverviewDashboard === 'function') renderDevOverviewDashboard();
         else renderItOverviewView();

@@ -78,6 +78,7 @@ _load_dotenv(Path(__file__).resolve().parent / ".env")
 import auth
 import fb_inbox
 import hub
+import it_workspace
 import media
 import ops_notion_bridge
 import shopee_hub
@@ -536,11 +537,74 @@ TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="hub_get_it_infrastructure",
-        description="Xem toàn cảnh hạ tầng Tab IT: Tóm tắt các Dự án & Repo đi kèm, Bản đồ Database nằm ở máy nào, và Tình trạng Server Live (CPU, RAM, Disk, các cổng dịch vụ).",
+        description="READ-ONLY: Xem toàn cảnh hạ tầng Tab IT: Cây phân cấp Dự án gốc -> Dự án con, người phụ trách (vd: IT Đạt), Repo đi kèm, Comment công việc đang mở, Bản đồ Database ở máy nào và Tình trạng Server Live.",
         input_schema={
             "type": "object",
             "properties": {
                 "force_probe": {"type": "boolean", "description": "Đặt true để quét TCP/HTTP/SQLite mới nhất ngay lập tức"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_get_project_anti_context",
+        description=(
+            "READ-ONLY: Lấy trọn bộ hồ sơ kiến trúc & liên thông của 1 hoặc nhiều Dự án (vd: ['hub', 'keyword'] hoặc 'PRJ-01, PRJ-01B') "
+            "để Anti vào repo đọc và code tổng thể ngay: trả về danh sách Git Repo URL, đường dẫn thư mục trên Xeon & Máy Dev, "
+            "Server/IP/Port chạy từng dịch vụ, cổng Reverse Proxy liên thông, Database nằm ở máy nào, lệnh Deploy và các Comment công việc đang mở."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "projects": {
+                    "type": "string",
+                    "description": "Mã hoặc tên 1 hay nhiều dự án cách nhau dấu phẩy (vd: 'PRJ-01, PRJ-01B' hoặc 'hub, keyword' hoặc 'ads')",
+                },
+                "comment_id": {
+                    "type": "string",
+                    "description": "Mã comment công việc cụ thể cần xử lý (vd: 'CMT-001', tùy chọn)",
+                },
+                "include_linked": {
+                    "type": "boolean",
+                    "description": "Mặc định true — tự động lấy kèm Dự án cha/con và Dự án có server liên thông",
+                },
+            },
+            "required": ["projects"],
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_list_project_comments",
+        description="READ-ONLY: Đọc danh sách Comment giao việc / yêu cầu Update trên các Dự án IT (lọc theo dự án, trạng thái open/doing/done hoặc IT phụ trách như 'IT Đạt').",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "project_id": {"type": "string", "description": "Mã dự án (vd: 'PRJ-01', 'PRJ-01B', 'keyword', để trống = tất cả)"},
+                "status": {"type": "string", "enum": ["open", "doing", "done", ""], "description": "Trạng thái comment"},
+                "assignee": {"type": "string", "description": "Tên hoặc ID IT phụ trách (vd: 'IT Đạt')"},
+                "limit": {"type": "integer", "description": "Số lượng tối đa (mặc định 100)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_post_project_comment",
+        description=(
+            "Để lại Comment công việc / yêu cầu Update mới trực tiếp vào 1 Dự án IT, HOẶC cập nhật trạng thái (`open` -> `doing` -> `done`), "
+            "ghi chú kết quả xử lý (`resolution_note`) và mã `commit_sha` khi Anti / IT đã hoàn thành comment `comment_id`."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "comment_id": {"type": "string", "description": "Mã comment cần cập nhật (vd: 'CMT-001'). Để trống nếu tạo comment mới."},
+                "project_id": {"type": "string", "description": "Mã dự án khi tạo comment mới (vd: 'PRJ-01', 'PRJ-01B', 'keyword', 'ads')"},
+                "content": {"type": "string", "description": "Nội dung công việc / yêu cầu update"},
+                "kind": {"type": "string", "enum": ["task", "update", "bug", "note"], "description": "Phân loại (mặc định 'task')"},
+                "status": {"type": "string", "enum": ["open", "doing", "done"], "description": "Trạng thái xử lý"},
+                "assignee_name": {"type": "string", "description": "Giao cho IT nào (vd: 'IT Đạt')"},
+                "repo_id": {"type": "string", "description": "Mã repo cụ thể nếu có (vd: 'RP-01')"},
+                "resolution_note": {"type": "string", "description": "Báo cáo kết quả đã sửa / deploy xong"},
+                "commit_sha": {"type": "string", "description": "Mã commit Git đã push"},
             },
             "additionalProperties": False,
         },
@@ -1471,6 +1535,8 @@ _READ_ONLY_MCP_TOOLS = {
     "hub_list_dev_repos",
     "hub_list_project_updates",
     "hub_get_it_infrastructure",
+    "hub_get_project_anti_context",
+    "hub_list_project_comments",
     "hub_list_shop_notes",
     "hub_list_devices",
     "hub_list_skills",
@@ -1743,7 +1809,48 @@ async def _dispatch_async(name: str, args: dict) -> object:
         await broadcast_event("dev_updated", res)
         return res
     if name == "hub_get_it_infrastructure":
-        return await asyncio.to_thread(hub.get_dev_it_overview, bool(args.get("force_probe", False)))
+        return await asyncio.to_thread(it_workspace.get_it_workspace_payload, bool(args.get("force_probe", False)))
+    if name == "hub_get_project_anti_context":
+        return await asyncio.to_thread(
+            it_workspace.build_anti_project_context,
+            project_refs=str(args.get("projects") or ""),
+            comment_id=str(args.get("comment_id") or ""),
+            include_linked=bool(args.get("include_linked", True)),
+        )
+    if name == "hub_list_project_comments":
+        return await asyncio.to_thread(
+            it_workspace.list_project_comments,
+            project_id=str(args.get("project_id") or ""),
+            status=str(args.get("status") or ""),
+            assignee=str(args.get("assignee") or ""),
+            limit=int(args.get("limit") or 100),
+        )
+    if name == "hub_post_project_comment":
+        mcp_u = _CURRENT_MCP_USER.get()
+        actor_name = (mcp_u.get("display_name") if mcp_u else "") or "Anti Agent"
+        actor_id = (mcp_u.get("id") if mcp_u else "") or "anti"
+        cid_arg = str(args.get("comment_id") or "").strip()
+        if cid_arg:
+            patch_fields = {
+                k: args[k]
+                for k in ("content", "kind", "status", "assignee_name", "repo_id", "resolution_note", "commit_sha")
+                if k in args and args[k] is not None
+            }
+            res = await asyncio.to_thread(it_workspace.update_project_comment, cid_arg, patch_fields)
+        else:
+            res = await asyncio.to_thread(
+                it_workspace.add_project_comment,
+                project_id=str(args.get("project_id") or "PRJ-01"),
+                content=str(args.get("content") or ""),
+                author_name=actor_name,
+                author_id=actor_id,
+                kind=str(args.get("kind") or "task"),
+                status=str(args.get("status") or "open"),
+                assignee_name=str(args.get("assignee_name") or ""),
+                repo_id=str(args.get("repo_id") or ""),
+            )
+        await broadcast_event("dev_updated", {"comment": res})
+        return res
     if name == "hub_list_shop_notes":
         pid_arg = str(args.get("profile_id") or "").strip()
         if pid_arg in ("ops_ads", "ads_fb"):
@@ -2811,7 +2918,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "18.12"
+UI_BUILD_VERSION = "19.0"
 
 
 async def api_auth_login(request):
@@ -3036,7 +3143,7 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
         p for p in hub.list_trashed_posts()
         if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)
     ] if has_content else []
-    dev_ov = hub.get_dev_it_overview(fast_state=True) if has_dev else {"projects": [], "databases": [], "servers": [], "tasks": [], "repos": [], "updates": [], "connections": [], "summary": {}}
+    dev_ov = it_workspace.get_it_workspace_payload(fast_state=True) if has_dev else {"projects": [], "comments": [], "dev_roster": [], "databases": [], "servers": [], "tasks": [], "repos": [], "updates": [], "connections": [], "summary": {}}
     dev_tasks = dev_ov["tasks"]
     personal_notes = hub.list_notes(scope="personal", owner_user_id=user["id"]) if has_private else []
     devices = (
@@ -3086,6 +3193,8 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
         "trash_count": len(trashed),
         "dev_tasks": dev_tasks,
         "dev_projects": dev_ov.get("projects", []),
+        "dev_comments": dev_ov.get("comments", []),
+        "dev_roster": dev_ov.get("dev_roster", []),
         "dev_databases": dev_ov.get("databases", []),
         "dev_servers": dev_ov.get("servers", []),
         "dev_repos": dev_ov["repos"],
@@ -5181,7 +5290,7 @@ async def api_dev_overview(request):
     if not auth.can_access_tab(user, "dev"):
         return JSONResponse({"error": "Bạn không có quyền truy cập Tab Dev & IT."}, status_code=403)
     force = request.query_params.get("force", "") in ("1", "true")
-    data = await asyncio.to_thread(hub.get_dev_it_overview, force)
+    data = await asyncio.to_thread(it_workspace.get_it_workspace_payload, force)
     return JSONResponse(data)
 
 
@@ -5284,7 +5393,7 @@ async def api_dev_git_connections_list(request):
         return err
     if not auth.can_access_tab(user, "dev"):
         return JSONResponse({"error": "Bạn không có quyền truy cập Kho Git."}, status_code=403)
-    ov = await asyncio.to_thread(hub.get_dev_it_overview)
+    ov = await asyncio.to_thread(it_workspace.get_it_workspace_payload)
     return JSONResponse(ov)
 
 
@@ -5568,7 +5677,7 @@ async def api_dev_infra_probe(request):
     if not auth.can_access_tab(user, "dev"):
         return JSONResponse({"error": "Bạn không có quyền quét hạ tầng IT."}, status_code=403)
     try:
-        res = await asyncio.to_thread(hub.get_dev_it_overview, True)
+        res = await asyncio.to_thread(it_workspace.get_it_workspace_payload, True)
         await broadcast_event("dev_updated", {"infra_probed": True})
         return JSONResponse(res)
     except Exception as exc:
@@ -5583,16 +5692,127 @@ async def api_dev_projects_upsert(request):
         return JSONResponse({"error": "Bạn không có quyền sửa Hồ sơ Dự án."}, status_code=403)
     try:
         body = await request.json()
-        res = hub.upsert_dev_project(
-            project_group=body.get("project_group", ""),
-            display_title=body.get("display_title", ""),
-            summary=body.get("summary", ""),
-            data_flow=body.get("data_flow", ""),
-            primary_server=body.get("primary_server", ""),
-            owner_note=body.get("owner_note", ""),
-        )
-        hub.log_activity(user["display_name"], "upsert_dev_project", "dev_project", res["id"], f"Cập nhật Hồ sơ Dự án '{res['project_group']}'", user_id=user["id"])
+        pid = request.path_params.get("pid") or body.get("id", "")
+        if pid:
+            body = {**body, "id": pid}
+        res = await asyncio.to_thread(it_workspace.save_it_project, body)
+        hub.log_activity(user["display_name"], "save_it_project", "dev_project", res["id"], f"[{res.get('code','')}] {res['display_title']}", user_id=user["id"])
+        await broadcast_event("dev_updated", {"project": res})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_projects_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền xóa Dự án."}, status_code=403)
+    try:
+        pid = request.path_params["pid"]
+        res = await asyncio.to_thread(it_workspace.delete_it_project, pid)
+        hub.log_activity(user["display_name"], "delete_it_project", "dev_project", pid, f"Xóa dự án {pid}", user_id=user["id"])
         await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_project_comments_list(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền đọc comment Dự án."}, status_code=403)
+    pid = request.path_params.get("pid") or request.query_params.get("project_id", "")
+    status = request.query_params.get("status", "")
+    assignee = request.query_params.get("assignee", "")
+    cmts = await asyncio.to_thread(it_workspace.list_project_comments, pid, status, assignee)
+    return JSONResponse({"comments": cmts})
+
+
+async def api_dev_project_comments_create(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền comment giao việc trên Dự án."}, status_code=403)
+    try:
+        body = await request.json()
+        pid = request.path_params.get("pid") or body.get("project_id", "")
+        res = await asyncio.to_thread(
+            it_workspace.add_project_comment,
+            project_id=pid,
+            content=body.get("content", ""),
+            author_name=user["display_name"],
+            author_id=user["id"],
+            kind=body.get("kind", "task"),
+            status=body.get("status", "open"),
+            assignee_id=body.get("assignee_id", ""),
+            assignee_name=body.get("assignee_name", ""),
+            repo_id=body.get("repo_id", ""),
+        )
+        hub.log_activity(user["display_name"], "add_project_comment", "dev_project_comment", res["id"], f"[#{res.get('ref_code','')}] {res['content'][:90]}", user_id=user["id"])
+        try:
+            if res.get("assignee_id") and res["assignee_id"] != user["id"]:
+                with hub.get_db() as db:
+                    zalo_notify.notify_on_assignment(db, user["id"], user["display_name"], res["assignee_id"], f"#{res.get('ref_code','')} {res['content'][:80]}", "Comment Dự Án IT")
+        except Exception:
+            pass
+        await broadcast_event("dev_updated", {"comment": res})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_project_comments_patch(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền cập nhật comment Dự án."}, status_code=403)
+    try:
+        cid = request.path_params["cid"]
+        body = await request.json()
+        res = await asyncio.to_thread(it_workspace.update_project_comment, cid, body)
+        hub.log_activity(user["display_name"], "update_project_comment", "dev_project_comment", res["id"], f"Cập nhật #{res.get('ref_code','')} -> {res['status']}", user_id=user["id"])
+        await broadcast_event("dev_updated", {"comment": res})
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_project_comments_delete(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền xóa comment Dự án."}, status_code=403)
+    try:
+        cid = request.path_params["cid"]
+        res = await asyncio.to_thread(it_workspace.delete_project_comment, cid)
+        await broadcast_event("dev_updated", res)
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_dev_anti_context(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "dev"):
+        return JSONResponse({"error": "Bạn không có quyền tạo context cho Anti."}, status_code=403)
+    try:
+        body = await request.json()
+        res = await asyncio.to_thread(
+            it_workspace.build_anti_project_context,
+            project_refs=body.get("projects") or body.get("project_ids") or [],
+            comment_id=str(body.get("comment_id") or ""),
+            extra_instruction=str(body.get("extra_instruction") or ""),
+            include_linked=bool(body.get("include_linked", True)),
+        )
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -9888,6 +10108,16 @@ routes = [
     Route("/api/dev/updates/{uid}", api_dev_updates_delete, methods=["DELETE"]),
     Route("/api/dev/infra/probe", api_dev_infra_probe, methods=["POST"]),
     Route("/api/dev/projects", api_dev_projects_upsert, methods=["POST"]),
+    Route("/api/dev/projects/save", api_dev_projects_upsert, methods=["POST"]),
+    Route("/api/dev/projects/{pid}", api_dev_projects_upsert, methods=["PATCH"]),
+    Route("/api/dev/projects/{pid}", api_dev_projects_delete, methods=["DELETE"]),
+    Route("/api/dev/projects/{pid}/comments", api_dev_project_comments_list, methods=["GET"]),
+    Route("/api/dev/projects/{pid}/comments", api_dev_project_comments_create, methods=["POST"]),
+    Route("/api/dev/comments", api_dev_project_comments_list, methods=["GET"]),
+    Route("/api/dev/comments", api_dev_project_comments_create, methods=["POST"]),
+    Route("/api/dev/comments/{cid}", api_dev_project_comments_patch, methods=["PATCH"]),
+    Route("/api/dev/comments/{cid}", api_dev_project_comments_delete, methods=["DELETE"]),
+    Route("/api/dev/anti-context", api_dev_anti_context, methods=["POST"]),
     Route("/api/dev/databases", api_dev_databases_upsert, methods=["POST"]),
     Route("/api/dev/databases/{db_id}", api_dev_databases_upsert, methods=["PATCH"]),
     Route("/api/dev/databases/{db_id}", api_dev_databases_delete, methods=["DELETE"]),

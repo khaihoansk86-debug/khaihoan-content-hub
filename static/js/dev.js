@@ -26,10 +26,19 @@ let DEV_UPDATE_FILTER_GROUP = '';
 let DEV_DB_FILTER_MACHINE = '';
 let DEV_OV_PROJECT_SEARCH = '';
 
+let IT_DEV_OWNER_FILTER = 'all'; // 'all' | 'mine' | 'open_comments' | 'unassigned' | '<owner_name>'
+let IT_ROOT_FILTER = ''; // '' or root project id e.g. 'prj_ops_hub_root'
+let IT_COLLAPSED_ROOTS = new Set();
+let IT_ACTIVE_PROJECT_ID = '';
+let IT_CMT_DRAFT_KIND = 'task';
+let IT_SHOW_DONE_COMMENTS = false;
+
 let DRAGGED_DEV_ID = null;
 
 let DEV_GIT_CACHE = {
   projects: [],
+  comments: [],
+  dev_roster: [],
   databases: [],
   servers: [],
   connections: [],
@@ -125,6 +134,12 @@ function _hydrateCacheFromStateFallback() {
   if (!DEV_GIT_CACHE.projects.length && Array.isArray(STATE.dev_projects) && STATE.dev_projects.length) {
     DEV_GIT_CACHE.projects = STATE.dev_projects;
   }
+  if (!DEV_GIT_CACHE.comments.length && Array.isArray(STATE.dev_comments) && STATE.dev_comments.length) {
+    DEV_GIT_CACHE.comments = STATE.dev_comments;
+  }
+  if (!DEV_GIT_CACHE.dev_roster.length && Array.isArray(STATE.dev_roster) && STATE.dev_roster.length) {
+    DEV_GIT_CACHE.dev_roster = STATE.dev_roster;
+  }
   if (!DEV_GIT_CACHE.databases.length && Array.isArray(STATE.dev_databases) && STATE.dev_databases.length) {
     DEV_GIT_CACHE.databases = STATE.dev_databases;
   }
@@ -144,15 +159,20 @@ function _hydrateCacheFromStateFallback() {
 
 function _syncDevCacheIntoGlobalState(data) {
   if (!data || typeof data !== 'object') return;
-  ['projects', 'databases', 'servers', 'connections', 'repos', 'tasks', 'updates'].forEach(k => {
+  ['projects', 'comments', 'dev_roster', 'databases', 'servers', 'connections', 'repos', 'tasks', 'updates'].forEach(k => {
     if (Array.isArray(data[k])) {
       DEV_GIT_CACHE[k] = data[k];
-      STATE[`dev_${k}`] = data[k];
+      if (k === 'dev_roster') STATE.dev_roster = data[k];
+      else STATE[`dev_${k}`] = data[k];
     }
   });
   if (data.summary) {
     DEV_GIT_CACHE.summary = data.summary;
     STATE.dev_summary = data.summary;
+  }
+  if ($('countDevComments')) {
+    const openCmts = (DEV_GIT_CACHE.comments || []).filter(c => c.status !== 'done').length;
+    $('countDevComments').textContent = String(openCmts);
   }
   if (typeof renderSidebar === 'function') renderSidebar();
 }
@@ -177,6 +197,9 @@ async function refreshCurrentItSurface(forceApi = true) {
     await renderDevOverviewDashboard(false);
   } else if (CURRENT_PAGE === 'dev') {
     await renderDevHubView(false);
+  }
+  if (IT_ACTIVE_PROJECT_ID && $('devProjectPeekPanel')?.classList.contains('open')) {
+    renderItProjectDrawerBody();
   }
 }
 
@@ -247,47 +270,47 @@ function _buildTopItNavigation(activeKey, allTasks, allUpdates, allRepos, allDbs
   const openTasksCnt = allTasks.filter(t => t.status !== 'done').length;
   const activeUpdCnt = allUpdates.filter(u => ['planned', 'deploying', 'verifying'].includes(u.status)).length;
   const needUpdReposCnt = allRepos.filter(r => r.needs_update).length;
+  const projects = DEV_GIT_CACHE.projects || [];
+  const openCmtsCnt = (DEV_GIT_CACHE.comments || []).filter(c => c.status !== 'done').length;
+  const onlineDbsCnt = allDbs.filter(d => d.status === 'online').length;
 
   return `
     <div class="it-toolbar">
       <div class="it-seg-group" style="flex-wrap:wrap;">
-        <button type="button" class="it-seg-btn ${activeKey === 'it_home' ? 'active' : ''}" onclick="selectItNav('it_home')">
-          <i data-lucide="layout-dashboard"></i>
-          <span>Tổng quan Dự án &amp; Repo (${allRepos.length})</span>
+        <button type="button" class="it-seg-btn ${activeKey === 'it_home' ? 'active' : ''}" onclick="IT_ROOT_FILTER='';selectItNav('it_home')">
+          <i data-lucide="folder-tree"></i>
+          <span>Bảng Dự án &amp; Repo (${projects.length || allRepos.length}${openCmtsCnt ? ` · ${openCmtsCnt} việc` : ''})</span>
         </button>
         <button type="button" class="it-seg-btn ${activeKey === 'infra' ? 'active' : ''}" onclick="selectItNav('infra', '')">
           <i data-lucide="database"></i>
-          <span>Server &amp; Database (${allDbs.length})</span>
-        </button>
-        <button type="button" class="it-seg-btn ${activeKey === 'tasks' ? 'active' : ''}" onclick="selectItNav('tasks', DEV_FILTER_MODULE)">
-          <i data-lucide="list-checks"></i>
-          <span>Đầu việc IT (${openTasksCnt})</span>
-        </button>
-        <button type="button" class="it-seg-btn ${activeKey === 'updates' ? 'active' : ''}" onclick="selectItNav('updates', '')">
-          <i data-lucide="rocket"></i>
-          <span>Update &amp; Deploy (${activeUpdCnt}${needUpdReposCnt ? ` · ${needUpdReposCnt} mới` : ''})</span>
+          <span>Server &amp; Database (${onlineDbsCnt}/${allDbs.length} Online)</span>
         </button>
         <button type="button" class="it-seg-btn ${activeKey === 'repos' ? 'active' : ''}" onclick="selectItNav('repos', '')">
           <i data-lucide="folder-git-2"></i>
-          <span>Kho Git Đa Nguồn (${allRepos.length})</span>
+          <span>Kho Git (${allRepos.length})</span>
+        </button>
+        <button type="button" class="it-seg-btn ${activeKey === 'updates' ? 'active' : ''}" onclick="selectItNav('updates', '')">
+          <i data-lucide="rocket"></i>
+          <span>Lịch Update (${activeUpdCnt}${needUpdReposCnt ? ` · ${needUpdReposCnt} mới` : ''})</span>
+        </button>
+        <button type="button" class="it-seg-btn ${activeKey === 'tasks' ? 'active' : ''}" onclick="selectItNav('tasks', DEV_FILTER_MODULE)">
+          <i data-lucide="list-checks"></i>
+          <span>Runbook / Kanban (${openTasksCnt})</span>
         </button>
       </div>
 
       <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-        <button type="button" class="btn-notion" onclick="probeInfraLiveNow()" title="Quét trực tiếp CPU/RAM/Disk, các cổng dịch vụ trên Xeon & toàn bộ Database">
-          <i data-lucide="activity" style="color:#34d399;"></i> Quét Live Server &amp; DB
+        <button type="button" class="it-anti-btn" onclick="openMultiProjectAntiModal()" title="Gom kiến trúc & server liên thông của nhiều dự án (vd: Ops Hub + Keyword Tool) để Anti đọc code tổng thể">
+          <i data-lucide="cpu" style="width:13px;height:13px;"></i> Phối hợp Đa Dự Án cho Anti
         </button>
-        <button type="button" class="btn-notion" onclick="refreshAllReposGitNow()" title="Kéo mã Commit mới nhất từ các nguồn Git">
-          <i data-lucide="git-commit"></i> Quét Commit Git
-        </button>
-        <button type="button" class="btn-notion" onclick="openDevDatabaseModal('')">
-          <i data-lucide="database"></i> + Thêm DB
+        <button type="button" class="btn-notion" onclick="refreshAllReposGitNow()" title="Quét commit mới nhất từ các tài khoản Git">
+          <i data-lucide="git-commit"></i> Quét Git
         </button>
         <button type="button" class="btn-notion" onclick="openDevRepoModal('')">
           <i data-lucide="folder-plus"></i> + Thêm Repo
         </button>
-        <button type="button" class="btn-notion primary" onclick="openDevTaskSidePeek('', DEV_FILTER_REPO)">
-          <i data-lucide="plus"></i> Giao việc IT
+        <button type="button" class="btn-notion primary" onclick="openEditItProjectModal('')">
+          <i data-lucide="plus"></i> + Dự án / Dự án con
         </button>
       </div>
     </div>
@@ -530,256 +553,425 @@ function _buildDatabasesTopologySectionHtml(databases, rMap) {
 }
 
 // -----------------------------------------------------------------
-// SHARED BLOCK C: BẢN ĐỒ TÓM TẮT TỪNG DỰ ÁN & TOÀN BỘ CÁC REPO ĐI KÈM
+// v19.0 MULTI-DEV HIERARCHICAL PROJECT & REPO TABLE + COMMENT DRAWER
 // -----------------------------------------------------------------
-function _buildProjectsAndAccompanyingReposSectionHtml(projects, repos, databases, allTasks, rMap) {
-  const q = DEV_OV_PROJECT_SEARCH.trim().toLowerCase();
+const IT_CMT_KIND_META = {
+  task: { label: 'Việc cần làm', color: '#7dd3fc', bg: 'rgba(56,189,248,0.13)', border: 'rgba(56,189,248,0.34)' },
+  update: { label: 'Cần Update', color: '#fde68a', bg: 'rgba(245,158,11,0.15)', border: 'rgba(245,158,11,0.36)' },
+  bug: { label: 'Sửa Bug', color: '#fca5a5', bg: 'rgba(239,68,68,0.15)', border: 'rgba(239,68,68,0.36)' },
+  note: { label: 'Ghi chú KT', color: '#cbd5e1', bg: 'rgba(148,163,184,0.14)', border: 'rgba(148,163,184,0.3)' },
+};
 
-  const filteredProjects = projects.filter(p => {
-    const pRepos = repos.filter(r => (r.project_group || 'Chung') === p.project_group);
-    if (!q) return true;
-    const hayProj = `${p.project_group} ${p.display_title} ${p.summary} ${p.data_flow} ${p.primary_server}`.toLowerCase();
-    if (hayProj.includes(q)) return true;
-    return pRepos.some(r => `${r.ref_code || ''} ${r.name} ${r.full_name} ${r.account_label} ${r.description} ${r.server_path}`.toLowerCase().includes(q));
+const IT_CMT_STATUS_META = {
+  open: { label: 'Chờ làm', color: '#fcd34d', dot: '#f59e0b' },
+  doing: { label: 'Đang xử lý', color: '#38bdf8', dot: '#0ea5e9' },
+  done: { label: 'Đã xong', color: '#34d399', dot: '#10b981' },
+};
+
+function _getDevRosterList() {
+  const roster = Array.isArray(DEV_GIT_CACHE.dev_roster) && DEV_GIT_CACHE.dev_roster.length
+    ? [...DEV_GIT_CACHE.dev_roster]
+    : [];
+  const seen = new Set(roster.map(r => (r.name || '').toLowerCase()));
+  if (!seen.has('it đạt')) {
+    roster.push({ user_id: '', name: 'IT Đạt', role: 'dev' });
+    seen.add('it đạt');
+  }
+  (DEV_GIT_CACHE.projects || []).forEach(p => {
+    const nm = (p.owner_name || '').trim();
+    if (nm && !seen.has(nm.toLowerCase())) {
+      seen.add(nm.toLowerCase());
+      roster.push({ user_id: p.owner_user_id || '', name: nm, role: 'dev' });
+    }
   });
+  return roster;
+}
 
-  const blocksHtml = filteredProjects.map(p => {
-    const pRepos = repos.filter(r => (r.project_group || 'Chung') === p.project_group);
-    const pDbs = databases.filter(d => (d.project_group || 'Chung') === p.project_group);
-    const pOpenTasks = allTasks.filter(t => t.status !== 'done' && (t.module === p.project_group || pRepos.some(r => r.id === t.repo_id)));
-    const needUpdCnt = pRepos.filter(r => r.needs_update).length;
+window.toggleItRootCollapse = rootId => {
+  if (IT_COLLAPSED_ROOTS.has(rootId)) IT_COLLAPSED_ROOTS.delete(rootId);
+  else IT_COLLAPSED_ROOTS.add(rootId);
+  renderDevOverviewDashboard(false);
+};
 
-    const subReposHtml = pRepos.map(r => {
-      const commitUrl = r.last_commit_sha ? _buildCommitUrl(r, r.last_commit_sha) : '';
-      const rTasksCnt = allTasks.filter(t => t.status !== 'done' && (t.repo_id === r.id || (t.related_repos || []).includes(r.id))).length;
-      return `
-        <div class="it-subrepo-card" style="${r.needs_update ? 'border-color:rgba(245,158,11,0.4);' : ''}">
-          <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
-            <div style="min-width:0;flex:1;">
-              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-bottom:3px;">
-                ${r.ref_code ? `<span class="it-ref-code repo" style="font-size:10px;padding:1px 5px;" onclick="copyRawText('${esc(r.ref_code)}','Đã copy #${esc(r.ref_code)}')">#${esc(r.ref_code)}</span>` : ''}
-                <span class="pill" style="font-size:10px;padding:1px 6px;background:rgba(255,255,255,0.06);color:var(--text-muted);">
-                  ${esc(r.provider || 'git')}${r.account_label ? ` / ${esc(r.account_label)}` : ''}
-                </span>
-                ${r.language ? `<span style="font-size:10.5px;color:var(--text-dim);">${esc(r.language)}</span>` : ''}
-              </div>
-              <div onclick="openDevRepoModal('${esc(r.id)}')" style="font-size:13.5px;font-weight:700;color:#f8fafc;cursor:pointer;display:flex;align-items:center;gap:6px;">
-                <i data-lucide="${r.is_private ? 'lock' : 'git-branch'}" style="width:13px;height:13px;color:${r.is_private ? '#fbbf24' : '#38bdf8'};flex-shrink:0;"></i>
-                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.name)}</span>
-              </div>
-            </div>
-            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:3px;flex-shrink:0;">
-              ${_renderHealthPill(r)}
-              ${r.needs_update ? `<span class="it-update-alert-pill" style="font-size:10px;">Code mới</span>` : ''}
-            </div>
-          </div>
+window.setItDevOwnerFilter = val => {
+  IT_DEV_OWNER_FILTER = val || 'all';
+  renderDevOverviewDashboard(false);
+};
 
-          <div style="font-size:11.8px;color:var(--text-muted);line-height:1.42;">${esc(r.description || 'Repository thuộc dự án ' + p.project_group)}</div>
+window.filterItByRootProject = rootId => {
+  IT_ROOT_FILTER = rootId || '';
+  if (CURRENT_PAGE !== 'it_home') {
+    selectItNav('it_home');
+  } else {
+    renderDevOverviewDashboard(false);
+  }
+};
 
-          ${(r.deploy_target || r.server_path) ? `
-            <div style="font-size:11px;color:var(--text-dim);background:rgba(255,255,255,0.025);padding:5px 8px;border-radius:5px;border:1px solid var(--border-subtle);display:flex;flex-direction:column;gap:2px;">
-              ${r.deploy_target ? `<div>Chạy tại: <strong style="color:#a7f3d0;">${esc(r.deploy_target)}</strong></div>` : ''}
-              ${r.server_path ? `<div style="font-family:ui-monospace,monospace;color:#bae6fd;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${esc(r.server_path)}">${esc(r.server_path)}</div>` : ''}
-            </div>
-          ` : ''}
+window.quickAssignProjectOwner = async (projectId, selectEl) => {
+  let chosen = selectEl.value;
+  let ownerUid = '';
+  if (chosen === '__custom__') {
+    const customName = prompt('Nhập tên nhân sự IT phụ trách dự án này (vd: IT Đạt, IT Hùng):', 'IT Đạt');
+    if (!customName || !customName.trim()) {
+      renderDevOverviewDashboard(false);
+      return;
+    }
+    chosen = customName.trim();
+  } else if (chosen) {
+    const found = _getDevRosterList().find(r => r.name === chosen);
+    if (found?.user_id) ownerUid = found.user_id;
+  }
+  try {
+    const saved = await req('/api/dev/projects/save', {
+      method: 'POST',
+      body: JSON.stringify({ id: projectId, owner_name: chosen, owner_user_id: ownerUid }),
+    });
+    toast(chosen ? `Đã giao [${saved.code}] cho ${chosen}` : `Đã bỏ phân công [${saved.code}]`);
+    await refreshCurrentItSurface(true);
+  } catch (e) {
+    toast(e.message);
+  }
+};
 
-          ${r.last_commit_sha ? `
-            <div style="font-size:11px;color:var(--text-dim);display:flex;align-items:center;gap:6px;overflow:hidden;">
-              ${commitUrl ? `<a href="${esc(commitUrl)}" target="_blank" class="it-sha-chip">${esc(r.last_commit_sha.slice(0, 7))}</a>` : `<span class="it-sha-chip">${esc(r.last_commit_sha.slice(0, 7))}</span>`}
-              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;" title="${esc(r.last_commit_msg || '')}">${esc(r.last_commit_msg || 'Commit mới nhất')}</span>
-            </div>
-          ` : ''}
+window.copyAntiContextNow = async (projectIds, commentId = '', extraInstruction = '') => {
+  try {
+    const refs = Array.isArray(projectIds) ? projectIds : [projectIds];
+    const res = await req('/api/dev/anti-context', {
+      method: 'POST',
+      body: JSON.stringify({
+        projects: refs,
+        comment_id: commentId || '',
+        extra_instruction: extraInstruction || '',
+        include_linked: true,
+      }),
+    });
+    await copyRawText(
+      res.anti_prompt,
+      `Đã copy Context cho Anti (${(res.projects || []).length} dự án liên thông · ${(res.repos || []).length} repo · ${(res.databases || []).length} DB)!`
+    );
+  } catch (e) {
+    toast('Lỗi tạo context Anti: ' + e.message);
+  }
+};
 
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding-top:5px;border-top:1px solid var(--border-subtle);margin-top:auto;">
-            <button type="button" class="btn-notion primary" style="padding:3px 8px;font-size:11px;" onclick="openProjectUpdateSidePeek('', '${esc(r.id)}')">
-              <i data-lucide="rocket" style="width:11px;height:11px;"></i> Update
-            </button>
-            <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="openDevTaskSidePeek('', '${esc(r.id)}')">
-              + Việc${rTasksCnt ? ` (${rTasksCnt})` : ''}
-            </button>
-            ${(r.clone_url || r.html_url) ? `<button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="copyGitCloneCmd('${esc(r.clone_url || r.html_url)}')" title="Copy lệnh git clone">Clone</button>` : ''}
-            ${r.html_url ? `<a href="${esc(r.html_url)}" target="_blank" class="btn-notion" style="padding:3px 7px;font-size:11px;text-decoration:none;">Git ↗</a>` : ''}
-            <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;margin-left:auto;" onclick="openDevRepoModal('${esc(r.id)}')" title="Cấu hình chi tiết Repo">
-              <i data-lucide="settings-2" style="width:11px;height:11px;"></i>
-            </button>
-          </div>
-        </div>
-      `;
-    }).join('') || `
-      <div style="padding:12px;font-size:12px;color:var(--text-dim);border:1px dashed var(--border);border-radius:var(--radius-md);">
-        Chưa gắn Repo nào cho dự án này. Bấm <strong>"+ Thêm Repo"</strong> để gắn mã nguồn.
-      </div>
-    `;
+function _buildMultiDevFilterAndLiveBarHtml(projects, comments, databases, servers) {
+  const roster = _getDevRosterList();
+  const myName = (CURRENT_USER?.display_name || '').trim();
+  const openCmtsTotal = comments.filter(c => c.status !== 'done').length;
+  const onlineDbs = databases.filter(d => d.status === 'online').length;
+  const xeon = servers.find(s => s.id === 'srv_xeon_main') || servers[0];
+  const tel = xeon?.telemetry || {};
 
-    return `
-      <div class="it-project-block">
-        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-          <div style="min-width:0;flex:1;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;">
-              <span class="pill" style="background:rgba(59,130,246,0.16);color:#93c5fd;border:1px solid rgba(96,165,250,0.35);font-weight:700;">${esc(p.project_group)}</span>
-              ${p.primary_server ? `<span class="it-machine-badge ${_machineBadgeClass(p.primary_server)}"><i data-lucide="server" style="width:11px;height:11px;"></i> ${esc(p.primary_server)}</span>` : ''}
-              <span class="pill" style="font-size:11px;background:rgba(255,255,255,0.05);color:var(--text-muted);">${pRepos.length} Repo đi kèm</span>
-              ${pDbs.length ? `<span class="pill" style="font-size:11px;background:rgba(34,211,238,0.1);color:#67e8f9;">${pDbs.length} Database</span>` : ''}
-              ${pOpenTasks.length ? `<span class="pill" style="font-size:11px;background:rgba(251,191,36,0.14);color:#fcd34d;">${pOpenTasks.length} việc đang mở</span>` : ''}
-              ${needUpdCnt ? `<span class="it-update-alert-pill">${needUpdCnt} repo có code mới</span>` : ''}
-            </div>
-            <h4 style="margin:0;font-size:15.5px;font-weight:700;color:var(--text);">${esc(p.display_title || p.project_group)}</h4>
-            <p style="margin:5px 0 0;font-size:12.5px;color:var(--text-muted);line-height:1.5;">${esc(p.summary || '')}</p>
-          </div>
-
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="openEditProjectSummaryModal('${esc(p.project_group)}')">
-              <i data-lucide="edit-3" style="width:12px;height:12px;"></i> Sửa tóm tắt
-            </button>
-            <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="openDevRepoModal('', '${esc(p.project_group)}')">
-              <i data-lucide="folder-plus" style="width:12px;height:12px;"></i> + Thêm Repo
-            </button>
-            <button type="button" class="btn-notion primary" style="padding:4px 9px;font-size:11.5px;" onclick="DEV_FILTER_MODULE='${esc(p.project_group)}';openDevTaskSidePeek('', '${esc(pRepos[0]?.id || '')}')">
-              <i data-lucide="plus" style="width:12px;height:12px;"></i> Giao việc Dự án
-            </button>
-          </div>
-        </div>
-
-        ${(p.data_flow || pDbs.length) ? `
-          <div class="it-project-flow">
-            ${p.data_flow ? `<div><strong style="color:#93c5fd;">Luồng kết nối:</strong> ${esc(p.data_flow)}</div>` : ''}
-            ${pDbs.length ? `
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <strong style="color:#6ee7b7;">Database của dự án:</strong>
-                ${pDbs.map(d => `
-                  <span onclick="openDevDatabaseModal('${esc(d.id)}')" style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:5px;background:rgba(16,185,129,0.1);border:1px solid rgba(16,185,129,0.28);font-size:11px;color:#d1fae5;">
-                    <strong>#${esc(d.ref_code)}</strong> ${esc(d.name)} <span style="color:#6ee7b7;">(${esc(d.machine_name)})</span>
-                  </span>
-                `).join('')}
-              </div>
-            ` : ''}
-          </div>
-        ` : ''}
-
-        <div class="it-subrepo-grid">
-          ${subReposHtml}
-        </div>
-      </div>
-    `;
-  }).join('');
+  const countForOwner = nm => {
+    const low = nm.toLowerCase();
+    const pCnt = projects.filter(p => (p.owner_name || '').toLowerCase() === low).length;
+    const cCnt = comments.filter(c => c.status !== 'done' && (
+      (c.assignee_name || '').toLowerCase() === low ||
+      projects.some(p => p.id === c.project_id && (p.owner_name || '').toLowerCase() === low)
+    )).length;
+    return { pCnt, cCnt };
+  };
 
   return `
-    <div class="home-panel" style="padding:15px 16px;">
-      <div class="home-panel-head" style="margin-bottom:12px;flex-wrap:wrap;gap:10px;">
-        <div>
-          <h3 class="home-panel-title" style="font-size:15px;">
-            <i data-lucide="layers" style="width:16px;height:16px;color:#60a5fa;"></i>
-            Tóm Tắt Toàn Bộ ${projects.length} Dự Án &amp; ${repos.length} Repo Đi Kèm Trong Hệ Sinh Thái
-          </h3>
-          <div style="font-size:12px;color:var(--text-dim);margin-top:2px;">
-            Mỗi khối dự án tóm tắt rõ chức năng, luồng dữ liệu, Database đặt ở máy nào và liệt kê toàn bộ các Git Repo cấu thành dự án đó.
-          </div>
-        </div>
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <input class="brand-input" style="width:240px;padding:5px 10px;font-size:12px;" placeholder="Tìm dự án, tên repo, tài khoản Git..." value="${esc(DEV_OV_PROJECT_SEARCH)}" oninput="DEV_OV_PROJECT_SEARCH=this.value;renderDevOverviewDashboard(false);">
-          <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11.5px;" onclick="openBulkImportGitModal()">
-            <i data-lucide="list-plus"></i> Nhập nhiều URL Git
-          </button>
-          <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11.5px;" onclick="openConnectGitModal()">
-            <i data-lucide="link"></i> Nối Tài khoản Git
-          </button>
-        </div>
+    <div class="it-dev-filter-bar">
+      <div class="it-dev-pills">
+        <button type="button" class="it-dev-pill ${IT_DEV_OWNER_FILTER === 'all' ? 'active' : ''}" onclick="setItDevOwnerFilter('all')">
+          <span>Tất cả dự án</span>
+          <span class="cnt">${projects.length}</span>
+        </button>
+
+        <button type="button" class="it-dev-pill ${IT_DEV_OWNER_FILTER === 'open_comments' ? 'active' : ''} ${openCmtsTotal ? 'has-open' : ''}" onclick="setItDevOwnerFilter('open_comments')">
+          <i data-lucide="message-square-warning" style="width:13px;height:13px;color:${openCmtsTotal ? '#fcd34d' : 'var(--text-dim)'};"></i>
+          <span>Đang có việc / Comment</span>
+          <span class="cnt">${openCmtsTotal}</span>
+        </button>
+
+        ${myName ? (() => {
+          const st = countForOwner(myName);
+          return `
+            <button type="button" class="it-dev-pill ${IT_DEV_OWNER_FILTER === 'mine' ? 'active' : ''} ${st.cCnt ? 'has-open' : ''}" onclick="setItDevOwnerFilter('mine')">
+              <i data-lucide="user-check" style="width:13px;height:13px;"></i>
+              <span>Của tôi</span>
+              <span class="cnt">${st.pCnt}${st.cCnt ? ` · ${st.cCnt} việc` : ''}</span>
+            </button>
+          `;
+        })() : ''}
+
+        ${roster.filter(r => r.name.toLowerCase() !== myName.toLowerCase()).map(r => {
+          const st = countForOwner(r.name);
+          const isAct = IT_DEV_OWNER_FILTER.toLowerCase() === r.name.toLowerCase();
+          return `
+            <button type="button" class="it-dev-pill ${isAct ? 'active' : ''} ${st.cCnt ? 'has-open' : ''}" onclick="setItDevOwnerFilter('${esc(r.name)}')">
+              <i data-lucide="user" style="width:12.5px;height:12.5px;"></i>
+              <span>${esc(r.name)}</span>
+              <span class="cnt">${st.pCnt}${st.cCnt ? ` · ${st.cCnt} việc` : ''}</span>
+            </button>
+          `;
+        }).join('')}
+
+        <button type="button" class="it-dev-pill ${IT_DEV_OWNER_FILTER === 'unassigned' ? 'active' : ''}" onclick="setItDevOwnerFilter('unassigned')">
+          <span>Chưa giao IT</span>
+          <span class="cnt">${projects.filter(p => !p.owner_name).length}</span>
+        </button>
       </div>
 
-      <div class="it-project-list">
-        ${blocksHtml}
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        ${IT_ROOT_FILTER ? (() => {
+          const rp = projects.find(p => p.id === IT_ROOT_FILTER);
+          return `
+            <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;border-color:rgba(56,189,248,0.4);color:#bae6fd;" onclick="filterItByRootProject('')">
+              Nhánh: ${esc(rp ? rp.code : IT_ROOT_FILTER)} ✕
+            </button>
+          `;
+        })() : ''}
+        <input class="brand-input" style="width:230px;padding:5px 10px;font-size:12px;" placeholder="Tìm dự án, repo, server, comment..." value="${esc(DEV_OV_PROJECT_SEARCH)}" oninput="DEV_OV_PROJECT_SEARCH=this.value;renderDevOverviewDashboard(false);">
+        <div class="it-live-strip-pill" onclick="selectItNav('infra', '')" title="Bấm để xem chi tiết CPU/RAM/Disk Server Xeon & vị trí 9 Database">
+          <span style="width:7px;height:7px;border-radius:50%;background:#34d399;flex-shrink:0;"></span>
+          <span>Xeon: ${tel.services_online || 11}/${tel.services_total || 11} cổng · ${onlineDbs}/${databases.length} DB Online</span>
+        </div>
       </div>
     </div>
   `;
 }
 
+function _buildHierarchicalProjectTableHtml(projects, repos, databases, comments, rMap, dbMap, pMap) {
+  const roster = _getDevRosterList();
+  const q = DEV_OV_PROJECT_SEARCH.trim().toLowerCase();
+  const myName = (CURRENT_USER?.display_name || '').trim().toLowerCase();
+
+  const cmtsByProj = {};
+  comments.forEach(c => {
+    (cmtsByProj[c.project_id] = cmtsByProj[c.project_id] || []).push(c);
+  });
+
+  const matchesRow = p => {
+    if (IT_ROOT_FILTER && p.id !== IT_ROOT_FILTER && p.parent_id !== IT_ROOT_FILTER) return false;
+    const pCmts = cmtsByProj[p.id] || [];
+    const openCmts = pCmts.filter(c => c.status !== 'done');
+    const ownerLow = (p.owner_name || '').toLowerCase();
+
+    let ownerPass = true;
+    if (IT_DEV_OWNER_FILTER === 'mine') {
+      ownerPass = (ownerLow && ownerLow === myName) || openCmts.some(c => (c.assignee_name || '').toLowerCase() === myName);
+    } else if (IT_DEV_OWNER_FILTER === 'open_comments') {
+      ownerPass = openCmts.length > 0;
+    } else if (IT_DEV_OWNER_FILTER === 'unassigned') {
+      ownerPass = !ownerLow;
+    } else if (IT_DEV_OWNER_FILTER !== 'all') {
+      const targetLow = IT_DEV_OWNER_FILTER.toLowerCase();
+      ownerPass = ownerLow === targetLow || openCmts.some(c => (c.assignee_name || '').toLowerCase() === targetLow);
+    }
+    if (!ownerPass) return false;
+
+    if (!q) return true;
+    const pRepos = (p.repo_ids || []).map(id => rMap[id]).filter(Boolean);
+    const hay = [
+      p.code, p.display_title, p.project_group, p.summary, p.primary_server, p.owner_name, p.data_flow,
+      ...pRepos.map(r => `${r.ref_code || ''} ${r.name} ${r.account_label} ${r.server_path}`),
+      ...pCmts.map(c => `${c.ref_code || ''} ${c.content} ${c.assignee_name}`),
+    ].join(' ').toLowerCase();
+    return hay.includes(q);
+  };
+
+  // Preserve parent header row whenever any of its children match the filter/search
+  const directMatchIds = new Set(projects.filter(matchesRow).map(p => p.id));
+  const visibleRows = projects.filter(p => {
+    if (!p.parent_id) {
+      if (directMatchIds.has(p.id)) return true;
+      return (p.child_ids || []).some(cid => directMatchIds.has(cid));
+    }
+    if (!q && IT_DEV_OWNER_FILTER === 'all' && IT_COLLAPSED_ROOTS.has(p.parent_id)) return false;
+    return directMatchIds.has(p.id) || (!q && IT_DEV_OWNER_FILTER !== 'all' && IT_DEV_OWNER_FILTER !== 'open_comments' && IT_DEV_OWNER_FILTER !== 'unassigned' && directMatchIds.has(p.parent_id) && !p.owner_name);
+  });
+
+  const rowsHtml = visibleRows.map(p => {
+    const isRoot = !p.parent_id;
+    const isCollapsed = isRoot && IT_COLLAPSED_ROOTS.has(p.id);
+    const pRepos = (p.repo_ids || []).map(id => rMap[id]).filter(Boolean);
+    const pDbs = (p.database_ids || []).map(id => dbMap[id]).filter(Boolean);
+    const pCmts = cmtsByProj[p.id] || [];
+    const openCmts = pCmts.filter(c => c.status !== 'done');
+    const latestOpen = openCmts[0] || null;
+    const linkedProjs = (p.linked_project_ids || [])
+      .filter(lid => lid !== p.parent_id && !(p.child_ids || []).includes(lid))
+      .map(lid => pMap[lid])
+      .filter(Boolean);
+
+    const ownerVal = p.owner_name || '';
+    const ownerOpts = [
+      `<option value="" ${!ownerVal ? 'selected' : ''}>-- Chưa giao --</option>`,
+      ...roster.map(r => `<option value="${esc(r.name)}" ${ownerVal === r.name ? 'selected' : ''}>${esc(r.name)}</option>`),
+      `<option value="__custom__">+ Nhập tên IT khác...</option>`,
+    ].join('');
+
+    return `
+      <tr class="it-proj-row ${isRoot ? 'is-root' : 'is-child'}">
+        <td style="min-width:300px;max-width:390px;">
+          <div style="display:flex;align-items:flex-start;gap:8px;${isRoot ? '' : 'padding-left:16px;'}">
+            ${isRoot
+              ? ((p.children_count > 0)
+                ? `<button type="button" class="it-collapse-btn" onclick="toggleItRootCollapse('${esc(p.id)}')" title="${isCollapsed ? 'Mở rộng dự án con' : 'Thu gọn dự án con'}">
+                    <i data-lucide="${isCollapsed ? 'chevron-right' : 'chevron-down'}" style="width:13px;height:13px;"></i>
+                  </button>`
+                : `<span style="width:20px;flex-shrink:0;"></span>`)
+              : `<span class="it-tree-branch" title="Dự án con thuộc ${esc(pMap[p.parent_id]?.display_title || '')}">↳</span>`
+            }
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:3px;">
+                <span class="it-code-badge ${isRoot ? 'is-root' : ''}" onclick="openItProjectDrawer('${esc(p.id)}')" style="cursor:pointer;">#${esc(p.code || 'PRJ')}</span>
+                <span onclick="openItProjectDrawer('${esc(p.id)}')" style="font-size:${isRoot ? '13.8px' : '13px'};font-weight:${isRoot ? '700' : '600'};color:${isRoot ? '#f8fafc' : '#e2e8f0'};cursor:pointer;line-height:1.3;">
+                  ${esc(p.display_title)}
+                </span>
+              </div>
+              <div style="font-size:11.8px;color:var(--text-muted);line-height:1.42;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
+                ${esc(p.summary || '')}
+              </div>
+              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:5px;">
+                ${isRoot && p.children_count ? `<span class="pill" style="font-size:10.5px;padding:1px 7px;background:rgba(59,130,246,0.12);color:#93c5fd;">${p.children_count} dự án con</span>` : ''}
+                ${isRoot ? `<button type="button" class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:var(--text-muted);" onclick="openEditItProjectModal('', '${esc(p.id)}')">+ Dự án con</button>` : ''}
+                ${linkedProjs.slice(0, 3).map(lp => `
+                  <span onclick="openItProjectDrawer('${esc(lp.id)}')" style="cursor:pointer;font-size:10.5px;padding:1px 6px;border-radius:4px;background:rgba(56,189,248,0.08);border:1px solid rgba(56,189,248,0.22);color:#7dd3fc;" title="Liên thông với ${esc(lp.display_title)}">
+                    Liên thông #${esc(lp.code)}
+                  </span>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+        </td>
+
+        <td style="min-width:210px;max-width:270px;">
+          <div class="it-repo-chip-list">
+            ${pRepos.map(r => `
+              <div class="it-repo-chip ${r.needs_update ? 'needs-upd' : ''}" onclick="openDevRepoModal('${esc(r.id)}')" title="${esc(r.account_label ? r.account_label + '/' + r.name : r.name)}${r.server_path ? ' · ' + r.server_path : ''}">
+                <i data-lucide="${r.is_private ? 'lock' : 'git-branch'}" style="width:11.5px;height:11.5px;color:${r.is_private ? '#fbbf24' : '#38bdf8'};flex-shrink:0;"></i>
+                <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.name)}</span>
+                ${r.needs_update ? `<span style="width:6px;height:6px;border-radius:50%;background:#f59e0b;flex-shrink:0;" title="Có commit mới chờ deploy"></span>` : ''}
+              </div>
+            `).join('') || `<span style="font-size:11.5px;color:var(--text-dim);">${isRoot && p.children_count ? 'Gom theo các dự án con ↓' : 'Chưa gắn Repo'}</span>`}
+            <button type="button" class="btn-notion" style="padding:2px 6px;font-size:10.5px;" onclick="openEditItProjectModal('${esc(p.id)}')" title="Gắn hoặc sửa danh sách Repo của dự án này">+</button>
+          </div>
+        </td>
+
+        <td style="min-width:205px;max-width:255px;">
+          ${p.primary_server ? `
+            <div style="font-size:11.8px;font-weight:600;color:#e2e8f0;display:flex;align-items:center;gap:5px;margin-bottom:4px;">
+              <i data-lucide="server" style="width:12px;height:12px;color:#34d399;flex-shrink:0;"></i>
+              <span style="line-height:1.3;">${esc(p.primary_server)}</span>
+            </div>
+          ` : ''}
+          <div style="display:flex;flex-wrap:wrap;gap:4px;">
+            ${pDbs.map(d => {
+              const dotCol = d.status === 'online' ? '#34d399' : (d.status === 'offline' ? '#f87171' : '#94a3b8');
+              return `
+                <span onclick="openDevDatabaseModal('${esc(d.id)}')" style="cursor:pointer;display:inline-flex;align-items:center;gap:4px;padding:2px 6px;border-radius:5px;background:#0e121b;border:1px solid var(--border);font-size:10.8px;color:#cbd5e1;" title="${esc(d.name)} · ${esc(d.machine_name)}">
+                  <span style="width:6px;height:6px;border-radius:50%;background:${dotCol};flex-shrink:0;"></span>
+                  <strong>#${esc(d.ref_code)}</strong>
+                  <span style="max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(d.engine.split(' ')[0])}</span>
+                </span>
+              `;
+            }).join('') || `<span style="font-size:11px;color:var(--text-dim);">—</span>`}
+          </div>
+        </td>
+
+        <td style="width:165px;">
+          <select class="it-owner-select ${ownerVal ? 'is-assigned' : ''}" onchange="quickAssignProjectOwner('${esc(p.id)}', this)">
+            ${ownerOpts}
+          </select>
+        </td>
+
+        <td style="min-width:255px;max-width:320px;">
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            ${latestOpen ? `
+              <div onclick="openItProjectDrawer('${esc(p.id)}', false)" style="cursor:pointer;padding:6px 9px;border-radius:6px;background:rgba(245,158,11,0.09);border:1px solid rgba(245,158,11,0.3);font-size:11.5px;line-height:1.38;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:2px;">
+                  <strong style="color:#fde68a;">${openCmts.length} việc đang mở · #${esc(latestOpen.ref_code)}</strong>
+                  <span style="font-size:10.5px;color:#7dd3fc;">${esc(IT_CMT_STATUS_META[latestOpen.status]?.label || latestOpen.status)}</span>
+                </div>
+                <div style="color:#f1f5f9;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
+                  ${esc(latestOpen.content)}
+                </div>
+              </div>
+            ` : `
+              <div style="font-size:11.5px;color:var(--text-dim);">
+                ${pCmts.length ? `Đã xong ${pCmts.length} việc trước đó` : 'Chưa có comment việc mở'}
+              </div>
+            `}
+
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn-notion ${openCmts.length ? 'primary' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="openItProjectDrawer('${esc(p.id)}', true)">
+                <i data-lucide="message-square-plus" style="width:12px;height:12px;"></i>
+                Comment việc${openCmts.length ? ` (${openCmts.length})` : ''}
+              </button>
+              <button type="button" class="it-anti-btn" onclick="copyAntiContextNow('${esc(p.id)}', '${esc(latestOpen?.id || '')}')" title="Copy trọn bộ Repo + Server liên thông + Database + Comment của dự án này để dán cho Anti xử lý ngay">
+                <i data-lucide="copy" style="width:11.5px;height:11.5px;"></i> Copy cho Anti
+              </button>
+            </div>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('') || `
+    <tr>
+      <td colspan="5" style="text-align:center;padding:34px 16px;color:var(--text-muted);">
+        Không có dự án nào khớp bộ lọc hiện tại.
+        <button type="button" class="btn-notion" style="margin-left:8px;" onclick="IT_DEV_OWNER_FILTER='all';IT_ROOT_FILTER='';DEV_OV_PROJECT_SEARCH='';renderDevOverviewDashboard(false);">Xem tất cả dự án</button>
+      </td>
+    </tr>
+  `;
+
+  return `
+    <div class="it-proj-table-wrap">
+      <table class="it-proj-table">
+        <thead>
+          <tr>
+            <th>Dự án gốc &amp; Dự án con liên thông</th>
+            <th>Các Repo đi kèm</th>
+            <th>Server chạy &amp; Database</th>
+            <th>IT Phụ trách</th>
+            <th>Comment giao việc &amp; Đẩy Anti</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${rowsHtml}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
 // -----------------------------------------------------------------
-// 0. IT COMMAND CENTER OVERVIEW (it_home — DEFAULT LANDING WHEN CLICKING "IT")
+// 0. IT COMMAND CENTER OVERVIEW (it_home — DEFAULT CLEAN WORKSPACE)
 // -----------------------------------------------------------------
 window.renderDevOverviewDashboard = async (fetchFresh = true) => {
   const mount = $('dbViewMount');
   if (!mount) return;
 
-  // Render immediately from STATE if available, then refresh fresh overview if requested
   _hydrateCacheFromStateFallback();
-  if (fetchFresh || !DEV_GIT_CACHE.repos.length || !DEV_GIT_CACHE.servers.length) {
+  if (fetchFresh || !DEV_GIT_CACHE.projects.length || !DEV_GIT_CACHE.repos.length) {
     await loadDevGitData(true);
   }
 
   const allTasks = STATE.dev_tasks || DEV_GIT_CACHE.tasks || [];
-  const openTasks = allTasks.filter(t => t.status !== 'done');
   const repos = DEV_GIT_CACHE.repos || [];
   const projects = DEV_GIT_CACHE.projects || [];
+  const comments = DEV_GIT_CACHE.comments || [];
   const databases = DEV_GIT_CACHE.databases || [];
   const servers = DEV_GIT_CACHE.servers || [];
   const updates = DEV_GIT_CACHE.updates || [];
-  const pendingUpdates = updates.filter(u => ['planned', 'deploying', 'verifying'].includes(u.status));
-  const reposNeedingUpdate = repos.filter(r => r.needs_update);
-  const onlineDbs = databases.filter(d => d.status === 'online');
+
   const rMap = Object.fromEntries(repos.map(r => [r.id, r]));
-  const uMap = Object.fromEntries((STATE.users || []).map(u => [u.id, u.display_name]));
+  const dbMap = Object.fromEntries(databases.map(d => [d.id, d]));
+  const pMap = Object.fromEntries(projects.map(p => [p.id, p]));
 
   const navHtml = _buildTopItNavigation('it_home', allTasks, updates, repos, databases);
-
-  const kpiStrip = `
-    <div class="home-kpi-grid">
-      <div class="home-kpi-card clickable" onclick="selectItNav('repos', '')">
-        <div class="kpi-top"><span>DỰ ÁN &amp; KHO GIT</span><i data-lucide="folder-git-2" style="color:#60a5fa;"></i></div>
-        <div class="kpi-val" style="color:#60a5fa;">${projects.length} dự án · ${repos.length} repo</div>
-        <div class="kpi-sub">Đã gom từ các tài khoản Git &amp; máy chủ</div>
-      </div>
-      <div class="home-kpi-card clickable" onclick="selectItNav('infra', '')">
-        <div class="kpi-top"><span>DATABASE &amp; SERVER</span><i data-lucide="database" style="color:#34d399;"></i></div>
-        <div class="kpi-val" style="color:#34d399;">${onlineDbs.length}/${databases.length} DB Online</div>
-        <div class="kpi-sub">${servers.length} cụm máy chủ / trạm đang giám sát</div>
-      </div>
-      <div class="home-kpi-card clickable" onclick="selectItNav('tasks', '')">
-        <div class="kpi-top"><span>ĐẦU VIỆC IT ĐANG MỞ</span><i data-lucide="list-checks" style="color:#22d3ee;"></i></div>
-        <div class="kpi-val" style="color:#22d3ee;">${openTasks.length}</div>
-        <div class="kpi-sub">Quy trình làm việc từng bước (#IT-xxx)</div>
-      </div>
-      <div class="home-kpi-card clickable" onclick="selectItNav('updates', '')">
-        <div class="kpi-top"><span>UPDATE &amp; CODE MỚI</span><i data-lucide="rocket" style="color:#fcd34d;"></i></div>
-        <div class="kpi-val" style="color:${(pendingUpdates.length + reposNeedingUpdate.length) ? '#fcd34d' : '#34d399'};">${pendingUpdates.length + reposNeedingUpdate.length}</div>
-        <div class="kpi-sub">${pendingUpdates.length} đợt chờ deploy · ${reposNeedingUpdate.length} repo có commit mới</div>
-      </div>
-    </div>
-  `;
-
-  const activeWorkStrip = (openTasks.length || pendingUpdates.length) ? `
-    <div class="home-panel" style="padding:14px 16px;">
-      <div class="home-panel-head" style="margin-bottom:8px;">
-        <h3 class="home-panel-title" style="font-size:14px;"><i data-lucide="terminal-square" style="width:15px;height:15px;color:#22d3ee;"></i> Đầu Việc IT &amp; Lệnh Update Đang Chờ Thực Thi</h3>
-        <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="selectItNav('tasks', '')">Mở Runbook chi tiết ↗</button>
-      </div>
-      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(340px,1fr));gap:8px;">
-        ${openTasks.slice(0, 6).map(t => {
-          const rp = rMap[t.repo_id];
-          return `
-            <div onclick="openDevTaskSidePeek('${esc(t.id)}')" style="padding:9px 12px;background:#0f121b;border:1px solid var(--border);border-radius:var(--radius-md);cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;">
-              <div style="min-width:0;flex:1;">
-                <div style="display:flex;align-items:center;gap:6px;">
-                  ${t.ref_code ? `<span class="it-ref-code">#${esc(t.ref_code)}</span>` : ''}
-                  <strong style="font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(t.title)}</strong>
-                </div>
-                <div style="font-size:11px;color:var(--text-dim);margin-top:3px;">${esc(rp ? rp.name : t.module)} · ${esc(uMap[t.assignee_id] || 'Chưa giao')}</div>
-              </div>
-              <span class="pill prio-${t.priority || 'medium'}" style="font-size:10px;">${esc(t.status)}</span>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    </div>
-  ` : '';
+  const filterBarHtml = _buildMultiDevFilterAndLiveBarHtml(projects, comments, databases, servers);
+  const tableHtml = _buildHierarchicalProjectTableHtml(projects, repos, databases, comments, rMap, dbMap, pMap);
 
   mount.innerHTML = `
     <div class="it-shell">
       ${navHtml}
-      ${kpiStrip}
-      ${_buildServersStatusSectionHtml(servers)}
-      ${_buildDatabasesTopologySectionHtml(databases, rMap)}
-      ${_buildProjectsAndAccompanyingReposSectionHtml(projects, repos, databases, allTasks, rMap)}
-      ${activeWorkStrip}
+      ${filterBarHtml}
+      ${tableHtml}
     </div>
   `;
   refreshIcons();
@@ -833,47 +1025,609 @@ async function renderDevHubView(fetchFresh = false) {
 }
 
 // -----------------------------------------------------------------
-// PROJECT SUMMARY & DATABASE MODALS
+// SLIDE-OVER PROJECT WORKSPACE & COMMENT DRAWER (#devProjectPeekPanel)
 // -----------------------------------------------------------------
-window.openEditProjectSummaryModal = projectGroup => {
-  const p = (DEV_GIT_CACHE.projects || []).find(x => x.project_group === projectGroup) || { project_group: projectGroup };
-  openQuickModal(`Tóm Tắt Kiến Trúc & Luồng Dữ Liệu Dự Án: ${projectGroup}`, `
-    <input id="qmProjGroup" type="hidden" value="${esc(p.project_group)}">
-    <div style="display:grid;grid-template-columns:1.4fr 1fr;gap:8px;">
-      <input id="qmProjTitle" class="brand-input" placeholder="Tên đầy đủ của Dự án" value="${esc(p.display_title || p.project_group)}">
-      <input id="qmProjServer" class="brand-input" placeholder="Máy chủ chạy chính (vd: Server Xeon 192.168.1.140)" value="${esc(p.primary_server || '')}">
-    </div>
-    <div>
-      <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;">TÓM TẮT CHỨC NĂNG &amp; VAI TRÒ DỰ ÁN:</div>
-      <textarea id="qmProjSummary" class="notion-textarea-canvas" style="min-height:80px;font-size:12.5px;">${esc(p.summary || '')}</textarea>
-    </div>
-    <div>
-      <div style="font-size:11px;font-weight:700;color:#93c5fd;margin-bottom:4px;">LUỒNG KẾT NỐI DỮ LIỆU / API GIỮA CÁC REPO &amp; SERVER:</div>
-      <textarea id="qmProjFlow" class="notion-textarea-canvas" style="min-height:70px;font-size:12px;">${esc(p.data_flow || '')}</textarea>
-    </div>
-    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px;">
-      <button class="btn-notion" onclick="closeQuickModal()">Hủy</button>
-      <button class="btn-notion primary" onclick="saveProjectSummaryModal()">Lưu Tóm Tắt Dự Án</button>
-    </div>
-  `);
+function _ensureItProjectDrawerDom() {
+  if (!$('devProjectPeekBackdrop')) {
+    const bd = document.createElement('div');
+    bd.id = 'devProjectPeekBackdrop';
+    bd.className = 'side-peek-backdrop';
+    bd.style.display = 'none';
+    bd.onclick = () => closeItProjectDrawer();
+    document.body.appendChild(bd);
+  }
+  if (!$('devProjectPeekPanel')) {
+    const aside = document.createElement('aside');
+    aside.id = 'devProjectPeekPanel';
+    aside.className = 'side-peek-panel';
+    aside.style.width = '840px';
+    aside.style.maxWidth = '96vw';
+    document.body.appendChild(aside);
+  }
+}
+
+window.openItProjectDrawer = async (projectId, focusComment = false) => {
+  if (!(DEV_GIT_CACHE.projects || []).length) await loadDevGitData(true);
+  const p = (DEV_GIT_CACHE.projects || []).find(x => x.id === projectId || x.code === projectId);
+  if (!p) return toast('Không tìm thấy dự án này');
+
+  IT_ACTIVE_PROJECT_ID = p.id;
+  _ensureItProjectDrawerDom();
+  renderItProjectDrawerBody();
+
+  $('devProjectPeekBackdrop').style.display = 'block';
+  $('devProjectPeekPanel').classList.add('open');
+  if (focusComment) {
+    setTimeout(() => $('itProjCmtInput')?.focus(), 80);
+  }
 };
 
-window.saveProjectSummaryModal = async () => {
-  const body = {
-    project_group: $('qmProjGroup')?.value || '',
-    display_title: ($('qmProjTitle')?.value || '').trim(),
-    primary_server: ($('qmProjServer')?.value || '').trim(),
-    summary: ($('qmProjSummary')?.value || '').trim(),
-    data_flow: ($('qmProjFlow')?.value || '').trim(),
+window.closeItProjectDrawer = () => {
+  IT_ACTIVE_PROJECT_ID = '';
+  if ($('devProjectPeekPanel')) $('devProjectPeekPanel').classList.remove('open');
+  if ($('devProjectPeekBackdrop')) $('devProjectPeekBackdrop').style.display = 'none';
+};
+
+window.renderItProjectDrawerBody = () => {
+  const panel = $('devProjectPeekPanel');
+  if (!panel || !IT_ACTIVE_PROJECT_ID) return;
+
+  const projects = DEV_GIT_CACHE.projects || [];
+  const repos = DEV_GIT_CACHE.repos || [];
+  const databases = DEV_GIT_CACHE.databases || [];
+  const comments = DEV_GIT_CACHE.comments || [];
+  const pMap = Object.fromEntries(projects.map(x => [x.id, x]));
+  const rMap = Object.fromEntries(repos.map(x => [x.id, x]));
+  const dbMap = Object.fromEntries(databases.map(x => [x.id, x]));
+  const roster = _getDevRosterList();
+
+  const p = pMap[IT_ACTIVE_PROJECT_ID];
+  if (!p) return;
+
+  const parentProj = p.parent_id ? pMap[p.parent_id] : null;
+  const childProjs = (p.child_ids || []).map(cid => pMap[cid]).filter(Boolean);
+  const linkedProjs = (p.linked_project_ids || [])
+    .filter(lid => lid !== p.parent_id && !(p.child_ids || []).includes(lid))
+    .map(lid => pMap[lid])
+    .filter(Boolean);
+
+  // Include direct repos + (if Root project) child sub-project repos for complete visibility
+  const directRepoIds = new Set(p.repo_ids || []);
+  const allRelRepoIds = [...directRepoIds];
+  childProjs.forEach(cp => (cp.repo_ids || []).forEach(rid => { if (!allRelRepoIds.includes(rid)) allRelRepoIds.push(rid); }));
+  const pRepos = allRelRepoIds.map(rid => rMap[rid]).filter(Boolean);
+  const pDbs = (p.database_ids || []).map(did => dbMap[did]).filter(Boolean);
+
+  const pComments = comments.filter(c => c.project_id === p.id);
+  const activeCmts = pComments.filter(c => c.status !== 'done');
+  const doneCmts = pComments.filter(c => c.status === 'done');
+
+  const ownerVal = p.owner_name || '';
+  const ownerOpts = [
+    `<option value="" ${!ownerVal ? 'selected' : ''}>-- Chưa giao IT --</option>`,
+    ...roster.map(r => `<option value="${esc(r.name)}" ${ownerVal === r.name ? 'selected' : ''}>${esc(r.name)}</option>`),
+    `<option value="__custom__">+ Nhập tên IT khác...</option>`,
+  ].join('');
+
+  const cmtAssigneeOpts = [
+    `<option value="" ${!ownerVal ? 'selected' : ''}>Theo IT phụ trách (${esc(ownerVal || 'Chưa gán')})</option>`,
+    ...roster.map(r => `<option value="${esc(r.name)}" ${ownerVal === r.name ? 'selected' : ''}>Giao: ${esc(r.name)}</option>`),
+  ].join('');
+
+  const renderCommentCard = c => {
+    const kMeta = IT_CMT_KIND_META[c.kind] || IT_CMT_KIND_META.task;
+    const rp = c.repo_id ? rMap[c.repo_id] : null;
+    const stClass = c.status === 'doing' ? 'is-doing' : (c.status === 'done' ? 'is-done' : 'is-open');
+    return `
+      <div class="it-cmt-card ${stClass}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="it-code-badge">#${esc(c.ref_code || 'CMT')}</span>
+            <span class="pill" style="font-size:10.5px;padding:1px 7px;color:${kMeta.color};background:${kMeta.bg};border:1px solid ${kMeta.border};font-weight:700;">${esc(kMeta.label)}</span>
+            <span style="font-size:11.5px;color:var(--text-muted);">
+              <strong>${esc(c.author_name)}</strong>
+              ${c.assignee_name ? ` → <strong style="color:#6ee7b7;">${esc(c.assignee_name)}</strong>` : ''}
+            </span>
+            ${rp ? `<span class="pill" style="font-size:10.5px;background:rgba(255,255,255,0.06);color:#bae6fd;">Repo: ${esc(rp.name)}</span>` : ''}
+            <span style="font-size:11px;color:var(--text-dim);">${esc(_fmtShortDate(c.created_at))}</span>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+            <div class="it-seg-group" style="padding:2px;">
+              ${Object.entries(IT_CMT_STATUS_META).map(([stKey, sm]) => `
+                <button type="button" class="it-seg-btn ${c.status === stKey ? 'active' : ''}" style="padding:2px 8px;font-size:11px;" onclick="patchItProjectCommentStatus('${esc(c.id)}', '${stKey}')">
+                  ${esc(sm.label)}
+                </button>
+              `).join('')}
+            </div>
+            <button type="button" class="it-anti-btn" style="padding:3px 8px;font-size:11px;" onclick="copyAntiContextNow('${esc(p.id)}', '${esc(c.id)}')" title="Copy riêng yêu cầu này + toàn bộ Repo & Server liên thông cho Anti đọc code xử lý ngay">
+              <i data-lucide="cpu" style="width:11px;height:11px;"></i> Giao Anti xử lý
+            </button>
+            <button type="button" class="btn-notion danger" style="padding:3px 6px;font-size:10.5px;" onclick="deleteItProjectCommentItem('${esc(c.id)}')" title="Xóa comment">✕</button>
+          </div>
+        </div>
+
+        <div style="font-size:13px;color:#f8fafc;line-height:1.55;white-space:pre-wrap;">${esc(c.content)}</div>
+
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding-top:4px;border-top:1px solid var(--border-subtle);">
+          <input id="itCmtRes_${esc(c.id)}" class="brand-input" style="flex:1;min-width:200px;padding:4px 8px;font-size:11.5px;" placeholder="Ghi chú kết quả xử lý / nhánh đã deploy..." value="${esc(c.resolution_note || '')}">
+          <input id="itCmtSha_${esc(c.id)}" class="brand-input" style="width:115px;padding:4px 8px;font-size:11.5px;font-family:ui-monospace,monospace;" placeholder="Commit SHA" value="${esc(c.commit_sha || '')}">
+          <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="saveItProjectCommentResolution('${esc(c.id)}')">
+            Lưu kết quả
+          </button>
+        </div>
+      </div>
+    `;
   };
+
+  panel.innerHTML = `
+    <div style="display:flex;flex-direction:column;height:100%;background:var(--bg-surface);">
+      <!-- HEADER -->
+      <div style="padding:14px 18px;border-bottom:1px solid var(--border);display:flex;flex-direction:column;gap:9px;background:#0d1018;">
+        <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:4px;">
+              <span class="it-code-badge ${!p.parent_id ? 'is-root' : ''}">#${esc(p.code)}</span>
+              ${parentProj ? `
+                <span onclick="openItProjectDrawer('${esc(parentProj.id)}')" style="cursor:pointer;font-size:11.5px;color:#93c5fd;">
+                  Thuộc: <strong>[${esc(parentProj.code)}] ${esc(parentProj.display_title)}</strong> ↗
+                </span>
+              ` : `<span style="font-size:11px;font-weight:700;color:#6ee7b7;text-transform:uppercase;">Dự án gốc</span>`}
+            </div>
+            <h3 style="margin:0;font-size:16.5px;font-weight:700;color:#f8fafc;line-height:1.3;">${esc(p.display_title)}</h3>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="it-anti-btn" onclick="copyAntiContextNow('${esc(p.id)}')" title="Copy trọn bộ sơ đồ Server liên thông + Repo + Database + các Comment mở cho Anti">
+              <i data-lucide="cpu" style="width:13px;height:13px;"></i> Copy Context Cho Anti
+            </button>
+            <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11.5px;" onclick="openEditItProjectModal('${esc(p.id)}')">
+              <i data-lucide="settings-2" style="width:12px;height:12px;"></i> Cấu hình
+            </button>
+            <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11.5px;" onclick="closeItProjectDrawer()">Đóng ✕</button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="color:var(--text-dim);">IT phụ trách dự án:</span>
+            <select class="it-owner-select ${ownerVal ? 'is-assigned' : ''}" onchange="quickAssignProjectOwner('${esc(p.id)}', this)">
+              ${ownerOpts}
+            </select>
+            ${p.primary_server ? `<span class="it-machine-badge ${_machineBadgeClass(p.primary_server)}"><i data-lucide="server" style="width:11px;height:11px;"></i> ${esc(p.primary_server)}</span>` : ''}
+          </div>
+          <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="openMultiProjectAntiModal(['${esc(p.id)}'])">
+            <i data-lucide="git-merge" style="width:11.5px;height:11.5px;"></i> Chọn phối hợp cùng Dự án khác...
+          </button>
+        </div>
+      </div>
+
+      <!-- SCROLLABLE BODY -->
+      <div style="flex:1;overflow-y:auto;padding:16px 18px;display:flex;flex-direction:column;gap:18px;">
+
+        <!-- SECTION 1: PROJECT WORK COMMENTS -->
+        <section style="display:flex;flex-direction:column;gap:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="font-size:13.5px;font-weight:700;color:#f8fafc;display:flex;align-items:center;gap:7px;">
+              <i data-lucide="message-square-text" style="width:15px;height:15px;color:#38bdf8;"></i>
+              Comment Giao Việc &amp; Yêu Cầu Update Dự Án (${activeCmts.length} đang mở)
+            </div>
+            <span style="font-size:11px;color:var(--text-dim);">Để lại comment tại đây là IT thấy ngay hoặc bấm đẩy cho Anti xử lý</span>
+          </div>
+
+          <div class="it-cmt-composer">
+            <textarea id="itProjCmtInput" class="notion-textarea-canvas" style="min-height:74px;padding:10px 12px;font-size:13px;" placeholder="Ghi đầu việc cần làm, tính năng cần update hoặc lỗi cần sửa cho dự án này... (Nhấn Ctrl + Enter để gửi nhanh)" onkeydown="if((event.ctrlKey||event.metaKey)&&event.key==='Enter'){event.preventDefault();submitItProjectComment();}"></textarea>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${Object.entries(IT_CMT_KIND_META).map(([k, km]) => `
+                  <button type="button" class="cat-staff-pill ${IT_CMT_DRAFT_KIND === k ? 'active' : ''}" style="padding:3px 9px;font-size:11px;" onclick="IT_CMT_DRAFT_KIND='${k}';renderItProjectDrawerBody();setTimeout(()=>$('itProjCmtInput')?.focus(),20);">
+                    ${esc(km.label)}
+                  </button>
+                `).join('')}
+                <select id="itProjCmtAssignee" class="filter-select" style="padding:4px 8px;font-size:11.5px;">
+                  ${cmtAssigneeOpts}
+                </select>
+                ${pRepos.length > 1 ? `
+                  <select id="itProjCmtRepo" class="filter-select" style="padding:4px 8px;font-size:11.5px;">
+                    <option value="">-- Mọi Repo trong dự án --</option>
+                    ${pRepos.map(r => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join('')}
+                  </select>
+                ` : ''}
+              </div>
+              <button type="button" class="btn-notion primary" style="padding:6px 13px;font-size:12px;" onclick="submitItProjectComment()">
+                <i data-lucide="send" style="width:12px;height:12px;"></i> Giao việc / Đăng Comment
+              </button>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            ${activeCmts.length
+              ? activeCmts.map(renderCommentCard).join('')
+              : `<div style="padding:14px;border:1px dashed var(--border);border-radius:var(--radius-md);text-align:center;font-size:12px;color:var(--text-dim);">Dự án này hiện không có comment công việc nào đang chờ xử lý.</div>`
+            }
+            ${doneCmts.length ? `
+              <div>
+                <button type="button" class="btn-notion" style="font-size:11.5px;padding:3px 9px;" onclick="IT_SHOW_DONE_COMMENTS=!IT_SHOW_DONE_COMMENTS;renderItProjectDrawerBody();">
+                  <i data-lucide="${IT_SHOW_DONE_COMMENTS ? 'chevron-down' : 'chevron-right'}" style="width:12px;height:12px;"></i>
+                  Lịch sử việc đã hoàn thành (${doneCmts.length})
+                </button>
+                ${IT_SHOW_DONE_COMMENTS ? `<div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">${doneCmts.map(renderCommentCard).join('')}</div>` : ''}
+              </div>
+            ` : ''}
+          </div>
+        </section>
+
+        <!-- SECTION 2: ACCOMPANYING GIT REPOS -->
+        <section style="display:flex;flex-direction:column;gap:9px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="font-size:13.5px;font-weight:700;color:#f8fafc;display:flex;align-items:center;gap:7px;">
+              <i data-lucide="folder-git-2" style="width:15px;height:15px;color:#34d399;"></i>
+              Các Git Repository Đi Kèm Dự Án (${pRepos.length})
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="openEditItProjectModal('${esc(p.id)}')">Gắn Repo có sẵn</button>
+              <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="openDevRepoModal('', '${esc(p.project_group)}')">+ Tạo Repo mới</button>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            ${pRepos.map(r => `
+              <div style="background:#10141f;border:1px solid ${r.needs_update ? 'rgba(245,158,11,0.42)' : 'var(--border)'};border-radius:var(--radius-md);padding:10px 12px;display:flex;flex-direction:column;gap:6px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    ${r.ref_code ? `<span class="it-ref-code repo" style="font-size:10.5px;">#${esc(r.ref_code)}</span>` : ''}
+                    <strong style="font-size:13.5px;color:#f8fafc;">${esc(r.name)}</strong>
+                    <span class="pill" style="font-size:10.5px;background:rgba(255,255,255,0.06);color:var(--text-muted);">${esc(r.provider || 'git')}${r.account_label ? ` / ${esc(r.account_label)}` : ''}</span>
+                    ${!directRepoIds.has(r.id) ? `<span class="pill" style="font-size:10px;background:rgba(59,130,246,0.12);color:#93c5fd;">Repo dự án con</span>` : ''}
+                    ${r.needs_update ? `<span class="it-update-alert-pill" style="font-size:10px;">Có commit mới</span>` : ''}
+                  </div>
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                    ${(r.clone_url || r.html_url) ? `<button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="copyGitCloneCmd('${esc(r.clone_url || r.html_url)}')">Copy clone</button>` : ''}
+                    ${r.update_commands ? `<button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;color:#6ee7b7;" onclick="copyRawText(${JSON.stringify(r.update_commands).replace(/"/g, '&quot;')}, 'Đã copy lệnh Deploy/Update!')">Copy lệnh Update</button>` : ''}
+                    <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="openProjectUpdateSidePeek('', '${esc(r.id)}')">Lên đợt Update</button>
+                    ${r.html_url ? `<a href="${esc(r.html_url)}" target="_blank" class="btn-notion" style="padding:3px 7px;font-size:11px;text-decoration:none;">Git ↗</a>` : ''}
+                    <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;" onclick="openDevRepoModal('${esc(r.id)}')"><i data-lucide="settings-2" style="width:11px;height:11px;"></i></button>
+                  </div>
+                </div>
+                ${r.server_path ? `
+                  <div style="font-size:11.5px;font-family:ui-monospace,monospace;color:#bae6fd;display:flex;align-items:center;justify-content:space-between;gap:8px;background:#0b0e16;padding:4px 8px;border-radius:5px;">
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(r.server_path)}</span>
+                    <button type="button" class="btn-notion" style="padding:1px 6px;font-size:10px;flex-shrink:0;" onclick="copyRawText(${JSON.stringify(r.server_path).replace(/"/g, '&quot;')}, 'Đã copy đường dẫn!')">Copy path</button>
+                  </div>
+                ` : ''}
+                ${r.last_commit_sha ? `
+                  <div style="font-size:11px;color:var(--text-dim);">
+                    Commit mới nhất: <code style="color:#93c5fd;">${esc(r.last_commit_sha.slice(0, 7))}</code> — ${esc(r.last_commit_msg || '')}
+                  </div>
+                ` : ''}
+              </div>
+            `).join('') || `<div style="font-size:12px;color:var(--text-dim);">Chưa gắn Repo nào cho dự án này.</div>`}
+          </div>
+        </section>
+
+        <!-- SECTION 3: CROSS-SERVER ARCHITECTURE, LINKED PROJECTS & DATABASES -->
+        <section style="display:flex;flex-direction:column;gap:9px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="font-size:13.5px;font-weight:700;color:#f8fafc;display:flex;align-items:center;gap:7px;">
+              <i data-lucide="network" style="width:15px;height:15px;color:#fcd34d;"></i>
+              Bản Đồ Liên Thông Server, Port &amp; Database (Hồ sơ kỹ thuật cho Anti &amp; Dev)
+            </div>
+            <button type="button" class="btn-notion" style="padding:3px 9px;font-size:11px;" onclick="openEditItProjectModal('${esc(p.id)}')">Sửa sơ đồ liên thông</button>
+          </div>
+
+          ${p.summary ? `<div style="font-size:12.5px;color:var(--text-muted);line-height:1.5;">${esc(p.summary)}</div>` : ''}
+          ${p.data_flow ? `
+            <div style="padding:8px 11px;border-radius:var(--radius-md);background:#10141f;border:1px solid var(--border);font-size:12px;color:#bae6fd;">
+              <strong>Luồng dữ liệu:</strong> ${esc(p.data_flow)}
+            </div>
+          ` : ''}
+          ${p.connection_spec ? `<div class="it-conn-spec-box">${esc(p.connection_spec)}</div>` : ''}
+
+          ${(childProjs.length || linkedProjs.length) ? `
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <div style="font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;">Các Dự án con &amp; Dự án kết nối liên thông (Bấm để chuyển nhanh):</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${childProjs.map(cp => `
+                  <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;border-color:rgba(96,165,250,0.35);color:#dbeafe;" onclick="openItProjectDrawer('${esc(cp.id)}')">
+                    ↳ [${esc(cp.code)}] ${esc(cp.display_title)}
+                  </button>
+                `).join('')}
+                ${linkedProjs.map(lp => `
+                  <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;border-color:rgba(56,189,248,0.3);color:#bae6fd;" onclick="openItProjectDrawer('${esc(lp.id)}')">
+                    ⇄ [${esc(lp.code)}] ${esc(lp.display_title)}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+
+          ${pDbs.length ? `
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <div style="font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;">Database của dự án &amp; Máy lưu trữ:</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">
+                ${pDbs.map(d => `
+                  <div onclick="openDevDatabaseModal('${esc(d.id)}')" style="cursor:pointer;padding:6px 10px;border-radius:6px;background:#10141f;border:1px solid var(--border);font-size:11.5px;display:flex;align-items:center;gap:7px;">
+                    <span class="it-code-badge">#${esc(d.ref_code)}</span>
+                    <div>
+                      <div style="font-weight:700;color:#f8fafc;">${esc(d.name)}</div>
+                      <div style="font-size:10.8px;color:var(--text-muted);">${esc(d.machine_name)} · ${esc(d.engine)}</div>
+                    </div>
+                    ${_renderStatusBadge(d.status, d.latency_ms)}
+                  </div>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </section>
+
+      </div>
+    </div>
+  `;
+  refreshIcons();
+};
+
+window.submitItProjectComment = async () => {
+  if (!IT_ACTIVE_PROJECT_ID) return;
+  const txt = ($('itProjCmtInput')?.value || '').trim();
+  if (!txt) return toast('Vui lòng nhập nội dung comment công việc!');
+  const assignee_name = $('itProjCmtAssignee')?.value || '';
+  const repo_id = $('itProjCmtRepo')?.value || '';
   try {
-    await req('/api/dev/projects', { method: 'POST', body: JSON.stringify(body) });
-    closeQuickModal();
-    toast('Đã cập nhật Hồ sơ Dự án!');
+    const created = await req(`/api/dev/projects/${IT_ACTIVE_PROJECT_ID}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({
+        content: txt,
+        kind: IT_CMT_DRAFT_KIND,
+        assignee_name,
+        repo_id,
+      }),
+    });
+    if ($('itProjCmtInput')) $('itProjCmtInput').value = '';
+    toast(`Đã đăng #${created.ref_code}${created.assignee_name ? ' giao cho ' + created.assignee_name : ''}!`);
     await refreshCurrentItSurface(true);
   } catch (e) {
     toast(e.message);
   }
+};
+
+window.patchItProjectCommentStatus = async (cid, nextStatus) => {
+  try {
+    const res_note = $(`itCmtRes_${cid}`)?.value;
+    const sha = $(`itCmtSha_${cid}`)?.value;
+    const payload = { status: nextStatus };
+    if (res_note !== undefined) payload.resolution_note = res_note.trim();
+    if (sha !== undefined) payload.commit_sha = sha.trim();
+    const upd = await req(`/api/dev/comments/${cid}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+    toast(`#${upd.ref_code} -> ${IT_CMT_STATUS_META[nextStatus]?.label || nextStatus}`);
+    await refreshCurrentItSurface(true);
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+window.saveItProjectCommentResolution = async cid => {
+  try {
+    const resolution_note = ($(`itCmtRes_${cid}`)?.value || '').trim();
+    const commit_sha = ($(`itCmtSha_${cid}`)?.value || '').trim();
+    await req(`/api/dev/comments/${cid}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ resolution_note, commit_sha }),
+    });
+    toast('Đã lưu ghi chú xử lý & mã commit!');
+    await refreshCurrentItSurface(true);
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+window.deleteItProjectCommentItem = async cid => {
+  if (!confirm('Xóa comment công việc này?')) return;
+  try {
+    await req(`/api/dev/comments/${cid}`, { method: 'DELETE' });
+    toast('Đã xóa comment');
+    await refreshCurrentItSurface(true);
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+// -----------------------------------------------------------------
+// CREATE / EDIT HIERARCHICAL PROJECT & MULTI-PROJECT ANTI MODAL
+// -----------------------------------------------------------------
+window.openEditItProjectModal = (projectId = '', presetParentId = '') => {
+  const projects = DEV_GIT_CACHE.projects || [];
+  const repos = DEV_GIT_CACHE.repos || [];
+  const dbs = DEV_GIT_CACHE.databases || [];
+  const roster = _getDevRosterList();
+
+  const p = projectId
+    ? projects.find(x => x.id === projectId || x.code === projectId || x.project_group === projectId)
+    : null;
+  const roots = projects.filter(x => !x.parent_id && x.id !== p?.id);
+  const effParent = p ? (p.parent_id || '') : presetParentId;
+  const selRepos = new Set(p?.repo_ids || []);
+  const selDbs = new Set(p?.database_ids || []);
+  const selLinked = new Set(p?.linked_project_ids || []);
+
+  openQuickModal(p ? `Cấu Hình Dự Án & Liên Thông: [${p.code}] ${p.display_title}` : (presetParentId ? 'Thêm Dự Án Con Liên Thông' : 'Tạo Dự Án / Dự Án Con Mới'), `
+    <input id="qmItProjId" type="hidden" value="${esc(p?.id || '')}">
+    <div style="display:grid;grid-template-columns:110px 1.5fr 1fr;gap:8px;">
+      <input id="qmItProjCode" class="brand-input" placeholder="Mã (PRJ-06)" value="${esc(p?.code || '')}">
+      <input id="qmItProjTitle" class="brand-input" placeholder="Tên Dự án / Dự án con" value="${esc(p?.display_title || '')}">
+      <input id="qmItProjOwner" class="brand-input" list="qmItRosterDatalist" placeholder="IT phụ trách (vd: IT Đạt)" value="${esc(p?.owner_name || '')}">
+      <datalist id="qmItRosterDatalist">
+        ${roster.map(r => `<option value="${esc(r.name)}"></option>`).join('')}
+      </datalist>
+    </div>
+
+    <div style="display:grid;grid-template-columns:1fr 1fr 0.8fr;gap:8px;">
+      <select id="qmItProjParent" class="filter-select">
+        <option value="">— Là Dự án gốc (Root Project) —</option>
+        ${roots.map(rt => `<option value="${esc(rt.id)}" ${effParent === rt.id ? 'selected' : ''}>↳ Dự án con của: [${esc(rt.code)}] ${esc(rt.display_title)}</option>`).join('')}
+      </select>
+      <input id="qmItProjServer" class="brand-input" placeholder="Server & Port chạy (vd: Xeon 192.168.1.140:8896)" value="${esc(p?.primary_server || '')}">
+      <input id="qmItProjGroup" class="brand-input" placeholder="Nhóm (vd: Content Hub)" value="${esc(p?.project_group || '')}">
+    </div>
+
+    <textarea id="qmItProjSummary" class="notion-textarea-canvas" style="min-height:58px;font-size:12.5px;" placeholder="Tóm tắt ngắn gọn chức năng của dự án...">${esc(p?.summary || '')}</textarea>
+    <input id="qmItProjFlow" class="brand-input" placeholder="Luồng dữ liệu (vd: Máy shopeepc :8080 <-> Hub Proxy /ext-tool/keyword/*)" value="${esc(p?.data_flow || '')}">
+
+    <div>
+      <div style="font-size:11px;font-weight:700;color:#7dd3fc;margin-bottom:4px;">THÔNG SỐ LIÊN THÔNG SERVER, THƯ MỤC &amp; LỆNH DEPLOY CHO ANTI ĐỌC CODE:</div>
+      <textarea id="qmItProjConnSpec" class="notion-textarea-canvas" style="min-height:92px;font-family:ui-monospace,Consolas,monospace;font-size:11.8px;" placeholder="- Server chạy: ...\n- Thư mục trên Xeon / Máy Dev: ...\n- Cổng Reverse Proxy / API nối với dự án khác: ...">${esc(p?.connection_spec || '')}</textarea>
+    </div>
+
+    ${repos.length ? `
+      <div>
+        <div style="font-size:11px;font-weight:600;color:var(--text-muted);margin-bottom:4px;">Các Git Repo đi kèm dự án này:</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;max-height:84px;overflow-y:auto;">
+          ${repos.map(r => `
+            <label class="perm-chip" style="font-size:11px;padding:2px 8px;">
+              <input type="checkbox" class="qm-itproj-repo-cb" value="${esc(r.id)}" ${selRepos.has(r.id) ? 'checked' : ''}>
+              <span>${esc(r.name)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
+
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+      <div>
+        <div style="font-size:11px;font-weight:600;color:var(--text-muted);margin-bottom:4px;">Database sử dụng:</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;max-height:76px;overflow-y:auto;">
+          ${dbs.map(d => `
+            <label class="perm-chip" style="font-size:11px;padding:2px 7px;">
+              <input type="checkbox" class="qm-itproj-db-cb" value="${esc(d.id)}" ${selDbs.has(d.id) ? 'checked' : ''}>
+              <span>#${esc(d.ref_code)} ${esc(d.name)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+      <div>
+        <div style="font-size:11px;font-weight:600;color:var(--text-muted);margin-bottom:4px;">Liên thông API/Server với Dự án khác:</div>
+        <div style="display:flex;gap:5px;flex-wrap:wrap;max-height:76px;overflow-y:auto;">
+          ${projects.filter(x => x.id !== p?.id).map(o => `
+            <label class="perm-chip" style="font-size:11px;padding:2px 7px;">
+              <input type="checkbox" class="qm-itproj-link-cb" value="${esc(o.id)}" ${selLinked.has(o.id) ? 'checked' : ''}>
+              <span>[${esc(o.code)}] ${esc(o.display_title)}</span>
+            </label>
+          `).join('')}
+        </div>
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;">
+      ${p ? `<button type="button" class="btn-notion danger" onclick="deleteItProjectItem('${esc(p.id)}', '${esc(p.display_title)}')">Xóa Dự án</button>` : '<span></span>'}
+      <div style="display:flex;gap:8px;">
+        <button type="button" class="btn-notion" onclick="closeQuickModal()">Hủy</button>
+        <button type="button" class="btn-notion primary" onclick="saveEditItProjectModal()">Lưu Dự Án</button>
+      </div>
+    </div>
+  `);
+};
+
+window.openEditProjectSummaryModal = projectGroup => openEditItProjectModal(projectGroup);
+
+window.saveEditItProjectModal = async () => {
+  const title = ($('qmItProjTitle')?.value || '').trim();
+  if (!title) return toast('Tên Dự án không được để trống!');
+  const ownerName = ($('qmItProjOwner')?.value || '').trim();
+  const matchedRoster = _getDevRosterList().find(r => r.name.toLowerCase() === ownerName.toLowerCase());
+  const body = {
+    id: ($('qmItProjId')?.value || '').trim(),
+    code: ($('qmItProjCode')?.value || '').trim(),
+    display_title: title,
+    owner_name: ownerName,
+    owner_user_id: matchedRoster?.user_id || '',
+    parent_id: ($('qmItProjParent')?.value || '').trim(),
+    primary_server: ($('qmItProjServer')?.value || '').trim(),
+    project_group: ($('qmItProjGroup')?.value || '').trim() || title,
+    summary: ($('qmItProjSummary')?.value || '').trim(),
+    data_flow: ($('qmItProjFlow')?.value || '').trim(),
+    connection_spec: ($('qmItProjConnSpec')?.value || '').trim(),
+    repo_ids: [...document.querySelectorAll('.qm-itproj-repo-cb:checked')].map(el => el.value),
+    database_ids: [...document.querySelectorAll('.qm-itproj-db-cb:checked')].map(el => el.value),
+    linked_project_ids: [...document.querySelectorAll('.qm-itproj-link-cb:checked')].map(el => el.value),
+  };
+  try {
+    const saved = await req('/api/dev/projects/save', { method: 'POST', body: JSON.stringify(body) });
+    closeQuickModal();
+    toast(`Đã lưu dự án [${saved.code}] ${saved.display_title}!`);
+    await refreshCurrentItSurface(true);
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+window.deleteItProjectItem = async (pid, title) => {
+  if (!confirm(`Xóa dự án "${title}"? (Các Repo trong kho Git vẫn được giữ nguyên)`)) return;
+  try {
+    await req(`/api/dev/projects/${pid}`, { method: 'DELETE' });
+    closeQuickModal();
+    if (IT_ACTIVE_PROJECT_ID === pid) closeItProjectDrawer();
+    toast('Đã xóa dự án');
+    await refreshCurrentItSurface(true);
+  } catch (e) {
+    toast(e.message);
+  }
+};
+
+window.openMultiProjectAntiModal = (presetIds = []) => {
+  const projects = DEV_GIT_CACHE.projects || [];
+  const defaultSet = new Set(presetIds.length ? presetIds : ['prj_ops_hub_root', 'prj_sub_keyword_tool']);
+
+  openQuickModal('Phối Hợp Liên Thông Đa Dự Án Cho Anti Đọc & Code Tổng Thể', `
+    <div style="font-size:12.5px;color:var(--text-muted);line-height:1.45;">
+      Tích chọn 2 hoặc nhiều dự án cần phối hợp (ví dụ: <strong>Khải Hoàn Ops Hub</strong> + <strong>Keyword Tool</strong> hoặc <strong>Ops Hub</strong> + <strong>Meta Ads</strong>). Hệ thống tự gom toàn bộ đường dẫn Repo, IP/Port Server chạy ở máy nào, cổng Reverse Proxy, Database và các Comment việc đang mở thành 1 bản chỉ dẫn chuẩn cho Anti.
+    </div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:6px;max-height:210px;overflow-y:auto;padding:8px;background:#0d1018;border:1px solid var(--border);border-radius:var(--radius-md);">
+      ${projects.map(p => `
+        <label style="display:flex;align-items:center;gap:7px;padding:5px 8px;border-radius:6px;background:${p.parent_id ? 'transparent' : 'rgba(59,130,246,0.08)'};cursor:pointer;font-size:12px;">
+          <input type="checkbox" class="qm-anti-proj-cb" value="${esc(p.id)}" ${defaultSet.has(p.id) ? 'checked' : ''} onchange="refreshMultiProjectAntiPreview()">
+          <span>${p.parent_id ? '↳ ' : ''}<strong>[${esc(p.code)}]</strong> ${esc(p.display_title)}</span>
+        </label>
+      `).join('')}
+    </div>
+    <input id="qmAntiExtraNote" class="brand-input" placeholder="Yêu cầu phối hợp cụ thể cho Anti (tùy chọn, vd: Nối API Keyword Tool từ shopeepc:8080 sang bảng Shopee trên Hub...)" oninput="refreshMultiProjectAntiPreview()">
+    <textarea id="qmAntiPreviewBox" class="notion-textarea-canvas" style="min-height:185px;font-family:ui-monospace,Consolas,monospace;font-size:11.5px;" readonly placeholder="Đang tổng hợp sơ đồ kiến trúc liên thông..."></textarea>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button type="button" class="btn-notion" onclick="closeQuickModal()">Đóng</button>
+      <button type="button" class="btn-notion primary" onclick="copyMultiProjectAntiPrompt()">
+        <i data-lucide="copy"></i> Copy Toàn Bộ Lệnh Cho Anti
+      </button>
+    </div>
+  `);
+  refreshIcons();
+  refreshMultiProjectAntiPreview();
+};
+
+window.refreshMultiProjectAntiPreview = async () => {
+  const ids = [...document.querySelectorAll('.qm-anti-proj-cb:checked')].map(el => el.value);
+  const extra = ($('qmAntiExtraNote')?.value || '').trim();
+  const box = $('qmAntiPreviewBox');
+  if (!box) return;
+  if (!ids.length) {
+    box.value = 'Hãy tích chọn ít nhất 1 dự án ở trên.';
+    return;
+  }
+  try {
+    const res = await req('/api/dev/anti-context', {
+      method: 'POST',
+      body: JSON.stringify({ projects: ids, extra_instruction: extra, include_linked: true }),
+    });
+    if ($('qmAntiPreviewBox')) $('qmAntiPreviewBox').value = res.anti_prompt || '';
+  } catch (e) {
+    box.value = 'Lỗi: ' + e.message;
+  }
+};
+
+window.copyMultiProjectAntiPrompt = async () => {
+  const txt = ($('qmAntiPreviewBox')?.value || '').trim();
+  await copyRawText(txt, 'Đã copy trọn bộ hồ sơ phối hợp Đa Dự Án cho Anti!');
+  closeQuickModal();
 };
 
 window.openDevDatabaseModal = (dbId = '') => {
