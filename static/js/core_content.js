@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '18.9';
+    const HUB_CLIENT_UI_BUILD = '18.10';
     window.triggerAppleSpatialTransition = () => {
       const m = $('dbViewMount');
       if (!m) return;
@@ -3138,7 +3138,7 @@ const $ = id => document.getElementById(id);
                   ${days.map(d => `<th style="text-align:center;${d.isToday ? 'color:#60a5fa;' : ''}">${d.label}</th>`).join('')}
                 </tr>
               </thead>
-              <tbody>${rowsHtml}${unassignedRowHtml}</tbody>
+              <tbody>${rowsHtml}</tbody>
             </table>
           </div>
         </div>
@@ -3773,7 +3773,7 @@ const $ = id => document.getElementById(id);
                     <th>Dự án đảm nhiệm (Chọn tay = Khóa ✋)</th>
                   </tr>
                 </thead>
-                <tbody>${rowsHtml}${unassignedRowHtml}</tbody>
+                <tbody>${rowsHtml}</tbody>
               </table>
             </div>
           </div>
@@ -5120,7 +5120,7 @@ const $ = id => document.getElementById(id);
                           <th style="width:155px;text-align:right;">Duyệt &amp; Đăng</th>
                         </tr>
                       </thead>
-                      <tbody>${rowsHtml}${unassignedRowHtml}</tbody>
+                      <tbody>${rowsHtml}</tbody>
                     </table>
                   </div>
                   `;
