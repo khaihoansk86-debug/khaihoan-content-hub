@@ -2517,16 +2517,20 @@ const $ = id => document.getElementById(id);
       const sd = String(p.scheduled_date || '').trim();
       const st = String(p.scheduled_time || '09:00').trim().slice(0, 5) || '09:00';
       if (p.status === 'posted') {
-        return `<span style="font-size:11.2px;color:var(--text-muted);font-variant-numeric:tabular-nums;">⏰ ${esc(sd || 'Đã đăng')} ${esc(sd ? st : '')}</span>`;
+        return `<span style="display:inline-flex;align-items:center;gap:4px;font-size:11.2px;color:var(--text-muted);font-variant-numeric:tabular-nums;"><i data-lucide="clock" style="width:11.5px;height:11.5px;"></i>${esc(sd || 'Đã đăng')} ${esc(sd ? st : '')}</span>`;
       }
       const isOv = isPostScheduleOverdue(p);
-      const label = !sd
-        ? '⚠️ Chưa đặt lịch · Chọn giờ ✎'
-        : (isOv ? `⚠️ Lịch cũ: ${sd} · ${st} ✎` : `⏰ ${sd} · ${st} ✎`);
+      const leadIco = (!sd || isOv)
+        ? `<i data-lucide="alert-triangle" style="width:11.5px;height:11.5px;"></i>`
+        : `<i data-lucide="clock" style="width:11.5px;height:11.5px;"></i>`;
+      const editIco = `<i data-lucide="pen-line" style="width:10.5px;height:10.5px;opacity:0.75;"></i>`;
+      const textHtml = !sd
+        ? 'Chưa đặt lịch · Chọn giờ'
+        : (isOv ? `Lịch cũ: ${esc(sd)} · ${esc(st)}` : `${esc(sd)} · ${esc(st)}`);
       const tip = isOv
         ? 'Lịch hẹn này đã qua — bấm để đổi ngày giờ đăng mới (hoặc nhờ Anti xếp lịch)'
         : 'Bấm để chỉnh nhanh Ngày & Giờ đăng (hoặc nhờ Anti dời lịch)';
-      return `<button type="button" class="sched-inline-chip ${isOv ? 'overdue' : ''}" onclick="openQuickScheduleModal('${esc(p.id)}', false, event)" data-tip="${esc(tip)}">${esc(label)}</button>`;
+      return `<button type="button" class="sched-inline-chip ${isOv ? 'overdue' : ''}" onclick="openQuickScheduleModal('${esc(p.id)}', false, event)" data-tip="${esc(tip)}">${leadIco}<span>${textHtml}</span>${editIco}</button>`;
     };
 
     window.applyQuickSchedulePreset = mode => {
@@ -4940,31 +4944,31 @@ const $ = id => document.getElementById(id);
                   <span style="display:inline-flex;align-items:center;gap:5px;color:#93c5fd;font-weight:600;" data-tip="${esc(ch ? ch.name : '')}">${_mpPlatBadgeHtml('fb')}<span>${esc(ch ? ch.name : 'Fanpage')}</span></span>
                   <span>·</span>
                   ${renderInteractiveScheduleChipHtml(p)}
-                  ${pmObj.imported_from_meta ? `<span class="pill" style="font-size:10px;background:rgba(59,130,246,0.15);color:#93c5fd;">🔄 Meta Sync</span>` : ''}
-                  ${fc ? `<span class="pill" style="font-size:10px;background:rgba(99,102,241,0.16);color:#c7d2fe;" title="${esc(fc)}">💬 First Comment${pmObj.first_comment_posted ? ' ✓' : (pmObj.pending_first_comment ? ' ⏳' : '')}</span>` : ''}
-                  ${(p.post_format === 'video_reels' || pmObj.fb_published_kind === 'reel') ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;">🎬 Native Reels</span>` : ''}
-                  ${mediaArr.length > 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;">🖼️ ${mediaArr.length} ảnh</span>` : ''}
-                  ${hasEagleOnly && p.status !== 'posted' ? `<button type="button" class="fb-card-btn" style="padding:1px 7px;font-size:10px;color:#fcd34d;border-color:rgba(245,158,11,0.4);" onclick="stageEagleMediaToXeonNow('${esc(p.id)}', event)" data-tip="File gốc đang ở Eagle máy trạm — bấm để kéo lên ổ cứng Xeon đăng ngầm 24/7">☁️ Kéo clip Eagle lên Xeon</button>` : ''}
-                  ${waitAntiImg ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;">🤖 Chờ ảnh Anti</span>` : ''}
-                  ${hookOver ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.16);color:#fcd34d;">✂️ Hook ${firstLine.length}/125kt</span>` : ''}
-                  ${isAdsWinner ? `<span class="fb-status-pill api" style="font-size:10px;padding:1px 7px;">🔥 Ăn đề xuất (${pMult.toFixed(1)}x TB)</span>` : ''}
-                  ${inAdsQueue ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.2);color:#fde68a;">📢 Đã đẩy sang Ads</span>` : ''}
+                  ${pmObj.imported_from_meta ? `<span class="pill" style="font-size:10px;background:rgba(59,130,246,0.15);color:#93c5fd;"><i data-lucide="refresh-cw" style="width:10.5px;height:10.5px;"></i> Meta Sync</span>` : ''}
+                  ${fc ? `<span class="pill" style="font-size:10px;background:rgba(99,102,241,0.16);color:#c7d2fe;" title="${esc(fc)}"><i data-lucide="message-circle" style="width:10.5px;height:10.5px;"></i> First Comment${pmObj.first_comment_posted ? ' ✓' : (pmObj.pending_first_comment ? ' · Chờ' : '')}</span>` : ''}
+                  ${(p.post_format === 'video_reels' || pmObj.fb_published_kind === 'reel') ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;"><i data-lucide="clapperboard" style="width:10.5px;height:10.5px;"></i> Native Reels</span>` : ''}
+                  ${mediaArr.length > 1 ? `<span class="pill" style="font-size:10px;color:#93c5fd;"><i data-lucide="images" style="width:10.5px;height:10.5px;"></i> ${mediaArr.length} ảnh</span>` : ''}
+                  ${hasEagleOnly && p.status !== 'posted' ? `<button type="button" class="fb-card-btn" style="padding:1px 7px;font-size:10px;color:#fcd34d;border-color:rgba(245,158,11,0.4);" onclick="stageEagleMediaToXeonNow('${esc(p.id)}', event)" data-tip="File gốc đang ở Eagle máy trạm — bấm để kéo lên ổ cứng Xeon đăng ngầm 24/7"><i data-lucide="cloud-upload" style="width:10.5px;height:10.5px;"></i> Kéo clip Eagle lên Xeon</button>` : ''}
+                  ${waitAntiImg ? `<span class="pill" style="font-size:10px;background:rgba(168,85,247,0.18);color:#e9d5ff;"><i data-lucide="bot" style="width:10.5px;height:10.5px;"></i> Chờ ảnh Anti</span>` : ''}
+                  ${hookOver ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.16);color:#fcd34d;"><i data-lucide="scissors" style="width:10.5px;height:10.5px;"></i> Hook ${firstLine.length}/125kt</span>` : ''}
+                  ${isAdsWinner ? `<span class="fb-status-pill api" style="font-size:10px;padding:1px 7px;"><i data-lucide="flame" style="width:10.5px;height:10.5px;"></i> Ăn đề xuất (${pMult.toFixed(1)}x TB)</span>` : ''}
+                  ${inAdsQueue ? `<span class="pill" style="font-size:10px;background:rgba(245,158,11,0.2);color:#fde68a;"><i data-lucide="megaphone" style="width:10.5px;height:10.5px;"></i> Đã đẩy sang Ads</span>` : ''}
                 </div>
                 ${pViews > 0 ? `
                   <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.2px;color:#cbd5e1;font-variant-numeric:tabular-nums;">
-                    <span>👁 <strong style="color:#34d399;">${_fmtMetricNum(pViews)}</strong> xem</span>
-                    ${pReplays > 0 ? `<span>🔄 <strong>${_fmtMetricNum(pReplays)}</strong> replay</span>` : ''}
-                    ${pClicks > 0 ? `<span>👆 <strong style="color:#fbbf24;">${_fmtMetricNum(pClicks)}</strong> click</span>` : ''}
-                    <span>❤️ ${pLikes} · 💬 ${pCmts}</span>
+                    <span style="display:inline-flex;align-items:center;gap:3.5px;"><i data-lucide="eye" style="width:11.5px;height:11.5px;color:#34d399;"></i> <strong style="color:#34d399;">${_fmtMetricNum(pViews)}</strong> xem</span>
+                    ${pReplays > 0 ? `<span style="display:inline-flex;align-items:center;gap:3.5px;"><i data-lucide="rotate-cw" style="width:11px;height:11px;color:#94a3b8;"></i> <strong>${_fmtMetricNum(pReplays)}</strong> replay</span>` : ''}
+                    ${pClicks > 0 ? `<span style="display:inline-flex;align-items:center;gap:3.5px;"><i data-lucide="mouse-pointer-click" style="width:11.5px;height:11.5px;color:#fbbf24;"></i> <strong style="color:#fbbf24;">${_fmtMetricNum(pClicks)}</strong> click</span>` : ''}
+                    <span style="display:inline-flex;align-items:center;gap:4px;"><i data-lucide="heart" style="width:11px;height:11px;color:#f87171;"></i> ${pLikes} · <i data-lucide="message-circle" style="width:11px;height:11px;color:#93c5fd;"></i> ${pCmts}</span>
                   </div>
                 ` : ''}
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                   <strong style="font-size:13.5px;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</strong>
                 </div>
-                ${photoBrief && mediaArr.length === 0 ? `<div style="font-size:11px;color:#ddd6fe;">📸 ${esc(photoBrief.replace(/^📸\s*Đề xuất ảnh\/clip:\s*/i, ''))}</div>` : ''}
+                ${photoBrief && mediaArr.length === 0 ? `<div style="font-size:11px;color:#ddd6fe;display:flex;align-items:center;gap:4px;"><i data-lucide="camera" style="width:11.5px;height:11.5px;flex-shrink:0;"></i><span>${esc(photoBrief.replace(/^📸\s*Đề xuất ảnh\/clip:\s*/i, ''))}</span></div>` : ''}
                 ${hasLinkInBody ? `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span style="font-size:11px;color:#fca5a5;">⚠️ Có Link trong bài chính</span>
-                  <button type="button" class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="stripFbPostLinksToFirstComment('${esc(p.id)}', event)">✂️ Dời xuống First Comment</button>
+                  <span style="font-size:11px;color:#fca5a5;display:inline-flex;align-items:center;gap:3.5px;"><i data-lucide="alert-triangle" style="width:11.5px;height:11.5px;"></i> Có Link trong bài chính</span>
+                  <button type="button" class="btn-notion" style="padding:1px 7px;font-size:10.5px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="stripFbPostLinksToFirstComment('${esc(p.id)}', event)"><i data-lucide="scissors" style="width:10.5px;height:10.5px;"></i> Dời xuống First Comment</button>
                 </div>` : ''}
                 ${fbMediaGalleryHtml}
                 ${(() => {
