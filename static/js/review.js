@@ -35,6 +35,9 @@ function _catQueuePostsForMode(mode) {
   if (mode === 'posted') {
     return all.filter(p => p.status === 'posted' || Boolean(p.auto_publish_error));
   }
+  if (mode === 'approved') {
+    return all.filter(p => p.status === 'approved' || p.status === 'filled');
+  }
   return all.filter(p => p.status === mode);
 }
 
@@ -150,7 +153,7 @@ async function renderThreadsRepliesQueue(forceReload = false) {
 function _catRenderModeTabs(activeMode) {
   const all = STATE.all_posts || STATE.posts || [];
   const revCnt = all.filter(p => p.status === 'review').length;
-  const appCnt = all.filter(p => p.status === 'approved').length;
+  const appCnt = all.filter(p => p.status === 'approved' || p.status === 'filled').length;
   const postCnt = all.filter(p => p.status === 'posted' || Boolean(p.auto_publish_error)).length;
   return `
     <div class="cat-plat-bar">
@@ -324,7 +327,7 @@ function _renderCatWeekMatrix(allModePosts, pageEntries) {
 
   const statusColor = st => {
     if (st === 'posted') return { bg: 'rgba(16,185,129,0.16)', fg: '#6ee7b7', bd: 'rgba(16,185,129,0.35)', icon: '🚀' };
-    if (st === 'approved') return { bg: 'rgba(59,130,246,0.18)', fg: '#93c5fd', bd: 'rgba(59,130,246,0.38)', icon: '✅' };
+    if (st === 'approved' || st === 'filled') return { bg: 'rgba(59,130,246,0.18)', fg: '#93c5fd', bd: 'rgba(59,130,246,0.38)', icon: '✅' };
     if (st === 'review') return { bg: 'rgba(245,158,11,0.18)', fg: '#fcd34d', bd: 'rgba(245,158,11,0.38)', icon: '⏳' };
     return { bg: 'rgba(148,163,184,0.12)', fg: '#cbd5e1', bd: 'rgba(148,163,184,0.25)', icon: '📝' };
   };
@@ -396,6 +399,8 @@ function _renderCatMiniCalendar(posts) {
   const todayStr = getLocalDateStr();
   const firstDay = new Date(year, month, 1);
   const startDow = (firstDay.getDay() + 6) % 7; // Monday = 0
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const totalCells = Math.ceil((startDow + daysInMonth) / 7) * 7;
   const startDate = new Date(year, month, 1 - startDow);
 
   const byDate = {};
@@ -407,7 +412,7 @@ function _renderCatMiniCalendar(posts) {
 
   const heads = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map(d => `<div class="cat-cal-head">${d}</div>`).join('');
   const cells = [];
-  for (let i = 0; i < 35; i++) {
+  for (let i = 0; i < totalCells; i++) {
     const cur = new Date(startDate.getFullYear(), startDate.getMonth(), startDate.getDate() + i);
     const y = cur.getFullYear();
     const m = String(cur.getMonth() + 1).padStart(2, '0');

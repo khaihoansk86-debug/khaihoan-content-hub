@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '18.8';
+    const HUB_CLIENT_UI_BUILD = '18.9';
     window.triggerAppleSpatialTransition = () => {
       const m = $('dbViewMount');
       if (!m) return;
@@ -852,7 +852,7 @@ const $ = id => document.getElementById(id);
       $('countAllPosts').textContent = all.length;
       const reviewCount = all.filter(p => p.status === 'review').length;
       $('countReviewPosts').textContent = reviewCount;
-      $('countApprovedPosts').textContent = all.filter(p => p.status === 'approved').length;
+      $('countApprovedPosts').textContent = all.filter(p => p.status === 'approved' || p.status === 'filled').length;
       $('countTrashPosts').textContent = STATE.trash_count || 0;
       const devReposList = STATE.dev_repos || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.repos : []) || [];
       const devDbsList = STATE.dev_databases || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.databases : []) || [];
@@ -1424,7 +1424,7 @@ const $ = id => document.getElementById(id);
         if (typeof renderCategoryQueueWorkspace === 'function') renderCategoryQueueWorkspace('review', posts);
         return;
       } else if (CURRENT_PAGE === 'approved') {
-        posts = all.filter(p => p.status === 'approved');
+        posts = all.filter(p => p.status === 'approved' || p.status === 'filled');
         $('breadcrumbCurrent').textContent = 'Sẵn sàng đăng';
         $('pageHeaderIcon').innerHTML = '<i data-lucide="check-circle-2" style="color:#30d158;"></i>';
         $('pageHeaderTitle').textContent = 'Bài Sẵn Sàng Đăng Theo Nền Tảng & Page';
@@ -1731,6 +1731,16 @@ const $ = id => document.getElementById(id);
       const monthNames = ['Tháng 1','Tháng 2','Tháng 3','Tháng 4','Tháng 5','Tháng 6','Tháng 7','Tháng 8','Tháng 9','Tháng 10','Tháng 11','Tháng 12'];
       let dateNavHtml = '';
       if (SHOP_PLAN_VIEW === 'month') {
+        const planMonthCounts = {};
+        platPosts.forEach(p => {
+          const ym = (p.scheduled_date || '').slice(0, 7);
+          if (ym && ym.length === 7) planMonthCounts[ym] = (planMonthCounts[ym] || 0) + 1;
+        });
+        const planMonthPills = Object.keys(planMonthCounts).sort().map(ym => {
+          const [yy, mm] = ym.split('-').map(Number);
+          const isAct = yy === CAL_YEAR && (mm - 1) === CAL_MONTH;
+          return `<button type="button" class="fb-filter-chip ${isAct ? 'active' : ''}" style="padding:3px 9px;font-size:11.2px;" onclick="calJumpToMonth(${yy}, ${mm - 1})">Thg ${mm}/${yy} <span class="cnt">${planMonthCounts[ym]}</span></button>`;
+        }).join('');
         dateNavHtml = `
           <div class="mp-nav-group">
             <button type="button" class="mp-nav-btn" onclick="calPrev()" data-tip="Tháng trước"><i data-lucide="chevron-left" style="width:15px;height:15px;"></i></button>
@@ -1738,6 +1748,7 @@ const $ = id => document.getElementById(id);
             <button type="button" class="mp-nav-btn" onclick="calNext()" data-tip="Tháng sau"><i data-lucide="chevron-right" style="width:15px;height:15px;"></i></button>
           </div>
           <span class="mp-title-date">${monthNames[CAL_MONTH]}, ${CAL_YEAR}</span>
+          ${planMonthPills ? `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">${planMonthPills}</div>` : ''}
         `;
       } else {
         const base = new Date();
@@ -1856,7 +1867,7 @@ const $ = id => document.getElementById(id);
 
       const statusBadge = st => {
         if (st === 'posted') return { bg: 'rgba(16,185,129,0.16)', fg: '#6ee7b7', bd: 'rgba(16,185,129,0.35)', icon: '🚀' };
-        if (st === 'approved') return { bg: 'rgba(59,130,246,0.18)', fg: '#93c5fd', bd: 'rgba(59,130,246,0.38)', icon: '✅' };
+        if (st === 'approved' || st === 'filled') return { bg: 'rgba(59,130,246,0.18)', fg: '#93c5fd', bd: 'rgba(59,130,246,0.38)', icon: '✅' };
         if (st === 'review') return { bg: 'rgba(245,158,11,0.18)', fg: '#fcd34d', bd: 'rgba(245,158,11,0.38)', icon: '⏳' };
         return { bg: 'rgba(148,163,184,0.12)', fg: '#cbd5e1', bd: 'rgba(148,163,184,0.25)', icon: '📝' };
       };
@@ -1875,6 +1886,22 @@ const $ = id => document.getElementById(id);
         return `<tr><td style="padding:8px 10px;min-width:200px;max-width:260px;" data-tip="${esc(c.name)}"><div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:var(--text);">${_mpPlatBadgeHtml(c.platform)}<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.name)}</span></div></td>${cells}</tr>`;
       }).join('') || `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--text-dim);">Chưa có kênh nào.</td></tr>`;
 
+      const unassignedWeekPosts = !ACTIVE_CHANNEL_ID
+        ? platPosts.filter(p => !p.channel_id && (chs.filter(x => x.platform === p.platform).length > 1 || !chs.some(x => x.platform === p.platform)))
+        : [];
+      const unassignedRowHtml = unassignedWeekPosts.some(p => days.some(d => p.scheduled_date === d.ds)) ? (() => {
+        const uCells = days.map(d => {
+          const dayPosts = unassignedWeekPosts.filter(p => p.scheduled_date === d.ds)
+            .sort((a, b) => (a.scheduled_time || '').localeCompare(b.scheduled_time || ''));
+          const pills = dayPosts.map(p => {
+            const sc = statusBadge(p.status);
+            return `<div onclick="event.stopPropagation();openSidePeek('${esc(p.id)}')" data-tip="${esc((p.scheduled_time || '09:00') + ' · Chưa gán Page\n' + (p.title || ''))}" style="background:${sc.bg};color:${sc.fg};border:1px solid ${sc.bd};border-radius:6px;padding:3px 6px;font-size:10.5px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;"><b>${esc(p.scheduled_time || '09:00')}</b> ${esc((p.title || '').replace(/^\[[^\]]+\]\s*/, '').slice(0, 18) || p.ref_code || 'Bài nháp')}</div>`;
+          }).join('');
+          return `<td onclick="selectShopPlanDay('${d.ds}')" style="vertical-align:top;padding:6px;min-width:118px;max-width:155px;cursor:pointer;">${pills ? `<div style="display:flex;flex-direction:column;gap:4px;">${pills}</div>` : `<div style="font-size:10.5px;color:var(--text-dim);opacity:0.4;text-align:center;padding:5px 0;">—</div>`}</td>`;
+        }).join('');
+        return `<tr><td style="padding:8px 10px;min-width:200px;max-width:260px;"><div style="display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;color:#fcd34d;"><i data-lucide="help-circle" style="width:14px;height:14px;"></i><span>Chưa gán Page cụ thể</span></div></td>${uCells}</tr>`;
+      })() : '';
+
       mount.innerHTML = `
         <div class="mp-shell">
           ${shellHeaderHtml}
@@ -1886,7 +1913,7 @@ const $ = id => document.getElementById(id);
                   ${days.map(d => `<th onclick="selectShopPlanDay('${d.ds}')" style="cursor:pointer;text-align:center;${d.isToday ? 'color:#60a5fa;' : ''}${SHOP_PLAN_SELECTED_DATE === d.ds ? 'background:rgba(59,130,246,0.14);' : ''}">${d.label}${d.isToday ? ' •' : ''}</th>`).join('')}
                 </tr>
               </thead>
-              <tbody>${rowsHtml}</tbody>
+              <tbody>${rowsHtml}${unassignedRowHtml}</tbody>
             </table>
           </div>
         </div>
@@ -2041,7 +2068,7 @@ const $ = id => document.getElementById(id);
       const isMgr = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
       const owners = _resolveProfileOwners(shop);
       const projRef = _formatProjRef(shop);
-      const approvedCnt = (shopPosts || []).filter(p => p.status === 'approved').length;
+      const approvedCnt = (shopPosts || []).filter(p => p.status === 'approved' || p.status === 'filled').length;
       const ownerChipsHtml = owners.length
         ? owners.map(u => `<span class="owner-chip" title="@${esc(u.username || u.id)}"><i data-lucide="user" style="width:11px;height:11px;"></i> ${esc(u.display_name)}${u.username ? ` (@${esc(u.username)})` : ''}</span>`).join(' ')
         : `<span class="owner-chip unassigned"><i data-lucide="alert-circle" style="width:11px;height:11px;"></i> Chưa gán phụ trách</span>`;
@@ -3111,7 +3138,7 @@ const $ = id => document.getElementById(id);
                   ${days.map(d => `<th style="text-align:center;${d.isToday ? 'color:#60a5fa;' : ''}">${d.label}</th>`).join('')}
                 </tr>
               </thead>
-              <tbody>${rowsHtml}</tbody>
+              <tbody>${rowsHtml}${unassignedRowHtml}</tbody>
             </table>
           </div>
         </div>
@@ -3746,7 +3773,7 @@ const $ = id => document.getElementById(id);
                     <th>Dự án đảm nhiệm (Chọn tay = Khóa ✋)</th>
                   </tr>
                 </thead>
-                <tbody>${rowsHtml}</tbody>
+                <tbody>${rowsHtml}${unassignedRowHtml}</tbody>
               </table>
             </div>
           </div>
@@ -4842,6 +4869,8 @@ const $ = id => document.getElementById(id);
           const hasM = Array.isArray(p.media) && p.media.length > 0;
           return !hasM && p.post_format !== 'text_only' && p.status !== 'posted' && (p.next_actor === 'anti' || p.status === 'draft');
         }
+        if (FB_MOD_STATUS_FILTER === 'approved') return p.status === 'approved' || p.status === 'filled';
+        if (FB_MOD_STATUS_FILTER === 'draft') return p.status === 'draft' || p.status === 'idea';
         return p.status === FB_MOD_STATUS_FILTER;
       }).slice().sort((a, b) => {
         const keyOf = p => {
@@ -5052,9 +5081,9 @@ const $ = id => document.getElementById(id);
             <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
               ${FB_MOD_VIEW !== 'inbox' ? `
                 <button type="button" class="fb-filter-chip ${!FB_MOD_STATUS_FILTER ? 'active' : ''}" onclick="setFbStatusFilter('')">Tất cả <span class="cnt">${stCounts.all}</span></button>
-                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'draft' ? 'active' : ''}" onclick="setFbStatusFilter('draft')">Nháp <span class="cnt">${chFilteredPosts.filter(p => p.status === 'draft').length}</span></button>
+                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'draft' ? 'active' : ''}" onclick="setFbStatusFilter('draft')">Nháp <span class="cnt">${chFilteredPosts.filter(p => p.status === 'draft' || p.status === 'idea').length}</span></button>
                 <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" onclick="setFbStatusFilter('review')">Chờ duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'review').length}</span></button>
-                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="setFbStatusFilter('approved')">Đã duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'approved').length}</span></button>
+                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="setFbStatusFilter('approved')">Đã duyệt <span class="cnt">${stCounts.approved}</span></button>
                 <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" onclick="setFbStatusFilter('posted')">Đã đăng <span class="cnt">${stCounts.posted}</span></button>
                 ${stCounts.overdue_sched > 0 ? `<button type="button" class="fb-filter-chip warn" style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);" onclick="openAutoSpreadOverdueModal('${esc(shop.id)}', '${esc(FB_MOD_CHANNEL_FILTER)}', 'fb', event)" data-tip="Tự động rải đều các bài chưa đăng bị quá hạn lịch cũ sang ngày mới (hoặc copy lệnh cho Anti rải)"><i data-lucide="calendar-clock" style="width:13px;height:13px;"></i> Rải lịch cũ <span class="cnt">${stCounts.overdue_sched}</span></button>` : ''}
                 ${stCounts.ads_winners > 0 ? `<button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'ads_winners' ? 'active' : ''}" style="color:#fde68a;border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.1);" onclick="setFbStatusFilter('ads_winners')"><i data-lucide="trending-up" style="width:13px;height:13px;"></i> Đề xuất Vít Ads <span class="cnt">${stCounts.ads_winners}</span></button>` : ''}
@@ -5091,7 +5120,7 @@ const $ = id => document.getElementById(id);
                           <th style="width:155px;text-align:right;">Duyệt &amp; Đăng</th>
                         </tr>
                       </thead>
-                      <tbody>${rowsHtml}</tbody>
+                      <tbody>${rowsHtml}${unassignedRowHtml}</tbody>
                     </table>
                   </div>
                   `;
@@ -5103,18 +5132,40 @@ const $ = id => document.getElementById(id);
         const calPosts = FB_MOD_CHANNEL_FILTER ? allFbPosts.filter(p => p.channel_id === FB_MOD_CHANNEL_FILTER) : allFbPosts;
         const chNameMap = Object.fromEntries(fbChannels.map(c => [c.id, c.name]));
         const mNames = ['Tháng 1','Tháng 2','Tháng 3','Tháng 4','Tháng 5','Tháng 6','Tháng 7','Tháng 8','Tháng 9','Tháng 10','Tháng 11','Tháng 12'];
+        const curYm = `${CAL_YEAR}-${String(CAL_MONTH + 1).padStart(2, '0')}`;
+        const curMonthCnt = calPosts.filter(p => (p.scheduled_date || '').slice(0, 7) === curYm).length;
+        const monthCounts = {};
+        calPosts.forEach(p => {
+          const ym = (p.scheduled_date || '').slice(0, 7);
+          if (ym && ym.length === 7) monthCounts[ym] = (monthCounts[ym] || 0) + 1;
+        });
+        const sortedYms = Object.keys(monthCounts).sort();
+        const monthPillsHtml = sortedYms.map(ym => {
+          const [yy, mm] = ym.split('-').map(Number);
+          const isAct = yy === CAL_YEAR && (mm - 1) === CAL_MONTH;
+          return `<button type="button" class="fb-filter-chip ${isAct ? 'active' : ''}" style="padding:3px 9px;font-size:11.2px;" onclick="calJumpToMonth(${yy}, ${mm - 1})">Thg ${mm}/${yy} <span class="cnt">${monthCounts[ym]}</span></button>`;
+        }).join('');
+        const activeFilterWarnHtml = (FB_MOD_STATUS_FILTER || FB_MOD_CHANNEL_FILTER) ? `
+          <button type="button" class="fb-filter-chip warn" style="padding:3px 9px;font-size:11.2px;" onclick="FB_MOD_STATUS_FILTER='';FB_MOD_CHANNEL_FILTER='';renderFacebookModuleView()">
+            Đang lọc (${calPosts.length}/${(STATE.all_posts || []).filter(p => p.profile_id === shop.id && p.platform === 'fb').length} bài) · Bấm hiện tất cả ✕
+          </button>
+        ` : '';
         $('fbCalendarMount').innerHTML = `
           <div class="mp-shell">
-            <div class="mp-toolbar">
-              <div style="display:flex;align-items:center;gap:10px;">
+            <div class="mp-toolbar" style="flex-wrap:wrap;gap:10px;">
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
                 <div class="mp-nav-group">
                   <button type="button" class="mp-nav-btn" onclick="calPrev()"><i data-lucide="chevron-left" style="width:15px;height:15px;"></i></button>
                   <button type="button" class="mp-nav-btn" onclick="calToday()">Hôm nay</button>
                   <button type="button" class="mp-nav-btn" onclick="calNext()"><i data-lucide="chevron-right" style="width:15px;height:15px;"></i></button>
                 </div>
-                <span class="mp-title-date">${mNames[CAL_MONTH]}, ${CAL_YEAR}</span>
+                <span class="mp-title-date">${mNames[CAL_MONTH]}, ${CAL_YEAR} <span style="font-size:12px;font-weight:600;color:#93c5fd;">(${curMonthCnt} bài)</span></span>
+                ${monthPillsHtml ? `<div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">${monthPillsHtml}</div>` : ''}
               </div>
-              <span style="font-size:11.5px;color:#94a3b8;">Kéo thả thẻ bài để dời ngày đăng</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                ${activeFilterWarnHtml}
+                <span style="font-size:11.5px;color:#94a3b8;">Kéo thả thẻ bài để dời ngày đăng</span>
+              </div>
             </div>
             ${_renderMetaMonthGridHtml(calPosts, chNameMap, { [shop.id]: shop })}
           </div>
@@ -8596,7 +8647,7 @@ const $ = id => document.getElementById(id);
       });
       CAL_LAST_BY_DATE = byDate;
 
-      const statusBarColor = st => st === 'posted' ? '#10b981' : (st === 'approved' ? '#3b82f6' : (st === 'review' ? '#f59e0b' : '#64748b'));
+      const statusBarColor = st => st === 'posted' ? '#10b981' : ((st === 'approved' || st === 'filled') ? '#3b82f6' : (st === 'review' ? '#f59e0b' : '#64748b'));
       const chMap = {};
       Object.values(pMap || {}).forEach(pr => {
         (pr.channels || []).forEach(c => { chMap[c.id] = c.name; });
@@ -8706,6 +8757,7 @@ const $ = id => document.getElementById(id);
     window.calPrev = () => { if (--CAL_MONTH < 0) { CAL_MONTH = 11; CAL_YEAR--; } renderCurrentPage(); };
     window.calNext = () => { if (++CAL_MONTH > 11) { CAL_MONTH = 0; CAL_YEAR++; } renderCurrentPage(); };
     window.calToday = () => { CAL_YEAR = new Date().getFullYear(); CAL_MONTH = new Date().getMonth(); renderCurrentPage(); };
+    window.calJumpToMonth = (yr, mo) => { CAL_YEAR = Number(yr); CAL_MONTH = Number(mo); renderCurrentPage(); };
 
     // -----------------------------------------------------------------
     // 3. NOTION SIDE PEEK CANVAS (SOẠN THẢO CONTENT CHUYÊN SÂU)

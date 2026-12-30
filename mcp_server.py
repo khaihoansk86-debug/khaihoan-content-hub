@@ -2775,7 +2775,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "18.8"
+UI_BUILD_VERSION = "18.9"
 
 
 async def api_auth_login(request):
@@ -2986,8 +2986,8 @@ def _build_state_payload(user: dict[str, Any], date_str: str, req_host: str) -> 
     visible_pids = {p["id"] for p in visible_profiles}
 
     today_d = hub.dt.date.today()
-    win_start = (today_d - hub.dt.timedelta(days=30)).isoformat()
-    win_end = (today_d + hub.dt.timedelta(days=60)).isoformat()
+    win_start = (today_d - hub.dt.timedelta(days=120)).isoformat()
+    win_end = (today_d + hub.dt.timedelta(days=120)).isoformat()
     posts_day = [
         p for p in hub.list_posts(date_str=date_str)
         if p["profile_id"] in visible_pids and auth.can_access_channel(user, p["profile_id"], p.get("channel_id", ""), require_channel=True)
