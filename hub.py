@@ -603,6 +603,31 @@ def _init_db_schema_once(conn: sqlite3.Connection) -> None:
             checked_at TEXT DEFAULT '',
             updated_at TEXT NOT NULL
         );
+
+        CREATE TABLE IF NOT EXISTS ads_feedback_events (
+            id TEXT PRIMARY KEY,
+            profile_id TEXT DEFAULT '',
+            project_id TEXT DEFAULT '',
+            page_id TEXT DEFAULT '',
+            channel_id TEXT DEFAULT '',
+            source TEXT DEFAULT 'ads_cockpit',
+            payload_json TEXT DEFAULT '{}',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ads_feedback_scope
+            ON ads_feedback_events(project_id, page_id, channel_id, created_at);
+
+        CREATE TABLE IF NOT EXISTS ads_intelligence_snapshots (
+            project_id TEXT PRIMARY KEY,
+            project_name TEXT DEFAULT '',
+            profile_id TEXT DEFAULT '',
+            page_ids_json TEXT DEFAULT '[]',
+            channel_ids_json TEXT DEFAULT '[]',
+            routing_json TEXT DEFAULT '{}',
+            payload_json TEXT NOT NULL DEFAULT '{}',
+            synced_at TEXT NOT NULL
+        );
         """
     )
     # Lightweight schema migrations for existing databases
@@ -15783,6 +15808,753 @@ _PLATFORM_ALGORITHM_RULES: dict[str, str] = {
 }
 
 
+def _hub_vn_now_iso() -> str:
+    return dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).isoformat(timespec="seconds")
+
+
+def _parse_json_safe(raw: Any, default: Any) -> Any:
+    if isinstance(raw, type(default)):
+        return raw
+    if not raw:
+        return default
+    try:
+        val = json.loads(str(raw))
+        return val if isinstance(val, type(default)) else default
+    except Exception:
+        return default
+
+
+def _build_hub_channel_index(db_path: Path = DB_PATH) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    profs = list_profiles(db_path=db_path)
+    by_channel: dict[str, dict[str, Any]] = {}
+    by_page: dict[str, dict[str, Any]] = {}
+    for prof in profs:
+        pid = str(prof.get("id") or "").strip()
+        pname = str(prof.get("name") or pid).strip()
+        for ch in (prof.get("channels") or []):
+            cid = str(ch.get("id") or "").strip()
+            page_id = str(ch.get("page_id") or "").strip()
+            entry = {
+                "profile_id": pid,
+                "profile_name": pname,
+                "channel_id": cid,
+                "channel_name": str(ch.get("name") or cid).strip(),
+                "platform": str(ch.get("platform") or "").strip().lower(),
+                "page_id": page_id,
+                "url": str(ch.get("url") or "").strip(),
+                "active": bool(ch.get("active", True)),
+            }
+            if cid:
+                by_channel[cid] = entry
+            if page_id:
+                by_page[page_id] = entry
+    return profs, by_channel, by_page
+
+
+def _resolve_cockpit_base_urls(db_path: Path = DB_PATH) -> list[str]:
+    candidates: list[str] = []
+    for env_key in ("KH_ADS_COCKPIT_URL", "ADS_COCKPIT_URL"):
+        val = (os.environ.get(env_key) or "").strip().rstrip("/")
+        if val:
+            candidates.append(val)
+    try:
+        with get_db(db_path) as db:
+            row = db.execute("SELECT value FROM remote_kv_config WHERE key='ads_fb_board'").fetchone()
+            if row and row["value"]:
+                cfg = _parse_json_safe(row["value"], {})
+                turl = str(cfg.get("tool_url") or "").strip().rstrip("/")
+                if turl and "adsfacebook.kh" not in turl.lower():
+                    candidates.append(turl)
+    except Exception:
+        pass
+    for fallback in ("http://host.docker.internal:8897", "http://192.168.1.140:8897", "http://127.0.0.1:8897"):
+        candidates.append(fallback)
+    deduped: list[str] = []
+    for item in candidates:
+        if item and item not in deduped:
+            deduped.append(item)
+    return deduped
+
+
+def _get_hub_mcp_bearer_token(db_path: Path = DB_PATH) -> str:
+    env_tok = (os.environ.get("CONTENT_HUB_API_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok
+    try:
+        if hasattr(auth, "get_mcp_token"):
+            tok = auth.get_mcp_token(db_path)
+            if tok:
+                return str(tok).strip()
+    except Exception:
+        pass
+    try:
+        with get_db(db_path) as db:
+            row = db.execute("SELECT value FROM settings WHERE key='mcp_api_token'").fetchone()
+            if row and row["value"]:
+                return str(row["value"]).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def record_ads_feedback_event(payload: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Persist structured Ads/Inbox learning feedback from Ads Cockpit with strict project/page/channel scope."""
+    data = dict(payload or {})
+    project_id = str(data.get("project_id") or "").strip()
+    page_id = str(data.get("page_id") or "").strip()
+    channel_id = str(data.get("channel_id") or data.get("hub_channel_id") or "").strip()
+    profile_id = str(data.get("profile_id") or "").strip()
+    source = str(data.get("source") or "ads_cockpit").strip() or "ads_cockpit"
+
+    _, by_channel, by_page = _build_hub_channel_index(db_path=db_path)
+    if not profile_id:
+        if channel_id and channel_id in by_channel:
+            profile_id = by_channel[channel_id]["profile_id"]
+        elif page_id and page_id in by_page:
+            profile_id = by_page[page_id]["profile_id"]
+            if not channel_id:
+                channel_id = by_page[page_id]["channel_id"]
+
+    ev_id = "afb_" + uuid.uuid4().hex[:12]
+    now_iso = _hub_vn_now_iso()
+    with get_db(db_path) as db:
+        db.execute(
+            """
+            INSERT INTO ads_feedback_events
+            (id, profile_id, project_id, page_id, channel_id, source, payload_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ev_id,
+                profile_id,
+                project_id,
+                page_id,
+                channel_id,
+                source,
+                json.dumps(data, ensure_ascii=False),
+                now_iso,
+            ),
+        )
+    return {
+        "ok": True,
+        "id": ev_id,
+        "profile_id": profile_id,
+        "project_id": project_id,
+        "page_id": page_id,
+        "channel_id": channel_id,
+        "created_at": now_iso,
+    }
+
+
+def list_ads_feedback_events(
+    project_id: str = "",
+    page_id: str = "",
+    channel_id: str = "",
+    profile_id: str = "",
+    limit: int = 25,
+    db_path: Path = DB_PATH,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    args: list[Any] = []
+    if project_id:
+        clauses.append("project_id=?")
+        args.append(project_id.strip())
+    if page_id:
+        clauses.append("page_id=?")
+        args.append(page_id.strip())
+    if channel_id:
+        clauses.append("channel_id=?")
+        args.append(channel_id.strip())
+    if profile_id and profile_id != "all":
+        clauses.append("profile_id=?")
+        args.append(profile_id.strip())
+    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+    lim = max(1, min(int(limit or 25), 200))
+    with get_db(db_path) as db:
+        rows = db.execute(
+            f"SELECT * FROM ads_feedback_events {where_sql} ORDER BY created_at DESC LIMIT ?",
+            [*args, lim],
+        ).fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        out.append(
+            {
+                "id": r["id"],
+                "profile_id": r["profile_id"],
+                "project_id": r["project_id"],
+                "page_id": r["page_id"],
+                "channel_id": r["channel_id"],
+                "source": r["source"],
+                "payload": _parse_json_safe(r["payload_json"], {}),
+                "created_at": r["created_at"],
+            }
+        )
+    return out
+
+
+def upsert_ads_intelligence_snapshot(packet: dict[str, Any], db_path: Path = DB_PATH) -> dict[str, Any]:
+    """Store merged Ads Cockpit project packets into Hub SQLite keyed cleanly by project_id."""
+    data = dict(packet or {})
+    projects = data.get("projects")
+    if not isinstance(projects, list):
+        projects = [data] if data.get("project_id") else []
+    routing_map = data.get("routing_map") if isinstance(data.get("routing_map"), dict) else {}
+
+    _, by_channel, by_page = _build_hub_channel_index(db_path=db_path)
+    now_iso = _hub_vn_now_iso()
+    saved_ids: list[str] = []
+
+    with get_db(db_path) as db:
+        for proj in projects:
+            if not isinstance(proj, dict):
+                continue
+            pid = str(proj.get("project_id") or "").strip()
+            if not pid:
+                continue
+            page_ids = [str(x).strip() for x in (proj.get("page_ids") or []) if str(x).strip()]
+            hub_chs = [
+                str(c.get("id") if isinstance(c, dict) else c or "").strip()
+                for c in (proj.get("hub_channels") or [])
+                if str(c.get("id") if isinstance(c, dict) else c or "").strip()
+            ]
+            prof_id = str(proj.get("profile_id") or data.get("profile_id") or "").strip()
+            if not prof_id:
+                for cid in hub_chs:
+                    if cid in by_channel:
+                        prof_id = by_channel[cid]["profile_id"]
+                        break
+            if not prof_id:
+                for pg in page_ids:
+                    if pg in by_page:
+                        prof_id = by_page[pg]["profile_id"]
+                        break
+            proj_routing = {
+                "page_ids": page_ids,
+                "channel_ids": hub_chs,
+                "global_routing_map": routing_map,
+            }
+            db.execute(
+                """
+                INSERT INTO ads_intelligence_snapshots
+                (project_id, project_name, profile_id, page_ids_json, channel_ids_json, routing_json, payload_json, synced_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(project_id) DO UPDATE SET
+                    project_name=excluded.project_name,
+                    profile_id=excluded.profile_id,
+                    page_ids_json=excluded.page_ids_json,
+                    channel_ids_json=excluded.channel_ids_json,
+                    routing_json=excluded.routing_json,
+                    payload_json=excluded.payload_json,
+                    synced_at=excluded.synced_at
+                """,
+                (
+                    pid,
+                    str(proj.get("project_name") or pid).strip(),
+                    prof_id,
+                    json.dumps(page_ids, ensure_ascii=False),
+                    json.dumps(hub_chs, ensure_ascii=False),
+                    json.dumps(proj_routing, ensure_ascii=False),
+                    json.dumps(proj, ensure_ascii=False),
+                    now_iso,
+                ),
+            )
+            saved_ids.append(pid)
+    return {"ok": True, "upserted": len(saved_ids), "project_ids": saved_ids, "synced_at": now_iso}
+
+
+def list_ads_intelligence_snapshots(
+    profile_id: str = "",
+    project_id: str = "",
+    page_id: str = "",
+    channel_id: str = "",
+    db_path: Path = DB_PATH,
+) -> list[dict[str, Any]]:
+    with get_db(db_path) as db:
+        rows = db.execute("SELECT * FROM ads_intelligence_snapshots ORDER BY synced_at DESC").fetchall()
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        payload = _parse_json_safe(r["payload_json"], {})
+        if not isinstance(payload, dict) or not payload:
+            continue
+        p_ids = [str(x).strip() for x in _parse_json_safe(r["page_ids_json"], []) if str(x).strip()]
+        c_ids = [str(x).strip() for x in _parse_json_safe(r["channel_ids_json"], []) if str(x).strip()]
+        prof_id = str(r["profile_id"] or "").strip()
+        if project_id and r["project_id"] != project_id.strip():
+            continue
+        if page_id and page_id.strip() not in p_ids:
+            continue
+        if channel_id and channel_id.strip() not in c_ids:
+            continue
+        if profile_id and profile_id != "all" and prof_id and prof_id != profile_id.strip():
+            continue
+        out.append({**payload, "_snapshot_synced_at": r["synced_at"], "_hub_profile_id": prof_id})
+    return out
+
+
+def _fetch_live_ads_intelligence_from_cockpit(
+    project_id: str = "ALL",
+    page_id: str = "",
+    channel_id: str = "",
+    days: int = 7,
+    live: bool = False,
+    db_path: Path = DB_PATH,
+) -> tuple[dict[str, Any] | None, str]:
+    tok = _get_hub_mcp_bearer_token(db_path=db_path)
+    qs = urllib.parse.urlencode(
+        {
+            "project_id": (project_id or "ALL").strip(),
+            "page_id": (page_id or "").strip(),
+            "channel_id": (channel_id or "").strip(),
+            "days": str(max(1, min(int(days or 7), 30))),
+            "live": "1" if live else "0",
+        }
+    )
+    last_err = "no_candidate_url"
+    for base in _resolve_cockpit_base_urls(db_path=db_path):
+        url = f"{base}/api/system/hub-intelligence?{qs}"
+        headers = {"Accept": "application/json"}
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            if isinstance(data, dict) and data.get("ok"):
+                try:
+                    upsert_ads_intelligence_snapshot(data, db_path=db_path)
+                except Exception:
+                    pass
+                return data, base
+            last_err = f"{base}: invalid_payload"
+        except Exception as exc:
+            last_err = f"{base}: {type(exc).__name__}: {exc}"
+    return None, last_err
+
+
+def get_unified_ads_content_intelligence(
+    profile_id: str = "",
+    project_id: str = "",
+    page_id: str = "",
+    channel_id: str = "",
+    platform_name: str = "fb",
+    days: int = 14,
+    live_meta: bool = False,
+    include_live_cockpit: bool = True,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Hub-centric merged intelligence across Paid Ads (Cockpit), Hub Organic Metrics/Posts/Comments,
+    FB Inbox Leads (BOOKED_OR_PHONE / phone leads), Ops Campaigns & Workspace Notes.
+    Strictly isolated by project_id <-> page_id <-> channel_id so projects never cross-contaminate.
+    """
+    w_days = max(3, min(int(days or 14), 56))
+    pid_norm = "" if (not profile_id or profile_id == "all") else profile_id.strip()
+    proj_req = project_id.strip() if project_id and project_id.strip().upper() != "ALL" else ""
+    page_req = page_id.strip()
+    ch_req = channel_id.strip()
+    pl_norm = (platform_name or "fb").strip().lower()
+
+    profs, by_channel, by_page = _build_hub_channel_index(db_path=db_path)
+    if not pid_norm:
+        if ch_req and ch_req in by_channel:
+            pid_norm = by_channel[ch_req]["profile_id"]
+        elif page_req and page_req in by_page:
+            pid_norm = by_page[page_req]["profile_id"]
+    if not page_req and ch_req and ch_req in by_channel:
+        page_req = by_channel[ch_req].get("page_id", "")
+
+    scoped_profs = [p for p in profs if not pid_norm or p.get("id") == pid_norm]
+    profile_channel_ids: set[str] = set()
+    profile_page_ids: set[str] = set()
+    for p in scoped_profs:
+        for ch in (p.get("channels") or []):
+            cid = str(ch.get("id") or "").strip()
+            pg = str(ch.get("page_id") or "").strip()
+            if cid:
+                profile_channel_ids.add(cid)
+            if pg:
+                profile_page_ids.add(pg)
+
+    cockpit_live_data: dict[str, Any] | None = None
+    cockpit_source = "sqlite_snapshot"
+    cockpit_error = ""
+    if include_live_cockpit:
+        cockpit_live_data, cockpit_note = _fetch_live_ads_intelligence_from_cockpit(
+            project_id=proj_req or "ALL",
+            page_id=page_req,
+            channel_id=ch_req,
+            days=min(w_days, 30),
+            live=live_meta,
+            db_path=db_path,
+        )
+        if cockpit_live_data:
+            cockpit_source = f"cockpit_live ({cockpit_note})"
+        else:
+            cockpit_error = cockpit_note
+
+    if cockpit_live_data and isinstance(cockpit_live_data.get("projects"), list):
+        raw_projects = list(cockpit_live_data["projects"])
+    else:
+        raw_projects = list_ads_intelligence_snapshots(db_path=db_path)
+
+    def _matches_project(proj: dict[str, Any]) -> bool:
+        p_pid = str(proj.get("project_id") or "").strip()
+        p_pages = {str(x).strip() for x in (proj.get("page_ids") or []) if str(x).strip()}
+        p_chs = {
+            str(c.get("id") if isinstance(c, dict) else c or "").strip()
+            for c in (proj.get("hub_channels") or [])
+            if str(c.get("id") if isinstance(c, dict) else c or "").strip()
+        }
+        p_prof = str(proj.get("_hub_profile_id") or proj.get("profile_id") or "").strip()
+        if proj_req:
+            return p_pid == proj_req
+        if ch_req:
+            return (ch_req in p_chs) or bool(page_req and page_req in p_pages)
+        if page_req:
+            return page_req in p_pages
+        if pid_norm:
+            if p_prof and p_prof == pid_norm:
+                return True
+            if p_chs & profile_channel_ids:
+                return True
+            if p_pages & profile_page_ids:
+                return True
+            return False
+        return True
+
+    matched_projects = [p for p in raw_projects if isinstance(p, dict) and _matches_project(p)]
+
+    allowed_channel_ids: set[str] = set()
+    allowed_page_ids: set[str] = set()
+    if ch_req:
+        allowed_channel_ids.add(ch_req)
+    if page_req:
+        allowed_page_ids.add(page_req)
+        if page_req in by_page and by_page[page_req]["channel_id"]:
+            allowed_channel_ids.add(by_page[page_req]["channel_id"])
+    if proj_req and matched_projects:
+        for mp in matched_projects:
+            for c in (mp.get("hub_channels") or []):
+                cid_v = str(c.get("id") if isinstance(c, dict) else c or "").strip()
+                if cid_v:
+                    allowed_channel_ids.add(cid_v)
+            for pg in (mp.get("page_ids") or []):
+                ps = str(pg).strip()
+                if ps:
+                    allowed_page_ids.add(ps)
+                    if ps in by_page and by_page[ps]["channel_id"]:
+                        allowed_channel_ids.add(by_page[ps]["channel_id"])
+    if not allowed_channel_ids and not allowed_page_ids and pid_norm:
+        allowed_channel_ids = set(profile_channel_ids)
+        allowed_page_ids = set(profile_page_ids)
+
+    dash = get_channel_metrics_dashboard(profile_id=pid_norm, days=w_days, db_path=db_path)
+    chs_scoped: list[dict[str, Any]] = []
+    for c in (dash.get("channels") or []):
+        cid = str(c.get("channel_id") or "").strip()
+        cplat = str(c.get("platform") or "").strip().lower()
+        if pl_norm not in ("", "all") and cplat != pl_norm:
+            continue
+        if allowed_channel_ids and cid not in allowed_channel_ids:
+            continue
+        chs_scoped.append(c)
+
+    org_views = 0
+    paid_views = 0
+    vid_3s = 0
+    eng_total = 0
+    inbox_metric = 0
+    live_posts: list[dict[str, Any]] = []
+    channel_summaries: list[dict[str, Any]] = []
+    for c in chs_scoped:
+        c_views = 0
+        c_eng = 0
+        for h in (c.get("history") or [])[-w_days:]:
+            v = int(h.get("views") or 0)
+            ov = int(h.get("organic_views") if "organic_views" in h else v)
+            pv = int(h.get("paid_views") or 0)
+            e = int(h.get("engagements") or 0)
+            org_views += ov
+            paid_views += pv
+            vid_3s += int(h.get("video_views") or 0)
+            eng_total += e
+            inbox_metric += int(h.get("inbox_threads") or 0)
+            c_views += v
+            c_eng += e
+        channel_summaries.append(
+            {
+                "channel_id": c.get("channel_id"),
+                "channel_name": c.get("channel_name"),
+                "platform": c.get("platform"),
+                "followers": int(c.get("followers") or 0),
+                "views_window": c_views,
+                "engagements_window": c_eng,
+                "posted_7d": int(c.get("posted_7d") or 0),
+                "data_source": c.get("data_source", ""),
+            }
+        )
+        for lp in (c.get("live_posts") or []):
+            live_posts.append({**lp, "channel_id": c.get("channel_id"), "channel_name": c.get("channel_name")})
+
+    live_posts.sort(
+        key=lambda x: int(x.get("views") or 0) + int(x.get("likes") or 0) * 5 + int(x.get("comments") or 0) * 15,
+        reverse=True,
+    )
+
+    fb_inbox_summary: dict[str, Any] = {
+        "total_threads": 0,
+        "with_phone_count": 0,
+        "waiting_customer_reply": 0,
+        "avg_wait_minutes": 0,
+        "recent_leads": [],
+    }
+    customer_questions: list[dict[str, Any]] = []
+    ops_campaigns_active: list[dict[str, Any]] = []
+    pinned_notes: list[dict[str, Any]] = []
+
+    with get_db(db_path) as db:
+        fb_clauses: list[str] = []
+        fb_args: list[Any] = []
+        if pid_norm:
+            fb_clauses.append("profile_id=?")
+            fb_args.append(pid_norm)
+        or_scope: list[str] = []
+        if allowed_channel_ids:
+            ph = ",".join("?" for _ in allowed_channel_ids)
+            or_scope.append(f"channel_id IN ({ph})")
+            fb_args.extend(sorted(allowed_channel_ids))
+        if allowed_page_ids:
+            ph = ",".join("?" for _ in allowed_page_ids)
+            or_scope.append(f"page_id IN ({ph})")
+            fb_args.extend(sorted(allowed_page_ids))
+        if or_scope:
+            fb_clauses.append("(" + " OR ".join(or_scope) + ")")
+        fb_where = ("WHERE " + " AND ".join(fb_clauses)) if fb_clauses else ""
+        fb_rows = db.execute(
+            f"SELECT conversation_id, channel_id, channel_name, page_id, customer_name, detected_phone, last_message, last_sender_is_customer, wait_minutes, updated_time FROM fb_conversations_inbox {fb_where} ORDER BY updated_time DESC LIMIT 120",
+            fb_args,
+        ).fetchall()
+
+        waits: list[int] = []
+        for r in fb_rows:
+            fb_inbox_summary["total_threads"] += 1
+            phone = str(r["detected_phone"] or "").strip()
+            if phone:
+                fb_inbox_summary["with_phone_count"] += 1
+            if int(r["last_sender_is_customer"] or 0) == 1:
+                fb_inbox_summary["waiting_customer_reply"] += 1
+            wm = int(r["wait_minutes"] or 0)
+            if wm > 0:
+                waits.append(wm)
+            if (phone or int(r["last_sender_is_customer"] or 0) == 1) and len(fb_inbox_summary["recent_leads"]) < 6:
+                masked_phone = (phone[:3] + "****" + phone[-3:]) if len(phone) >= 7 else ("yes" if phone else "")
+                fb_inbox_summary["recent_leads"].append(
+                    {
+                        "customer_name": str(r["customer_name"] or "")[:40],
+                        "channel_name": str(r["channel_name"] or "")[:60],
+                        "page_id": str(r["page_id"] or ""),
+                        "has_phone": bool(phone),
+                        "phone_masked": masked_phone,
+                        "waiting_reply": int(r["last_sender_is_customer"] or 0) == 1,
+                        "last_message_excerpt": str(r["last_message"] or "")[:120],
+                        "updated_time": str(r["updated_time"] or ""),
+                    }
+                )
+        if waits:
+            fb_inbox_summary["avg_wait_minutes"] = round(sum(waits) / len(waits), 1)
+
+        sc_clauses: list[str] = ["COALESCE(comment_text,'') != ''"]
+        sc_args: list[Any] = []
+        if pid_norm:
+            sc_clauses.append("profile_id=?")
+            sc_args.append(pid_norm)
+        if pl_norm not in ("", "all"):
+            sc_clauses.append("platform=?")
+            sc_args.append(pl_norm)
+        if allowed_channel_ids:
+            ph = ",".join("?" for _ in allowed_channel_ids)
+            sc_clauses.append(f"channel_id IN ({ph})")
+            sc_args.extend(sorted(allowed_channel_ids))
+        sc_rows = db.execute(
+            f"SELECT author_handle, comment_text, channel_name, platform, is_priority, has_phone, status, created_at FROM social_comments_inbox WHERE {' AND '.join(sc_clauses)} ORDER BY is_priority DESC, created_at DESC LIMIT 10",
+            sc_args,
+        ).fetchall()
+        for r in sc_rows:
+            customer_questions.append(
+                {
+                    "author": str(r["author_handle"] or "")[:40],
+                    "text": str(r["comment_text"] or "")[:180],
+                    "channel": str(r["channel_name"] or "")[:60],
+                    "platform": r["platform"],
+                    "is_priority": bool(r["is_priority"]),
+                    "has_phone": bool(r["has_phone"]),
+                    "status": r["status"],
+                }
+            )
+
+        ops_rows = db.execute(
+            "SELECT id, kind, title, source_channel, status, target_count, done_count, keywords_or_script, applied_date FROM ops_campaigns ORDER BY updated_at DESC LIMIT 40"
+        ).fetchall()
+        ch_name_tokens = [c["channel_name"].lower().split("-")[0].strip() for c in channel_summaries if c.get("channel_name")]
+        for r in ops_rows:
+            st_lower = str(r["status"] or "").lower()
+            if "hoàn thành" in st_lower and len(ops_campaigns_active) >= 6:
+                continue
+            sc_txt = str(r["source_channel"] or "")
+            if ch_req and ch_name_tokens:
+                if not any(tok and tok[:12] in sc_txt.lower() for tok in ch_name_tokens) and str(r["kind"] or "") == "seeding":
+                    continue
+            ops_campaigns_active.append(
+                {
+                    "kind": r["kind"],
+                    "title": str(r["title"] or "")[:100],
+                    "source_channel": sc_txt[:80],
+                    "status": r["status"],
+                    "done_count": int(r["done_count"] or 0),
+                    "target_count": int(r["target_count"] or 0),
+                    "keywords_excerpt": str(r["keywords_or_script"] or "")[:220],
+                    "applied_date": r["applied_date"],
+                }
+            )
+            if len(ops_campaigns_active) >= 6:
+                break
+
+        wn_sql = "SELECT id, title, category, content, updated_at FROM workspace_notes"
+        wn_args: list[Any] = []
+        if pid_norm:
+            wn_sql += " WHERE profile_id=? OR COALESCE(profile_id,'')=''"
+            wn_args.append(pid_norm)
+        wn_sql += " ORDER BY is_pinned DESC, updated_at DESC LIMIT 5"
+        for r in db.execute(wn_sql, wn_args).fetchall():
+            pinned_notes.append(
+                {
+                    "title": str(r["title"] or "")[:80],
+                    "category": r["category"],
+                    "excerpt": str(r["content"] or "")[:240],
+                }
+            )
+
+    ads_summary = {
+        "projects_count": len(matched_projects),
+        "total_spend_vnd_7d": round(sum(float((p.get("metrics_7d") or {}).get("spend_vnd") or (p.get("metrics_7d") or {}).get("spend") or 0) for p in matched_projects), 2),
+        "total_messages_7d": sum(int((p.get("metrics_7d") or {}).get("meta_started") or (p.get("metrics_7d") or {}).get("messages") or 0) for p in matched_projects),
+        "total_replied_7d": sum(int((p.get("metrics_7d") or {}).get("meta_replied") or 0) for p in matched_projects),
+        "total_booked_or_phone_7d": sum(int((p.get("metrics_7d") or {}).get("booked_or_phone") or 0) for p in matched_projects),
+        "total_closing_gap_7d": sum(int((p.get("metrics_7d") or {}).get("missing_close_count") or (p.get("metrics_7d") or {}).get("closing_gap") or 0) for p in matched_projects),
+        "total_manual_revenue_vnd_7d": sum(int((p.get("metrics_7d") or {}).get("manual_revenue_vnd") or 0) for p in matched_projects),
+        "total_winners": sum(len(p.get("winners") or []) for p in matched_projects),
+        "total_losers": sum(len(p.get("losers") or []) for p in matched_projects),
+    }
+
+    matched_proj_ids = [str(p.get("project_id") or "") for p in matched_projects if p.get("project_id")]
+    feedback_recent = list_ads_feedback_events(
+        project_id=matched_proj_ids[0] if len(matched_proj_ids) == 1 else "",
+        page_id=page_req,
+        channel_id=ch_req,
+        profile_id=pid_norm if not matched_proj_ids else "",
+        limit=8,
+        db_path=db_path,
+    )
+
+    data_gaps: list[str] = []
+    if not matched_projects:
+        data_gaps.append("Chua co du lieu Paid Ads khop voi project/page/channel dang chon.")
+    elif ads_summary["total_spend_vnd_7d"] == 0 and ads_summary["total_messages_7d"] == 0:
+        data_gaps.append("Paid Ads Spend & Tin nhan 7 ngay = 0 hoac chua sync snapshot live tu Cockpit.")
+    if org_views == 0 and not live_posts:
+        data_gaps.append(f"Hub Organic {pl_norm} chua co so lieu view/post trong cua so {w_days} ngay.")
+    if cockpit_error:
+        data_gaps.append(f"Cockpit live unreachable, dang doc SQLite snapshot ({cockpit_error}).")
+
+    return {
+        "ok": True,
+        "generated_at": _hub_vn_now_iso(),
+        "source_status": cockpit_source,
+        "scope": {
+            "profile_id": pid_norm or "all",
+            "project_id": proj_req or (matched_proj_ids[0] if len(matched_proj_ids) == 1 else "ALL"),
+            "page_id": page_req,
+            "channel_id": ch_req,
+            "platform": pl_norm,
+            "window_days": w_days,
+        },
+        "paid_ads": {
+            "summary": ads_summary,
+            "projects": matched_projects,
+        },
+        "hub_organic": {
+            "kpi_totals": {
+                "organic_views": org_views,
+                "paid_views": paid_views,
+                "video_3s_views": vid_3s,
+                "engagements": eng_total,
+                "inbox_threads_metric": inbox_metric,
+            },
+            "channels": channel_summaries,
+            "top_posts": live_posts[:5],
+            "flop_posts": [p for p in reversed(live_posts) if p not in live_posts[:5]][:4],
+        },
+        "inbox_and_comments": {
+            "fb_inbox_summary": fb_inbox_summary,
+            "customer_questions": customer_questions,
+        },
+        "ops_context": {
+            "active_campaigns": ops_campaigns_active,
+            "pinned_notes": pinned_notes,
+        },
+        "ads_feedback_recent": feedback_recent,
+        "data_gaps": data_gaps,
+    }
+
+
+def _build_compact_ads_evidence(
+    profile_id: str,
+    platform_name: str,
+    channel_id: str,
+    days: int,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """Build compact strictly-scoped Paid Ads + FB Inbox Lead + Ops context for DeepSeek strategy synthesis."""
+    try:
+        uni = get_unified_ads_content_intelligence(
+            profile_id=profile_id,
+            channel_id=channel_id,
+            platform_name=platform_name,
+            days=days,
+            live_meta=False,
+            include_live_cockpit=True,
+            db_path=db_path,
+        )
+        compact_projs = []
+        for p in (uni.get("paid_ads") or {}).get("projects") or []:
+            compact_projs.append(
+                {
+                    "project_id": p.get("project_id"),
+                    "project_name": p.get("project_name"),
+                    "page_ids": p.get("page_ids") or [],
+                    "metrics_7d": p.get("metrics_7d") or {},
+                    "winners": (p.get("winners") or [])[:4],
+                    "losers": (p.get("losers") or [])[:4],
+                    "closing_gap_examples": (p.get("closing_gap_examples") or [])[:3],
+                    "ads_skill_rules": (p.get("ads_skill_rules") or [])[:5],
+                    "watchdog_alerts": (p.get("watchdog_alerts") or [])[:4],
+                    "ads_playbook_excerpt": str(p.get("ads_playbook_excerpt") or "")[:600],
+                }
+            )
+        return {
+            "source_status": uni.get("source_status", ""),
+            "ads_summary": (uni.get("paid_ads") or {}).get("summary") or {},
+            "projects": compact_projs,
+            "fb_inbox_funnel": (uni.get("inbox_and_comments") or {}).get("fb_inbox_summary") or {},
+            "ops_campaigns_active": (uni.get("ops_context") or {}).get("active_campaigns") or [],
+            "recent_ads_feedback": (uni.get("ads_feedback_recent") or [])[:4],
+            "data_gaps": uni.get("data_gaps") or [],
+        }
+    except Exception as exc:
+        return {"error": f"{type(exc).__name__}: {exc}", "projects": []}
+
+
 def _build_platform_evidence_bundle(
     profile_id: str,
     platform_name: str,
@@ -15976,6 +16748,13 @@ def _build_platform_evidence_bundle(
         "question_topics": perf.get("top_question_topics") or [],
         "hot_threads_in_niche": [{"author": h.get("author_handle"), "keyword": h.get("keyword_matched"), "text": str(h.get("content") or "")[:150]} for h in hot_threads],
         "platform_skills": plat_skills,
+        "paid_ads_intelligence": _build_compact_ads_evidence(
+            profile_id=pid_norm,
+            platform_name=pl,
+            channel_id=channel_id,
+            days=window_days,
+            db_path=db_path,
+        ),
     }
 
 
@@ -16125,7 +16904,8 @@ def generate_ai_platform_strategy(
         "2. Nếu một chỉ số trong dữ liệu bằng 0 hoặc chưa cào (ví dụ TikTok/Threads chưa có số view chi tiết từng bài), PHẢI nói thẳng là 'chưa có dữ liệu đo lường view chi tiết' và phân tích dựa trên nội dung bài đã đăng / câu hỏi khách hàng / Hot Threads thật — TUYỆT ĐỐI KHÔNG BỊA SỐ.\n"
         f"3. Phân tích ĐÚNG ĐẶC THÙ NỀN TẢNG [{plat_label}] — không bao giờ dùng chung công thức của Facebook áp sang Threads hay TikTok:\n"
         f"{plat_rules}\n"
-        "4. Trả về ĐÚNG 1 JSON hợp lệ (không markdown bọc ngoài nếu không cần) theo schema yêu cầu."
+        "4. ĐỐI CHIẾU LIÊN THÔNG HAI CHIỀU (`paid_ads_intelligence` & `fb_inbox_funnel` vs Organic): Chỉ rõ chiến dịch/bài Ads nào đang thắng (`winners`) hoặc đốt tiền (`losers`), tỷ lệ khách để lại SĐT/đặt lịch (`booked_or_phone`), lỗi rớt đơn (`closing_gap_examples`), và cảnh báo Watchdog nếu có — tuyệt đối tách bạch từng dự án/Page, không gộp lẫn.\n"
+        "5. Trả về ĐÚNG 1 JSON hợp lệ (không markdown bọc ngoài nếu không cần) theo schema yêu cầu."
     )
 
     user_prompt = (

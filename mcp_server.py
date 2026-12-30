@@ -1433,12 +1433,35 @@ TOOLS: list[types.Tool] = [
             "additionalProperties": False,
         },
     ),
+    types.Tool(
+        name="hub_get_unified_strategy_brief",
+        description=(
+            "Lay bao cao du lieu hop nhat 2 chieu lay Content Hub lam trung tam: "
+            "Paid Ads live/snapshot tu Ads Cockpit (spend, CPL, winners, losers, closing_gap, ads_playbook, watchdog_alerts) "
+            "+ Organic Content Views/Top/Flop Posts + Social Comments + FB Inbox Leads (SĐT/dat lich) + Ops Campaigns. "
+            "Phan luong nghiem ngat theo project_id / channel_id / page_id / profile_id de khong bao gio lan du an. "
+            "Sau khi phan tich xong, Anti co the luu chien luoc ve Hub qua hub_submit_ai_platform_strategy."
+        ),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "Profile/Du an tren Content Hub (vd: khai_hoan)."},
+                "project_id": {"type": "string", "description": "Project ID ben Ads Cockpit (vd: khai-hoan-skincare, khai-hoan-derma)."},
+                "channel_id": {"type": "string", "description": "Channel ID cu the tren Hub (vd: ch_fb_khsk_pt, ch_fb_derma)."},
+                "page_id": {"type": "string", "description": "Facebook Page ID cu the."},
+                "platform": {"type": "string", "enum": ["fb", "threads", "tiktok", "ig", "all"], "default": "fb"},
+                "days": {"type": "integer", "default": 14},
+                "live_meta": {"type": "boolean", "default": False, "description": "True de ep Cockpit keo so Meta Graph API live moi nhat."},
+            },
+        },
+    ),
 ]
 
 # Attach standard MCP ToolAnnotations to every tool so Gemini Web / Claude / ChatGPT:
 #   1) Auto-executes all Read-Only tools (`readOnlyHint=True`) with ZERO confirmation prompts!
 #   2) Recognizes all workspace draft/action tools as closed-domain & non-destructive (`destructiveHint=False`, `openWorldHint=False`).
 _READ_ONLY_MCP_TOOLS = {
+    "hub_get_unified_strategy_brief",
     "hub_discover_chrome_profiles",
     "hub_list_profiles",
     "hub_morning_brief",
@@ -2602,6 +2625,19 @@ async def _dispatch_async(name: str, args: dict) -> object:
         await broadcast_event("posts_updated", res.get("post") or {})
         await broadcast_event("operation_updated", {"spawned_from_product": res.get("product", {}).get("id")})
         return res
+
+    if name == "hub_get_unified_strategy_brief":
+        return await asyncio.to_thread(
+            hub.get_unified_ads_content_intelligence,
+            profile_id=str(args.get("profile_id") or "").strip(),
+            project_id=str(args.get("project_id") or "").strip(),
+            page_id=str(args.get("page_id") or "").strip(),
+            channel_id=str(args.get("channel_id") or "").strip(),
+            platform_name=str(args.get("platform") or "fb").strip().lower(),
+            days=int(args.get("days") or 14),
+            live_meta=bool(args.get("live_meta", False)),
+            include_live_cockpit=True,
+        )
 
     if name == "hub_chrome_command":
         cmd = hub.enqueue_ext_command(
@@ -7575,6 +7611,85 @@ async def api_ai_strategy_generate(request):
     return JSONResponse(merged)
 
 
+async def api_ads_feedback_post(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
+    res = hub.record_ads_feedback_event(body)
+    return JSONResponse(res)
+
+
+async def api_ads_feedback_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    items = hub.list_ads_feedback_events(
+        project_id=str(qp.get("project_id") or "").strip(),
+        page_id=str(qp.get("page_id") or "").strip(),
+        channel_id=str(qp.get("channel_id") or "").strip(),
+        profile_id=str(qp.get("profile_id") or "").strip(),
+        limit=min(max(int(qp.get("limit") or 25), 1), 200),
+    )
+    return JSONResponse({"ok": True, "count": len(items), "items": items})
+
+
+async def api_ads_intelligence_post(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "Invalid JSON body"}, status_code=400)
+    if not isinstance(body, dict):
+        return JSONResponse({"ok": False, "error": "JSON object required"}, status_code=400)
+    res = hub.upsert_ads_intelligence_snapshot(body)
+    return JSONResponse(res)
+
+
+async def api_ads_intelligence_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    items = hub.list_ads_intelligence_snapshots(
+        profile_id=str(qp.get("profile_id") or "").strip(),
+        project_id=str(qp.get("project_id") or "").strip(),
+        page_id=str(qp.get("page_id") or "").strip(),
+        channel_id=str(qp.get("channel_id") or "").strip(),
+    )
+    return JSONResponse({"ok": True, "count": len(items), "projects": items})
+
+
+async def api_unified_strategy_brief(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    profile_id = str(qp.get("profile_id") or "").strip()
+    if profile_id and profile_id != "all" and not auth.can_access_profile(user, profile_id):
+        return JSONResponse({"error": "Không có quyền xem dự án này."}, status_code=403)
+    res = await asyncio.to_thread(
+        hub.get_unified_ads_content_intelligence,
+        profile_id=profile_id,
+        project_id=str(qp.get("project_id") or "").strip(),
+        page_id=str(qp.get("page_id") or "").strip(),
+        channel_id=str(qp.get("channel_id") or "").strip(),
+        platform_name=str(qp.get("platform") or "fb").strip().lower(),
+        days=min(max(int(qp.get("days") or 14), 3), 56),
+        live_meta=str(qp.get("live_meta") or "").strip().lower() in ("1", "true", "yes"),
+        include_live_cockpit=str(qp.get("include_live") or "1").strip().lower() not in ("0", "false", "no"),
+    )
+    return JSONResponse(res)
+
+
 async def api_skill_versions(request):
     user, err = _require_user(request)
     if err:
@@ -9686,6 +9801,11 @@ routes = [
     Route("/api/local-agent/jobs/{job_id}/suggest", api_local_agent_job_suggest, methods=["POST"]),
     Route("/api/local-agent/jobs/{job_id}/commit", api_local_agent_job_commit, methods=["POST"]),
     Route("/api/performance-summary", api_performance_summary, methods=["GET"]),
+    Route("/api/ads-feedback", api_ads_feedback_get, methods=["GET"]),
+    Route("/api/ads-feedback", api_ads_feedback_post, methods=["POST"]),
+    Route("/api/ads-intelligence", api_ads_intelligence_get, methods=["GET"]),
+    Route("/api/ads-intelligence", api_ads_intelligence_post, methods=["POST"]),
+    Route("/api/analytics/unified-brief", api_unified_strategy_brief, methods=["GET"]),
     Route("/api/analytics/ai-strategy", api_ai_strategy_get, methods=["GET"]),
     Route("/api/analytics/ai-strategy/generate", api_ai_strategy_generate, methods=["POST"]),
     Route("/api/skills/{skill_id}/versions", api_skill_versions, methods=["GET"]),
