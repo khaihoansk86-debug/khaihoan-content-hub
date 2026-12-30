@@ -2775,7 +2775,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "18.6"
+UI_BUILD_VERSION = "18.7"
 
 
 async def api_auth_login(request):
@@ -3417,6 +3417,388 @@ async def api_clusters_spawn(request):
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_post_get(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    try:
+        post_id = request.path_params["post_id"]
+        p = hub.get_post(post_id)
+        if not auth.can_access_tab(user, "content") or not auth.can_access_channel(
+            user, p["profile_id"], p.get("channel_id", ""), require_channel=True
+        ):
+            return JSONResponse({"error": "Bạn không có quyền xem bài viết của Kênh / Dự án này."}, status_code=403)
+        return JSONResponse({"ok": True, "post": p})
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+
+
+def _strip_vi_accents(text: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFD", str(text or ""))
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    return s.replace("đ", "d").replace("Đ", "D").lower()
+
+
+def _execute_smart_search_for_user(user: dict[str, Any], raw_q: str, category_filter: str = "all", limit: int = 36) -> dict[str, Any]:
+    q = str(raw_q or "").strip()
+    q_low = q.lower()
+    q_clean = q_low.lstrip("#")
+    q_norm = _strip_vi_accents(q_clean)
+    tokens = [t for t in q_norm.split() if t]
+    cat_f = (category_filter or "all").strip().lower()
+
+    has_content = auth.can_access_tab(user, "content")
+    has_op = auth.can_access_tab(user, "operation")
+    has_dev = auth.can_access_tab(user, "dev")
+    has_private = auth.can_access_tab(user, "private_notes")
+    has_admin = auth.can_manage_users(user)
+
+    all_profiles = hub.list_profiles()
+    visible_profiles = [
+        auth.filter_profile_channels_for_user(user, p)
+        for p in all_profiles
+        if auth.can_access_profile(user, p["id"])
+    ] if has_content else []
+    visible_pids = {p["id"]: p for p in visible_profiles}
+
+    scope_badges: list[dict[str, str]] = []
+    if has_content:
+        if user.get("role") in ("admin", "manager") or "*" in (user.get("allowed_profiles") or []):
+            scope_badges.append({"id": "content", "label": f"Content ({len(visible_profiles)} dự án)"})
+        else:
+            p_names = ", ".join(p["name"] for p in visible_profiles[:2]) or "Chưa gán dự án"
+            scope_badges.append({"id": "content", "label": f"Dự án: {p_names}"})
+    if has_op:
+        scope_badges.append({"id": "operation", "label": "Operation & Web Derma"})
+    if has_dev:
+        scope_badges.append({"id": "dev", "label": "IT & Git"})
+    if has_private:
+        scope_badges.append({"id": "notes", "label": "Sổ tay cá nhân"})
+    if has_admin:
+        scope_badges.append({"id": "admin", "label": "Quản trị"})
+
+    if not q_norm:
+        return {"ok": True, "query": q, "scope_badges": scope_badges, "items": []}
+
+    def _match_score(primary: str, secondary: str = "", ref_code: str = "") -> int:
+        ref_n = _strip_vi_accents(ref_code).lstrip("#")
+        pri_n = _strip_vi_accents(primary)
+        sec_n = _strip_vi_accents(secondary)
+        blob = f"{ref_n} {pri_n} {sec_n}"
+        if not all(tok in blob for tok in tokens):
+            return 0
+        score = 20
+        if ref_n and (ref_n == q_norm or ref_n.startswith(q_norm)):
+            score += 100
+        if q_norm in pri_n:
+            score += 45 if pri_n.startswith(q_norm) else 30
+        if q_norm in sec_n:
+            score += 15
+        return score
+
+    results: list[dict[str, Any]] = []
+
+    with hub.get_db() as db:
+        # 1. CONTENT: Posts (full historical SQLite, strictly scoped to user's allowed profiles & channels) + Project Notes + Messenger + Knowledge
+        if has_content and cat_f in ("all", "content"):
+            if visible_pids:
+                p_marks = ",".join("?" for _ in visible_pids)
+                post_rows = db.execute(
+                    f"""
+                    SELECT id, ref_code, profile_id, channel_id, platform, title, caption, status, scheduled_date, scheduled_time
+                    FROM posts
+                    WHERE COALESCE(deleted_at, '') = '' AND profile_id IN ({p_marks})
+                    ORDER BY updated_at DESC
+                    LIMIT 900
+                    """,
+                    list(visible_pids.keys()),
+                ).fetchall()
+                for r in post_rows:
+                    pid = str(r["profile_id"])
+                    cid = str(r["channel_id"] or "")
+                    if not auth.can_access_channel(user, pid, cid, require_channel=True):
+                        continue
+                    sc = _match_score(r["title"] or "", r["caption"] or "", r["ref_code"] or "")
+                    if sc <= 0:
+                        continue
+                    prof = visible_pids.get(pid) or {}
+                    ch_obj = next((c for c in (prof.get("channels") or []) if c.get("id") == cid), None)
+                    ch_lbl = (ch_obj or {}).get("name") or str(r["platform"] or "").upper()
+                    snip = (r["title"] or (r["caption"] or "").replace("\n", " ")[:78] or "Chưa có tiêu đề").strip()
+                    results.append({
+                        "kind": "post",
+                        "group": "content",
+                        "score": sc,
+                        "icon": "file-text",
+                        "badge": f"#{r['ref_code']}" if r["ref_code"] else str(r["platform"] or "").upper(),
+                        "cat": f"Bài viết · {str(r['platform'] or '').upper()}",
+                        "title": snip,
+                        "sub": f"{ch_lbl} · {r['scheduled_date'] or 'Chưa hẹn ngày'} {(r['scheduled_time'] or '')[:5]} · {r['status']}",
+                        "post_id": r["id"],
+                        "profile_id": pid,
+                    })
+
+                # Messenger Inbox threads (strictly scoped to allowed channels)
+                try:
+                    msg_rows = db.execute(
+                        f"""
+                        SELECT conversation_id, profile_id, channel_id, channel_name, customer_name, detected_phone, last_message, updated_time
+                        FROM fb_conversations_inbox
+                        WHERE profile_id IN ({p_marks})
+                        ORDER BY updated_time DESC
+                        LIMIT 250
+                        """,
+                        list(visible_pids.keys()),
+                    ).fetchall()
+                    for mr in msg_rows:
+                        pid = str(mr["profile_id"])
+                        cid = str(mr["channel_id"] or "")
+                        if not auth.can_access_channel(user, pid, cid, require_channel=True):
+                            continue
+                        sc = _match_score(f"{mr['customer_name'] or ''} {mr['detected_phone'] or ''}", f"{mr['last_message'] or ''} {mr['channel_name'] or ''}")
+                        if sc <= 0:
+                            continue
+                        results.append({
+                            "kind": "fb_inbox",
+                            "group": "content",
+                            "score": sc + 5,
+                            "icon": "message-circle",
+                            "badge": mr["detected_phone"] or "Messenger",
+                            "cat": "Tin nhắn Fanpage",
+                            "title": mr["customer_name"] or "Khách Messenger",
+                            "sub": f"{mr['channel_name'] or 'Fanpage'} · {(mr['last_message'] or '')[:68]}",
+                            "profile_id": pid,
+                            "channel_id": cid,
+                            "conversation_id": mr["conversation_id"],
+                        })
+                except Exception:
+                    pass
+
+                # Shop/Project Notes (scope='shop' for allowed profiles)
+                shop_note_rows = db.execute(
+                    f"SELECT id, profile_id, title, category, content, updated_at FROM workspace_notes WHERE scope='shop' AND profile_id IN ({p_marks}) ORDER BY updated_at DESC LIMIT 120",
+                    list(visible_pids.keys()),
+                ).fetchall()
+                for nr in shop_note_rows:
+                    sc = _match_score(nr["title"] or "", nr["content"] or "")
+                    if sc <= 0:
+                        continue
+                    p_name = (visible_pids.get(nr["profile_id"]) or {}).get("name") or nr["profile_id"]
+                    results.append({
+                        "kind": "shop_note",
+                        "group": "content",
+                        "score": sc,
+                        "icon": "book-open",
+                        "badge": "Ghi chú dự án",
+                        "cat": p_name,
+                        "title": nr["title"] or "Ghi chú dự án",
+                        "sub": (nr["content"] or "").replace("#", "").replace("\n", " ").strip()[:82] or p_name,
+                        "note_id": nr["id"],
+                        "profile_id": nr["profile_id"],
+                    })
+
+            # Knowledge & Skill Vault (accessible to Content users)
+            kb_rows = db.execute("SELECT id, category, title, tags, content FROM knowledge_items ORDER BY updated_at DESC LIMIT 150").fetchall()
+            for kr in kb_rows:
+                sc = _match_score(kr["title"] or "", f"{kr['tags'] or ''} {kr['content'] or ''}")
+                if sc <= 0:
+                    continue
+                results.append({
+                    "kind": "knowledge",
+                    "group": "content",
+                    "score": sc - 4,
+                    "icon": "Library" if False else "sparkles",
+                    "badge": f"Skill · {kr['category']}",
+                    "cat": "Kho Tri Thức",
+                    "title": kr["title"],
+                    "sub": (kr["content"] or "").replace("#", "").replace("\n", " ").strip()[:82],
+                    "kb_id": kr["id"],
+                    "kb_cat": kr["category"],
+                })
+
+        # 2. OPERATION: Web Derma Products, Ads FB Notes, Shopee Master Products
+        if has_op and cat_f in ("all", "operation"):
+            prod_rows = db.execute(
+                "SELECT id, name, channel, sku_or_price, insight_hook, content_body, live_url FROM ops_products ORDER BY updated_at DESC LIMIT 300"
+            ).fetchall()
+            for pr in prod_rows:
+                sc = _match_score(pr["name"] or "", f"{pr['sku_or_price'] or ''} {pr['insight_hook'] or ''} {pr['content_body'] or ''}")
+                if sc <= 0:
+                    continue
+                results.append({
+                    "kind": "ops_product",
+                    "group": "operation",
+                    "score": sc,
+                    "icon": "package",
+                    "badge": pr["sku_or_price"] or "Web Derma",
+                    "cat": "Sản phẩm Web",
+                    "title": pr["name"],
+                    "sub": (pr["insight_hook"] or pr["content_body"] or pr["live_url"] or "Operation · Sản phẩm Web Derma").replace("\n", " ")[:84],
+                    "product_id": pr["id"],
+                })
+
+            ads_note_rows = db.execute(
+                "SELECT id, title, category, content FROM workspace_notes WHERE scope='ops_ads' ORDER BY updated_at DESC LIMIT 120"
+            ).fetchall()
+            for ar in ads_note_rows:
+                sc = _match_score(ar["title"] or "", ar["content"] or "")
+                if sc <= 0:
+                    continue
+                results.append({
+                    "kind": "ops_ads_note",
+                    "group": "operation",
+                    "score": sc,
+                    "icon": "megaphone",
+                    "badge": "Ads Facebook",
+                    "cat": "Ghi chú Ads",
+                    "title": ar["title"],
+                    "sub": (ar["content"] or "").replace("#", "").replace("\n", " ").strip()[:84] or "Bảng công việc Ads Facebook",
+                    "note_id": ar["id"],
+                })
+
+            try:
+                sp_rows = db.execute(
+                    "SELECT id, name, brand, category, active_ingredient FROM shopee_master_products ORDER BY updated_at DESC LIMIT 200"
+                ).fetchall()
+                for sr in sp_rows:
+                    sc = _match_score(sr["name"] or "", f"{sr['brand'] or ''} {sr['category'] or ''} {sr['active_ingredient'] or ''}")
+                    if sc <= 0:
+                        continue
+                    results.append({
+                        "kind": "shopee_product",
+                        "group": "operation",
+                        "score": sc - 2,
+                        "icon": "shopping-bag",
+                        "badge": sr["brand"] or "Shopee",
+                        "cat": "Shopee Hub",
+                        "title": sr["name"],
+                        "sub": f"{sr['category'] or 'Sản phẩm gốc'} · {sr['active_ingredient'] or ''}".strip(" ·"),
+                        "master_id": sr["id"],
+                    })
+            except Exception:
+                pass
+
+        # 3. PRIVATE NOTES: Strictly owner_user_id == user['id'] ONLY (zero cross-account leak!)
+        if has_private and cat_f in ("all", "notes"):
+            priv_rows = db.execute(
+                "SELECT id, title, category, content, updated_at FROM workspace_notes WHERE scope='personal' AND owner_user_id=? ORDER BY updated_at DESC LIMIT 150",
+                (user["id"],),
+            ).fetchall()
+            for pnr in priv_rows:
+                sc = _match_score(pnr["title"] or "", pnr["content"] or "")
+                if sc <= 0:
+                    continue
+                results.append({
+                    "kind": "personal_note",
+                    "group": "notes",
+                    "score": sc + 4,
+                    "icon": "lock",
+                    "badge": "Riêng tư",
+                    "cat": "Góc riêng của tôi",
+                    "title": pnr["title"],
+                    "sub": (pnr["content"] or "").replace("#", "").replace("\n", " ").strip()[:84] or "Ghi chú cá nhân bảo mật",
+                    "note_id": pnr["id"],
+                })
+
+        # 4. IT & DEV: Strictly ONLY when user has 'dev' permission!
+        if has_dev and cat_f in ("all", "dev"):
+            dt_rows = db.execute(
+                "SELECT id, title, module, status, priority, description FROM dev_tasks ORDER BY updated_at DESC LIMIT 200"
+            ).fetchall()
+            for dt_r in dt_rows:
+                ref_c = dt_r["id"][-6:].upper()
+                sc = _match_score(dt_r["title"] or "", f"{dt_r['module'] or ''} {dt_r['description'] or ''}", ref_c)
+                if sc <= 0:
+                    continue
+                results.append({
+                    "kind": "dev_task",
+                    "group": "dev",
+                    "score": sc,
+                    "icon": "terminal",
+                    "badge": dt_r["module"] or "IT Task",
+                    "cat": "Đầu việc IT",
+                    "title": dt_r["title"],
+                    "sub": f"{dt_r['status']} · Ưu tiên: {dt_r['priority']}",
+                    "task_id": dt_r["id"],
+                })
+
+            dr_rows = db.execute(
+                "SELECT id, name, full_name, project_group, description, deploy_url, html_url FROM dev_repos ORDER BY updated_at DESC LIMIT 200"
+            ).fetchall()
+            for dr_r in dr_rows:
+                sc = _match_score(f"{dr_r['full_name'] or dr_r['name'] or ''}", f"{dr_r['project_group'] or ''} {dr_r['description'] or ''} {dr_r['deploy_url'] or ''}")
+                if sc <= 0:
+                    continue
+                results.append({
+                    "kind": "dev_repo",
+                    "group": "dev",
+                    "score": sc,
+                    "icon": "git-branch",
+                    "badge": dr_r["project_group"] or "Git Repo",
+                    "cat": "Kho Git",
+                    "title": dr_r["full_name"] or dr_r["name"],
+                    "sub": dr_r["deploy_url"] or dr_r["description"] or dr_r["html_url"] or "Git Repository",
+                    "repo_id": dr_r["id"],
+                })
+
+            du_rows = db.execute(
+                "SELECT id, ref_code, project_group, version_tag, environment, status, title, changelog FROM dev_project_updates ORDER BY updated_at DESC LIMIT 120"
+            ).fetchall()
+            for du_r in du_rows:
+                sc = _match_score(du_r["title"] or "", f"{du_r['project_group'] or ''} {du_r['version_tag'] or ''} {du_r['changelog'] or ''}", du_r["ref_code"] or "")
+                if sc <= 0:
+                    continue
+                results.append({
+                    "kind": "dev_update",
+                    "group": "dev",
+                    "score": sc,
+                    "icon": "rocket",
+                    "badge": f"#{du_r['ref_code']}" if du_r["ref_code"] else (du_r["version_tag"] or "Deploy"),
+                    "cat": "Update & Deploy",
+                    "title": du_r["title"],
+                    "sub": f"{du_r['project_group']} · {du_r['environment']} · {du_r['status']}",
+                    "update_id": du_r["id"],
+                })
+
+        # 5. ADMIN: Staff accounts (strictly Admin only)
+        if has_admin and cat_f in ("all", "admin"):
+            for u_row in auth.list_users(db):
+                sc = _match_score(f"{u_row['display_name']} @{u_row['username']}", u_row.get("role_label") or u_row["role"])
+                if sc <= 0:
+                    continue
+                results.append({
+                    "kind": "admin_user",
+                    "group": "admin",
+                    "score": sc,
+                    "icon": "shield-check",
+                    "badge": u_row["role"].upper(),
+                    "cat": "Tài khoản Nhân sự",
+                    "title": f"{u_row['display_name']} (@{u_row['username']})",
+                    "sub": f"Vai trò: {u_row.get('role_label') or u_row['role']} · Trạng thái: {'Đang hoạt động' if u_row['is_active'] else 'Đã khóa'}",
+                    "user_id": u_row["id"],
+                })
+
+    results.sort(key=lambda x: x["score"], reverse=True)
+    return {
+        "ok": True,
+        "query": q,
+        "scope_badges": scope_badges,
+        "items": results[: max(5, min(int(limit or 36), 60))],
+    }
+
+
+async def api_smart_search(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    q = request.query_params.get("q", "")
+    cat = request.query_params.get("cat", "all")
+    lim = int(request.query_params.get("limit", "36") or "36")
+    res = await asyncio.to_thread(_execute_smart_search_for_user, user, q, cat, lim)
+    return JSONResponse(res)
 
 
 async def api_post_patch(request):
@@ -9287,6 +9669,8 @@ routes = [
     Route("/api/posts/{post_id}/comments", api_post_comments_add, methods=["POST"]),
     Route("/api/posts/{post_id}/fill", api_post_fill, methods=["POST"]),
     Route("/api/posts/{post_id}/done", api_post_done, methods=["POST"]),
+    Route("/api/search", api_smart_search, methods=["GET"]),
+    Route("/api/posts/{post_id}", api_post_get, methods=["GET"]),
     Route("/api/posts/{post_id}", api_post_patch, methods=["PATCH"]),
     Route("/api/posts/{post_id}", api_post_delete, methods=["DELETE"]),
     Route("/api/messages", api_messages, methods=["POST"]),

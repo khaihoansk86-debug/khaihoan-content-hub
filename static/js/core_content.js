@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '18.6';
+    const HUB_CLIENT_UI_BUILD = '18.7';
     window.triggerAppleSpatialTransition = () => {
       const m = $('dbViewMount');
       if (!m) return;
@@ -324,6 +324,11 @@ const $ = id => document.getElementById(id);
         $('userDisplayName').textContent = CURRENT_USER.display_name || CURRENT_USER.username;
         $('userRoleBadge').textContent = role;
         $('userRoleBadge').className = `role-badge role-${role}`;
+        if ($('sidebarGlobalSearchLabel')) {
+          $('sidebarGlobalSearchLabel').textContent = canDev
+            ? 'Tìm bài, dự án, Git, IT...'
+            : (canContent ? 'Tìm bài, Page, tin nhắn...' : 'Tìm sản phẩm, sổ tay...');
+        }
       }
 
       if ($('pillarBtn_content')) $('pillarBtn_content').style.display = canContent ? 'inline-flex' : 'none';
@@ -8700,9 +8705,23 @@ const $ = id => document.getElementById(id);
     // -----------------------------------------------------------------
     // 3. NOTION SIDE PEEK CANVAS (SOẠN THẢO CONTENT CHUYÊN SÂU)
     // -----------------------------------------------------------------
-    function openSidePeek(postId) {
+    async function openSidePeek(postId) {
       ACTIVE_DOC_ID = postId;
-      const p = (STATE.all_posts || STATE.posts).find(x => x.id === postId);
+      let p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (!p) {
+        try {
+          const res = await req(`/api/posts/${encodeURIComponent(postId)}`);
+          if (res && res.post) {
+            p = res.post;
+            if (Array.isArray(STATE.all_posts) && !STATE.all_posts.some(x => x.id === p.id)) {
+              STATE.all_posts.unshift(p);
+            }
+          }
+        } catch (e) {
+          toast(`❌ ${e.message}`);
+          return;
+        }
+      }
       if (!p) return;
       populateSidePeek(p);
       $('sidePeekDoc').classList.add('open');
@@ -12235,10 +12254,86 @@ ${mcpJson}
     };
 
     // -------------------------------------------------------------
-    // GLOBAL QUICK SEARCH (NOTION CTRL+K / CMD+K)
+    // ROLE-SCOPED SMART SEARCH (ACCOUNT-AWARE SPOTLIGHT CTRL+K)
     // -------------------------------------------------------------
     let CMD_RESULTS = [];
     let CMD_ACTIVE_IDX = 0;
+    let CMD_SEARCH_CAT = 'all';
+    let CMD_REMOTE_ITEMS = [];
+    let CMD_REMOTE_QUERY = '';
+    let CMD_DEBOUNCE_TIMER = null;
+    let CMD_REQ_SEQ = 0;
+
+    function _stripViSearch(str) {
+      return String(str || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .toLowerCase();
+    }
+
+    function _getSearchPermittedCats() {
+      const tabs = CURRENT_USER?.allowed_tabs || [];
+      const isAdmin = CURRENT_USER?.role === 'admin';
+      const canTab = t => isAdmin || t === 'operation' || tabs.includes(t);
+      const cats = [{ id: 'all', label: 'Tất cả' }];
+      if (canTab('content')) cats.push({ id: 'content', label: 'Content & Page' });
+      if (canTab('operation')) cats.push({ id: 'operation', label: 'Operation & SP Web' });
+      if (canTab('private_notes')) cats.push({ id: 'notes', label: 'Sổ tay riêng' });
+      if (canTab('dev')) cats.push({ id: 'dev', label: 'IT & Git' });
+      if (canTab('admin')) cats.push({ id: 'admin', label: 'Nhân sự' });
+      return { cats, canTab, isAdmin };
+    }
+
+    function _syncSearchPaletteChrome() {
+      const { cats, canTab } = _getSearchPermittedCats();
+      if (!cats.some(c => c.id === CMD_SEARCH_CAT)) CMD_SEARCH_CAT = 'all';
+
+      const chipsEl = $('cmdPaletteFilterChips');
+      if (chipsEl) {
+        chipsEl.innerHTML = cats.map(c => `
+          <button type="button" class="cmd-cat-chip ${CMD_SEARCH_CAT === c.id ? 'active' : ''}" onclick="setGlobalSearchCat('${c.id}')">${esc(c.label)}</button>
+        `).join('');
+      }
+
+      const inp = $('cmdPaletteInput');
+      if (inp) {
+        const parts = [];
+        if (canTab('content')) parts.push('Số hiệu (#KH-001)', 'Bài viết', 'Page', 'Tin nhắn');
+        if (canTab('operation')) parts.push('Sản phẩm Web Derma', 'Ghi chú Ads');
+        if (canTab('private_notes')) parts.push('Sổ tay riêng');
+        if (canTab('dev')) parts.push('Task IT', 'Repo Git', 'Deploy');
+        inp.placeholder = `Tìm thông minh: ${parts.slice(0, 5).join(', ')}...`;
+      }
+
+      const scopeEl = $('cmdPaletteScopeInfo');
+      if (scopeEl && CURRENT_USER) {
+        const profCnt = (STATE.profiles || []).length;
+        const chCnt = (STATE.profiles || []).reduce((acc, p) => acc + ((p.channels || []).filter(c => c.active !== false).length), 0);
+        if (CURRENT_USER.role === 'admin') {
+          scopeEl.textContent = `Phạm vi: Toàn hệ thống (${profCnt} dự án)`;
+        } else if (canTab('content')) {
+          const pNames = (STATE.profiles || []).map(p => p.name).slice(0, 2).join(', ') || '0 dự án';
+          scopeEl.textContent = `Phạm vi: ${pNames} (${chCnt} kênh)`;
+        } else {
+          scopeEl.textContent = `Phạm vi: @${CURRENT_USER.username}`;
+        }
+      }
+
+      const accEl = $('cmdPaletteAccountTag');
+      if (accEl && CURRENT_USER) {
+        accEl.textContent = `🔒 @${CURRENT_USER.username} (${(CURRENT_USER.role || 'staff').toUpperCase()})`;
+      }
+    }
+
+    window.setGlobalSearchCat = catId => {
+      CMD_SEARCH_CAT = catId || 'all';
+      _syncSearchPaletteChrome();
+      const q = $('cmdPaletteInput')?.value || '';
+      onGlobalSearchInput(q, true);
+      $('cmdPaletteInput')?.focus();
+    };
 
     document.addEventListener('keydown', e => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -12253,13 +12348,18 @@ ${mcpJson}
     });
 
     window.openGlobalSearch = () => {
+      if (!CURRENT_USER) return;
       const bd = $('cmdPaletteBackdrop');
       if (!bd) return;
+      CMD_SEARCH_CAT = 'all';
+      CMD_REMOTE_ITEMS = [];
+      CMD_REMOTE_QUERY = '';
       bd.style.display = 'flex';
+      _syncSearchPaletteChrome();
       const inp = $('cmdPaletteInput');
       if (inp) {
         inp.value = '';
-        setTimeout(() => inp.focus(), 30);
+        setTimeout(() => inp.focus(), 25);
       }
       renderGlobalSearchResults('');
       refreshIcons();
@@ -12267,27 +12367,61 @@ ${mcpJson}
 
     window.closeGlobalSearch = () => {
       if ($('cmdPaletteBackdrop')) $('cmdPaletteBackdrop').style.display = 'none';
+      if (CMD_DEBOUNCE_TIMER) clearTimeout(CMD_DEBOUNCE_TIMER);
+    };
+
+    window.onGlobalSearchInput = (rawVal, immediate = false) => {
+      const q = String(rawVal || '');
+      renderGlobalSearchResults(q);
+      if (CMD_DEBOUNCE_TIMER) clearTimeout(CMD_DEBOUNCE_TIMER);
+      const trimmed = q.trim();
+      if (!trimmed) {
+        CMD_REMOTE_ITEMS = [];
+        CMD_REMOTE_QUERY = '';
+        if ($('cmdPaletteSpinner')) $('cmdPaletteSpinner').style.display = 'none';
+        return;
+      }
+      const runFetch = async () => {
+        const mySeq = ++CMD_REQ_SEQ;
+        if ($('cmdPaletteSpinner')) $('cmdPaletteSpinner').style.display = 'inline';
+        try {
+          const res = await req(`/api/search?q=${encodeURIComponent(trimmed)}&cat=${encodeURIComponent(CMD_SEARCH_CAT)}&limit=36`);
+          if (mySeq !== CMD_REQ_SEQ) return;
+          CMD_REMOTE_QUERY = trimmed;
+          CMD_REMOTE_ITEMS = Array.isArray(res.items) ? res.items : [];
+          renderGlobalSearchResults($('cmdPaletteInput')?.value || trimmed);
+        } catch (_) {
+          // Fallback gracefully to local STATE results
+        } finally {
+          if (mySeq === CMD_REQ_SEQ && $('cmdPaletteSpinner')) $('cmdPaletteSpinner').style.display = 'none';
+        }
+      };
+      if (immediate) runFetch();
+      else CMD_DEBOUNCE_TIMER = setTimeout(runFetch, 140);
     };
 
     window.onGlobalSearchKeydown = e => {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
         CMD_ACTIVE_IDX = Math.min(CMD_ACTIVE_IDX + 1, Math.max(0, CMD_RESULTS.length - 1));
-        highlightCmdItem();
+        highlightCmdItem(true);
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         CMD_ACTIVE_IDX = Math.max(0, CMD_ACTIVE_IDX - 1);
-        highlightCmdItem();
+        highlightCmdItem(true);
       } else if (e.key === 'Enter' && CMD_RESULTS[CMD_ACTIVE_IDX]) {
         e.preventDefault();
         executeCmdItem(CMD_ACTIVE_IDX);
       }
     };
 
-    function highlightCmdItem() {
+    function highlightCmdItem(scrollIntoView = false) {
       document.querySelectorAll('.cmd-res-row').forEach((el, idx) => {
-        el.style.background = idx === CMD_ACTIVE_IDX ? 'rgba(59,130,246,0.16)' : 'transparent';
-        el.style.borderColor = idx === CMD_ACTIVE_IDX ? 'rgba(59,130,246,0.35)' : 'transparent';
+        const active = idx === CMD_ACTIVE_IDX;
+        el.classList.toggle('active', active);
+        if (active && scrollIntoView) {
+          el.scrollIntoView({ block: 'nearest' });
+        }
       });
     }
 
@@ -12298,116 +12432,252 @@ ${mcpJson}
       it.run();
     };
 
+    function _mapRemoteSearchItemToAction(r) {
+      const kind = r.kind;
+      let runFn = () => {};
+      if (kind === 'post') {
+        runFn = () => {
+          if (r.profile_id && CURRENT_PAGE !== r.profile_id && !['all', 'review', 'approved'].includes(CURRENT_PAGE)) {
+            selectShopPage(r.profile_id);
+          }
+          setTimeout(() => openSidePeek(r.post_id), 60);
+        };
+      } else if (kind === 'fb_inbox') {
+        runFn = () => {
+          selectShopPage(r.profile_id);
+          SHOP_SUBTAB = 'mod_fb';
+          FB_MOD_VIEW = 'inbox';
+          FB_INBOX_STATE.subMode = 'messenger';
+          FB_INBOX_STATE.filter = 'all';
+          FB_INBOX_STATE.selectedConvId = r.conversation_id;
+          renderCurrentPage();
+          setTimeout(() => selectFbMessengerConversation(r.conversation_id, true), 120);
+        };
+      } else if (kind === 'shop_note') {
+        runFn = () => {
+          CURRENT_PAGE = r.profile_id;
+          SHOP_SUBTAB = 'shop_notes';
+          renderSidebar();
+          renderCurrentPage();
+          setTimeout(() => { if (typeof selectWorkspaceNote === 'function') selectWorkspaceNote(r.note_id); }, 220);
+        };
+      } else if (kind === 'knowledge') {
+        runFn = () => {
+          if (typeof KB_VIEW_STATE !== 'undefined') {
+            KB_VIEW_STATE.selectedCatId = r.kb_cat || '__all__';
+            KB_VIEW_STATE.selectedKbId = r.kb_id || '';
+          }
+          selectWorkspaceView('studio');
+        };
+      } else if (kind === 'ops_product') {
+        runFn = () => {
+          if (typeof OPS_SUBTAB !== 'undefined') OPS_SUBTAB = 'products';
+          selectWorkspaceView('operation', true);
+          setTimeout(() => { if (typeof openOpsProductDetailModal === 'function') openOpsProductDetailModal(r.product_id); }, 220);
+        };
+      } else if (kind === 'ops_ads_note') {
+        runFn = () => {
+          if (typeof OPS_SUBTAB !== 'undefined') OPS_SUBTAB = 'ads_fb';
+          if (typeof ADS_FB_VIEW_MODE !== 'undefined') ADS_FB_VIEW_MODE = 'notes';
+          selectWorkspaceView('operation', true);
+          setTimeout(() => { if (typeof selectWorkspaceNote === 'function') selectWorkspaceNote(r.note_id); }, 260);
+        };
+      } else if (kind === 'shopee_product') {
+        runFn = () => selectShopeeNav('products', '');
+      } else if (kind === 'personal_note') {
+        runFn = () => {
+          selectWorkspaceView('private_notes');
+          setTimeout(() => { if (typeof selectWorkspaceNote === 'function') selectWorkspaceNote(r.note_id); }, 220);
+        };
+      } else if (kind === 'dev_task') {
+        runFn = () => { selectItNav('tasks', ''); setTimeout(() => { if (typeof openDevTaskSidePeek === 'function') openDevTaskSidePeek(r.task_id); }, 140); };
+      } else if (kind === 'dev_repo') {
+        runFn = () => { selectItNav('repos', ''); setTimeout(() => { if (typeof openDevRepoModal === 'function') openDevRepoModal(r.repo_id); }, 140); };
+      } else if (kind === 'dev_update') {
+        runFn = () => { selectItNav('updates', ''); setTimeout(() => { if (typeof openProjectUpdateSidePeek === 'function') openProjectUpdateSidePeek(r.update_id); }, 140); };
+      } else if (kind === 'admin_user') {
+        runFn = () => selectWorkspaceView('admin_users');
+      }
+      return {
+        key: `${kind}:${r.post_id || r.conversation_id || r.note_id || r.product_id || r.task_id || r.repo_id || r.update_id || r.kb_id || r.user_id || r.title}`,
+        groupLabel: r.group === 'content'
+          ? 'Content · Bài viết, Tin nhắn & Tri thức'
+          : (r.group === 'operation'
+              ? 'Operation · Sản phẩm Web & Ads'
+              : (r.group === 'notes'
+                  ? 'Góc riêng của tôi'
+                  : (r.group === 'dev' ? 'IT · Task, Git & Deploy' : 'Quản trị'))),
+        icon: r.icon || 'file-text',
+        title: r.title,
+        sub: r.sub,
+        badge: r.badge || r.cat,
+        run: runFn,
+      };
+    }
+
     window.renderGlobalSearchResults = rawQuery => {
-      const q = (rawQuery || '').trim().toLowerCase();
+      const q = (rawQuery || '').trim();
+      const qNorm = _stripViSearch(q).replace(/^#/, '');
+      const qTokens = qNorm.split(/\s+/).filter(Boolean);
+      const { canTab } = _getSearchPermittedCats();
+      const cat = CMD_SEARCH_CAT || 'all';
       const items = [];
-      const tabs = CURRENT_USER?.allowed_tabs || [];
-      const isAdmin = CURRENT_USER?.role === 'admin';
-      const canTab = t => isAdmin || t === 'operation' || tabs.includes(t);
+      const seenKeys = new Set();
 
-      // 1. Navigation & Tabs
-      const navList = [
-        canTab('content') && { icon: '🏠', cat: 'Điều hướng', title: 'Trang chủ (Tổng quan)', sub: 'KPI & phủ sóng tiệm hôm nay', run: () => selectWorkspaceView('home') },
-        canTab('content') && { icon: '📋', cat: 'Điều hướng', title: 'Tất cả bài viết Content', sub: 'Bảng / Kanban / Lịch tháng', run: () => selectWorkspaceView('all') },
-        canTab('content') && { icon: '⏳', cat: 'Điều hướng', title: 'Hàng đợi chờ duyệt (Review)', sub: 'Kiểm tra & duyệt bài', run: () => selectWorkspaceView('review') },
-        canTab('operation') && { icon: '🛒', cat: 'Điều hướng', title: 'Shopee Hub (Sản phẩm · Insight · Hoàn huỷ · Từ khóa)', sub: 'Nằm trong Operation Hub', run: () => selectShopeeNav('products', '') },
-        canTab('operation') && { icon: '⚡', cat: 'Điều hướng', title: 'Khu Vận Hành (Operation Hub)', sub: 'Ads Facebook, Lên SP Web, Traffic & Seeding', run: () => selectWorkspaceView('operation') },
-        canTab('dev') && { icon: '🛠️', cat: 'Điều hướng', title: 'Đầu việc IT hằng ngày (Runbook & Kanban)', sub: 'Nhìn đầu việc #IT-xxx và làm theo từng bước', run: () => selectItNav('tasks', '') },
-        canTab('dev') && { icon: '🚀', cat: 'Điều hướng', title: 'Update & Deploy Dự án (#UP-xxx)', sub: 'Kiểm tra code mới trên Git & chạy lệnh Update lên Server', run: () => selectItNav('updates', '') },
-        canTab('dev') && { icon: '🔀', cat: 'Điều hướng', title: 'Kho Git Đa Nguồn (#RP-xx)', sub: 'Kết nối các Repo rải rác từ GitHub / GitLab / Gitea', run: () => selectItNav('repos', '') },
-        canTab('private_notes') && { icon: '🔒', cat: 'Điều hướng', title: 'Góc riêng của tôi', sub: 'Ghi chú cá nhân', run: () => selectWorkspaceView('private_notes') },
-        canTab('admin') && { icon: '👥', cat: 'Điều hướng', title: 'Quản trị nhân sự & Phân quyền', sub: 'Tài khoản, Tab & SĐT Zalo', run: () => selectWorkspaceView('admin_users') },
-      ].filter(Boolean);
+      const pushUnique = obj => {
+        if (!obj || seenKeys.has(obj.key)) return;
+        seenKeys.add(obj.key);
+        items.push(obj);
+      };
 
-      navList.forEach(n => {
-        if (!q || n.title.toLowerCase().includes(q) || n.sub.toLowerCase().includes(q)) items.push(n);
-      });
+      const matchTokens = (...fields) => {
+        if (!qTokens.length) return true;
+        const blob = _stripViSearch(fields.join(' '));
+        return qTokens.every(t => blob.includes(t));
+      };
 
-      // 2. Projects / Pages
-      const qClean = q.replace(/^#/, '');
-      if (canTab('content')) {
+      // 1. Role-Scoped Projects & Authorized Channels (Instant 0ms)
+      if (canTab('content') && (cat === 'all' || cat === 'content')) {
         (STATE.profiles || []).forEach(p => {
-          if (!q || (p.name || '').toLowerCase().includes(q) || (p.code_prefix || '').toLowerCase().includes(qClean) || (p.eagle_tag || '').toLowerCase().includes(qClean)) {
-            items.push({
-              icon: '📁',
-              cat: `Dự án · #${p.code_prefix || p.id.toUpperCase()}`,
+          const chs = (p.channels || []).filter(c => c.active !== false);
+          if (matchTokens(p.name, p.code_prefix, p.eagle_tag)) {
+            pushUnique({
+              key: `proj:${p.id}`,
+              groupLabel: qTokens.length ? 'Dự án & Fanpage được phân quyền' : 'Dự án của bạn',
+              icon: 'folder',
               title: p.name,
-              sub: `Mã #${p.code_prefix || ''} · Tag #${p.eagle_tag || ''} · Chrome: ${p.chrome_profile_dir || ''}`,
+              sub: `${chs.length} kênh được phân quyền · Mã #${p.code_prefix || p.id.toUpperCase()}`,
+              badge: `#${p.code_prefix || p.id.toUpperCase()}`,
               run: () => selectShopPage(p.id),
+            });
+          }
+          if (qTokens.length) {
+            chs.forEach(ch => {
+              if (matchTokens(ch.name, ch.platform, ch.persona, ch.page_id)) {
+                pushUnique({
+                  key: `ch:${p.id}:${ch.id}`,
+                  groupLabel: 'Dự án & Fanpage được phân quyền',
+                  icon: ch.platform === 'fb' ? 'facebook' : 'hash',
+                  title: ch.name,
+                  sub: `${p.name} · ${(ch.platform || '').toUpperCase()}${ch.persona ? ' · ' + ch.persona.slice(0, 48) : ''}`,
+                  badge: (ch.platform || '').toUpperCase(),
+                  run: () => {
+                    selectShopPage(p.id);
+                    if (ch.platform === 'fb') {
+                      SHOP_SUBTAB = 'mod_fb';
+                      FB_MOD_CHANNEL_FILTER = ch.id;
+                    } else {
+                      ACTIVE_CHANNEL_ID = ch.id;
+                    }
+                    renderCurrentPage();
+                  },
+                });
+              }
             });
           }
         });
       }
 
-      // 3. Content Posts (by ref_code, title, or caption)
-      if (canTab('content') && q) {
-        (STATE.all_posts || []).filter(p =>
-          (p.ref_code || '').toLowerCase().includes(qClean) || (p.title || '').toLowerCase().includes(q) || (p.caption || '').toLowerCase().includes(q)
-        ).slice(0, 8).forEach(p => {
-          items.push({
-            icon: '📄',
-            cat: `Bài viết · ${p.ref_code ? '#' + p.ref_code + ' · ' : ''}${(p.platform || '').toUpperCase()}`,
-            title: `${p.ref_code ? '[' + p.ref_code + '] ' : ''}${p.title || (p.caption || '').slice(0, 50) || 'Chưa có tiêu đề'}`,
-            sub: `${p.scheduled_date || ''} · ${p.status}`,
+      // 2. Role-Scoped Quick Navigation & Shortcuts
+      const navDefs = [
+        canTab('content') && (cat === 'all' || cat === 'content') && { key: 'nav:home', icon: 'layout-grid', badge: 'Content', title: 'Catalogue Dự án Content', sub: 'Danh sách dự án & tổng quan kênh được giao', run: () => selectWorkspaceView('home') },
+        canTab('content') && (cat === 'all' || cat === 'content') && { key: 'nav:review', icon: 'layers', badge: 'Content', title: 'Điều phối Bài & Reply chờ duyệt', sub: 'Duyệt bài, chỉnh lịch hẹn & kiểm tra Hook', run: () => selectWorkspaceView('review') },
+        canTab('content') && (cat === 'all' || cat === 'content') && (STATE.profiles || [])[0] && {
+          key: 'nav:fbinbox',
+          icon: 'message-circle',
+          badge: 'Messenger',
+          title: `Hộp thư Messenger & Bình luận (${(STATE.profiles[0] || {}).name || 'Dự án'})`,
+          sub: 'Trả lời tin nhắn tập trung đa Fanpage & AI Dược sĩ gợi ý',
+          run: () => {
+            selectShopPage(STATE.profiles[0].id);
+            SHOP_SUBTAB = 'mod_fb';
+            FB_MOD_VIEW = 'inbox';
+            renderCurrentPage();
+          },
+        },
+        canTab('operation') && (cat === 'all' || cat === 'operation') && { key: 'nav:ops_ads', icon: 'megaphone', badge: 'Operation', title: 'Vận hành Ads Facebook & Bảng giao việc', sub: 'Ghi chú Ads & truy cập thẳng Ads Cockpit', run: () => { if (typeof OPS_SUBTAB !== 'undefined') OPS_SUBTAB = 'ads_fb'; selectWorkspaceView('operation', true); } },
+        canTab('operation') && (cat === 'all' || cat === 'operation') && { key: 'nav:ops_prod', icon: 'package', badge: 'Web Derma', title: 'Kho Sản phẩm Web Khải Hoàn Derma', sub: 'Tra cứu hoạt chất, giá bán & lên bài Social từ sản phẩm', run: () => { if (typeof OPS_SUBTAB !== 'undefined') OPS_SUBTAB = 'products'; selectWorkspaceView('operation', true); } },
+        canTab('operation') && (cat === 'all' || cat === 'operation') && { key: 'nav:ops_kw', icon: 'key', badge: 'Keyword', title: 'Công cụ Nghiên cứu Từ khóa (Keyword Hunter)', sub: 'Phân tích từ khóa Shopee & thị trường', run: () => { if (typeof OPS_SUBTAB !== 'undefined') OPS_SUBTAB = 'keyword_tool'; selectWorkspaceView('operation', true); } },
+        canTab('private_notes') && (cat === 'all' || cat === 'notes') && { key: 'nav:priv', icon: 'lock', badge: 'Riêng tư', title: 'Góc riêng của tôi (Sổ tay bảo mật)', sub: 'Chỉ tài khoản của bạn mới tìm và đọc được', run: () => selectWorkspaceView('private_notes') },
+        canTab('dev') && (cat === 'all' || cat === 'dev') && { key: 'nav:it_home', icon: 'server', badge: 'IT Hub', title: 'Tổng quan Hạ tầng Server, Database & Dự án IT', sub: 'Xeon, Mac, kho dữ liệu & sơ đồ hệ thống', run: () => selectItNav('overview', '') },
+        canTab('dev') && (cat === 'all' || cat === 'dev') && { key: 'nav:it_tasks', icon: 'terminal', badge: 'IT Task', title: 'Đầu việc IT hằng ngày & Runbook', sub: 'Kanban kỹ thuật & hướng dẫn từng bước', run: () => selectItNav('tasks', '') },
+        canTab('dev') && (cat === 'all' || cat === 'dev') && { key: 'nav:it_repos', icon: 'git-branch', badge: 'Git', title: 'Kho Git Đa Nguồn & Update Dự án', sub: 'Theo dõi commit mới & lịch sử deploy', run: () => selectItNav('repos', '') },
+        canTab('admin') && (cat === 'all' || cat === 'admin') && { key: 'nav:admin', icon: 'users', badge: 'Admin', title: 'Quản trị Nhân sự & Phân quyền Page', sub: 'Cấp quyền dự án, Fanpage & khóa API MCP', run: () => selectWorkspaceView('admin_users') },
+      ].filter(Boolean);
+
+      navDefs.forEach(n => {
+        if (matchTokens(n.title, n.sub, n.badge)) {
+          pushUnique({ ...n, groupLabel: 'Lối tắt Khu vực làm việc' });
+        }
+      });
+
+      // 3. Instant Local Post Matches (from already-scoped STATE.all_posts)
+      if (qTokens.length && canTab('content') && (cat === 'all' || cat === 'content')) {
+        const pMap = Object.fromEntries((STATE.profiles || []).map(p => [p.id, p]));
+        (STATE.all_posts || []).filter(p => matchTokens(p.ref_code, p.title, p.caption, p.platform)).slice(0, 8).forEach(p => {
+          const prof = pMap[p.profile_id] || {};
+          const ch = (prof.channels || []).find(c => c.id === p.channel_id);
+          pushUnique({
+            key: `post:${p.id}`,
+            groupLabel: 'Content · Bài viết, Tin nhắn & Tri thức',
+            icon: 'file-text',
+            title: (p.title || (p.caption || '').replace(/\n/g, ' ').slice(0, 76) || 'Chưa có tiêu đề').trim(),
+            sub: `${ch ? ch.name : (p.platform || '').toUpperCase()} · ${p.scheduled_date || 'Chưa hẹn'} ${(p.scheduled_time || '').slice(0, 5)} · ${(STATUS_MAP[p.status] || {}).label || p.status}`,
+            badge: p.ref_code ? `#${p.ref_code}` : (p.platform || '').toUpperCase(),
             run: () => openSidePeek(p.id),
           });
         });
       }
 
-      // 4. Dev Tasks, Updates & Repos
-      if (canTab('dev') && q) {
-        (STATE.dev_tasks || []).filter(t =>
-          (t.ref_code || '').toLowerCase().includes(qClean) || (t.title || '').toLowerCase().includes(q) || (t.module || '').toLowerCase().includes(q) || (t.branch_name || '').toLowerCase().includes(q)
-        ).slice(0, 6).forEach(t => {
-          items.push({
-            icon: '🛠️',
-            cat: `Đầu việc IT · #${t.ref_code || t.module}`,
-            title: `${t.ref_code ? '[' + t.ref_code + '] ' : ''}${t.title}`,
-            sub: `${t.status} · ${t.module} · ${t.branch_name || t.priority}`,
-            run: () => { selectItNav('tasks', ''); setTimeout(() => openDevTaskSidePeek(t.id), 120); },
-          });
-        });
-        const allReposSearch = STATE.dev_repos || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.repos : []) || [];
-        allReposSearch.filter(r =>
-          (r.ref_code || '').toLowerCase().includes(qClean) || (r.name || '').toLowerCase().includes(q) || (r.full_name || '').toLowerCase().includes(q) || (r.project_group || '').toLowerCase().includes(q) || (r.account_label || '').toLowerCase().includes(q)
-        ).slice(0, 6).forEach(r => {
-          items.push({
-            icon: '🔀',
-            cat: `Git Repo · ${r.ref_code ? '#' + r.ref_code + ' · ' : ''}${r.project_group}`,
-            title: `${r.account_label ? r.account_label + '/' : ''}${r.name}`,
-            sub: `${r.deploy_target || r.html_url || ''} ${r.last_commit_sha ? '· ' + r.last_commit_sha.slice(0, 7) : ''}`,
-            run: () => { selectItNav('repos', ''); setTimeout(() => openDevRepoModal(r.id), 120); },
-          });
-        });
-        const allUpdSearch = STATE.dev_updates || (typeof DEV_GIT_CACHE !== 'undefined' ? DEV_GIT_CACHE.updates : []) || [];
-        allUpdSearch.filter(u =>
-          (u.ref_code || '').toLowerCase().includes(qClean) || (u.title || '').toLowerCase().includes(q) || (u.version_tag || '').toLowerCase().includes(q)
-        ).slice(0, 5).forEach(u => {
-          items.push({
-            icon: '🚀',
-            cat: `Update · #${u.ref_code || u.status}`,
-            title: `${u.ref_code ? '[' + u.ref_code + '] ' : ''}${u.title}`,
-            sub: `${u.project_group} · ${u.version_tag || u.environment} · ${u.status}`,
-            run: () => { selectItNav('updates', ''); setTimeout(() => openProjectUpdateSidePeek(u.id), 120); },
-          });
+      // 4. Deep Server RBAC Search Results (Historical Posts, Messenger Threads, Web Derma Products, Personal Notes, IT/Git)
+      if (qTokens.length && CMD_REMOTE_ITEMS.length && _stripViSearch(CMD_REMOTE_QUERY).replace(/^#/, '') === qNorm) {
+        CMD_REMOTE_ITEMS.forEach(r => {
+          pushUnique(_mapRemoteSearchItemToAction(r));
         });
       }
 
-      CMD_RESULTS = items.slice(0, 18);
+      // Group cleanly in display order while maintaining flat keyboard index
+      const orderedGroups = [];
+      const byGroup = {};
+      items.slice(0, 28).forEach(it => {
+        const g = it.groupLabel || 'Kết quả';
+        if (!byGroup[g]) {
+          byGroup[g] = [];
+          orderedGroups.push(g);
+        }
+        byGroup[g].push(it);
+      });
+
+      const flatList = [];
+      let html = '';
+      orderedGroups.forEach(g => {
+        html += `<div class="cmd-group-title">${esc(g)}</div>`;
+        byGroup[g].forEach(it => {
+          const idx = flatList.length;
+          flatList.push(it);
+          html += `
+            <div class="cmd-res-row ${idx === 0 ? 'active' : ''}" onclick="executeCmdItem(${idx})" onmouseenter="CMD_ACTIVE_IDX=${idx};highlightCmdItem(false);">
+              <span class="cmd-res-icon"><i data-lucide="${esc(it.icon || 'search')}" style="width:14.5px;height:14.5px;"></i></span>
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:13px;font-weight:600;color:#f1f5f9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.title)}</div>
+                <div style="font-size:11.2px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;">${esc(it.sub || '')}</div>
+              </div>
+              ${it.badge ? `<span class="pill" style="flex-shrink:0;font-size:10.2px;padding:2px 7px;background:rgba(255,255,255,0.06);color:#cbd5e1;">${esc(it.badge)}</span>` : ''}
+            </div>
+          `;
+        });
+      });
+
+      CMD_RESULTS = flatList;
       CMD_ACTIVE_IDX = 0;
       const box = $('cmdPaletteResults');
-      box.innerHTML = CMD_RESULTS.length ? CMD_RESULTS.map((it, idx) => `
-        <div class="cmd-res-row" onclick="executeCmdItem(${idx})" onmouseenter="CMD_ACTIVE_IDX=${idx};highlightCmdItem();"
-             style="display:flex;align-items:center;gap:10px;padding:8px 11px;border-radius:var(--radius-md);cursor:pointer;border:1px solid transparent;transition:all 0.1s;">
-          <span style="font-size:15px;">${it.icon}</span>
-          <div style="min-width:0;flex:1;">
-            <div style="font-size:13px;font-weight:600;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.title)}</div>
-            <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(it.sub)}</div>
-          </div>
-          <span class="pill" style="font-size:10px;padding:1px 6px;background:rgba(255,255,255,0.05);color:var(--text-muted);">${esc(it.cat)}</span>
-        </div>
-      `).join('') : '<div style="padding:24px;text-align:center;font-size:12.5px;color:var(--text-dim);">Không tìm thấy kết quả phù hợp.</div>';
-      highlightCmdItem();
+      if (box) {
+        box.innerHTML = flatList.length
+          ? html
+          : `<div style="padding:30px 18px;text-align:center;font-size:12.5px;color:#64748b;">Không tìm thấy mục nào khớp <b>"${esc(q)}"</b> trong phạm vi quyền của tài khoản <b>@${esc(CURRENT_USER?.username || '')}</b>.</div>`;
+      }
+      highlightCmdItem(false);
+      refreshIcons();
     };
 
     window.loadIntegrationTokens = async () => {
