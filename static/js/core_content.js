@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '18.7';
+    const HUB_CLIENT_UI_BUILD = '18.8';
     window.triggerAppleSpatialTransition = () => {
       const m = $('dbViewMount');
       if (!m) return;
@@ -889,6 +889,7 @@ const $ = id => document.getElementById(id);
         const btn = $(`pillarBtn_${pKey}`);
         if (btn) btn.classList.toggle('active', pKey === pillar);
       });
+      if (document.body) document.body.setAttribute('data-pillar', pillar || 'content');
       if ($('sidebarPillarSub')) $('sidebarPillarSub').textContent = PILLAR_LABELS[pillar] || 'Trung tâm vận hành';
       if ($('breadcrumbPillarLabel')) $('breadcrumbPillarLabel').textContent = PILLAR_LABELS[pillar] || 'Ops Hub';
 

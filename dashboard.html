@@ -8,17 +8,24 @@
   <!-- Modern Typography & Preconnect Hints -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preload" href="/static/styles.css?v=18.7" as="style">
-  <link rel="preload" href="/static/vendor/lucide.min.js?v=18.7" as="script">
-  <link rel="preload" href="/static/js/core_content.js?v=18.7" as="script">
+  <link rel="preload" href="/static/styles.css?v=18.8" as="style">
+  <link rel="preload" href="/static/vendor/lucide.min.js?v=18.8" as="script">
+  <link rel="preload" href="/static/js/core_content.js?v=18.8" as="script">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="/static/styles.css?v=18.7">
+  <link rel="stylesheet" href="/static/styles.css?v=18.8">
 
   <!-- Local Immutable Lucide Vector Icons (0ms cache hit, zero blank-icon flash) -->
-  <script src="/static/vendor/lucide.min.js?v=18.7"></script>
+  <script src="/static/vendor/lucide.min.js?v=18.8"></script>
 </head>
-<body>
+<body data-pillar="content">
+
+  <!-- LIVING macOS SEQUOIA DYNAMIC AURORA WALLPAPER (GPU-COMPOSITED AMBIENT STAGE) -->
+  <div class="hub-ambient-stage" aria-hidden="true">
+    <div class="hub-aurora-orb orb-1"></div>
+    <div class="hub-aurora-orb orb-2"></div>
+    <div class="hub-aurora-orb orb-3"></div>
+  </div>
 
   <!-- 0. LOGIN OVERLAY (MULTI-USER SERVER AUTH) -->
   <div id="loginOverlay" class="login-overlay">
@@ -1889,10 +1896,10 @@
       gap: 12px;
       flex-wrap: wrap;
       padding: 11px 16px;
-      background: linear-gradient(180deg, #1f232e 0%, #171a23 100%);
+      background: var(--surface-3d-bar);
       border-bottom: 1px solid var(--border);
       border-radius: 13px 13px 0 0;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+      box-shadow: inset 0 1px 0 rgba(216, 232, 255, 0.12);
     }
     .mp-seg {
       display: inline-flex;
@@ -1924,7 +1931,7 @@
       transform: translate3d(0, -0.5px, 0);
     }
     .mp-seg-btn.active {
-      background: linear-gradient(180deg, #2d3342 0%, #222632 100%);
+      background: linear-gradient(180deg, rgba(52, 74, 122, 0.9) 0%, rgba(34, 48, 84, 0.94) 100%);
       color: #ffffff;
       box-shadow: var(--shadow-3d-pill-active);
     }
@@ -2081,28 +2088,28 @@
       gap: 10px;
       flex-wrap: wrap;
       padding: 7px 16px;
-      background: #0b0e16;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+      background: rgba(11, 16, 30, 0.62);
+      border-bottom: 1px solid var(--border-subtle);
       font-size: 11.2px;
-      color: #94a3b8;
+      color: var(--text-muted);
     }
     .mp-legend { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     .mp-dot { display: inline-block; width: 7px; height: 7px; border-radius: 999px; margin-right: 4px; }
     .mp-month-head {
       display: grid;
       grid-template-columns: repeat(7, minmax(0, 1fr));
-      background: #101420;
-      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+      background: rgba(18, 26, 46, 0.78);
+      border-bottom: 1px solid var(--border);
     }
     .mp-month-head > div {
       padding: 9px 10px;
       font-size: 11px;
       font-weight: 700;
-      color: #94a3b8;
+      color: var(--text-muted);
       text-transform: uppercase;
       letter-spacing: 0.04em;
       text-align: center;
-      border-right: 1px solid rgba(148, 163, 184, 0.08);
+      border-right: 1px solid var(--border-subtle);
     }
     .mp-month-head > div:last-child { border-right: none; }
     .mp-month-grid {
@@ -2114,17 +2121,18 @@
     .mp-day-cell {
       min-height: 132px;
       padding: 7px;
-      background: #0e111a;
-      border-right: 1px solid rgba(148, 163, 184, 0.09);
-      border-bottom: 1px solid rgba(148, 163, 184, 0.09);
+      background: rgba(15, 22, 39, 0.62);
+      border-right: 1px solid var(--border-subtle);
+      border-bottom: 1px solid var(--border-subtle);
       display: flex;
       flex-direction: column;
       gap: 5px;
       transition: background 0.14s ease;
     }
+    .mp-day-cell:hover { background: rgba(29, 43, 74, 0.56); }
     .mp-day-cell:nth-child(7n) { border-right: none; }
-    .mp-day-cell.other { background: #090b12; opacity: 0.48; }
-    .mp-day-cell.today { background: rgba(37, 99, 235, 0.06); }
+    .mp-day-cell.other { background: rgba(9, 13, 24, 0.55); opacity: 0.5; }
+    .mp-day-cell.today { background: rgba(29, 144, 255, 0.11); }
     .mp-day-cell.drag-over { background: rgba(59, 130, 246, 0.16) !important; outline: 1px dashed #60a5fa; outline-offset: -2px; }
     .mp-day-top {
       display: flex;
@@ -3138,9 +3146,9 @@
       overflow: hidden;
     }
     .sb-quick-search-btn:hover {
-      background: #22252f;
+      background: rgba(36, 50, 84, 0.78);
       border-color: var(--border-hover);
-      color: #f1f5f9;
+      color: #f6f8ff;
     }
     .sb-qs-left {
       display: flex;
@@ -3179,10 +3187,12 @@
       width: 680px;
       max-width: 94vw;
       overflow: hidden;
-      border-radius: 14px;
-      background: #141720;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.68);
+      border-radius: 15px;
+      background: linear-gradient(180deg, rgba(24, 34, 58, 0.92) 0%, rgba(16, 23, 41, 0.96) 100%);
+      backdrop-filter: blur(26px) saturate(160%);
+      -webkit-backdrop-filter: blur(26px) saturate(160%);
+      border: 1px solid rgba(190, 214, 255, 0.18);
+      box-shadow: 0 28px 68px rgba(2, 6, 18, 0.76), inset 0 1px 0 rgba(224, 238, 255, 0.16);
       display: flex;
       flex-direction: column;
     }
@@ -3307,14 +3317,14 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=18.7"></script>
-  <script src="/static/js/studio.js?v=18.7"></script>
-  <script src="/static/js/review.js?v=18.7"></script>
-  <script src="/static/js/operation.js?v=18.7"></script>
-  <script src="/static/js/shopee_hub.js?v=18.7"></script>
-  <script src="/static/js/dev.js?v=18.7"></script>
-  <script src="/static/js/admin.js?v=18.7"></script>
-  <script src="/static/js/notes.js?v=18.7"></script>
+  <script src="/static/js/core_content.js?v=18.8"></script>
+  <script src="/static/js/studio.js?v=18.8"></script>
+  <script src="/static/js/review.js?v=18.8"></script>
+  <script src="/static/js/operation.js?v=18.8"></script>
+  <script src="/static/js/shopee_hub.js?v=18.8"></script>
+  <script src="/static/js/dev.js?v=18.8"></script>
+  <script src="/static/js/admin.js?v=18.8"></script>
+  <script src="/static/js/notes.js?v=18.8"></script>
   <script id="phase1bOpsScript">
     // =========================================================================
     // PHASE 1B: LIVE SSE NOTIFICATION CENTER + COMPACT 2-ZONE THREADS OPS UI
