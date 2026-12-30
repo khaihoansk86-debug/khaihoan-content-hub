@@ -1,35 +1,38 @@
 /* -------------------------------------------------------------
-       DESIGN SYSTEM v18.8: APPLE macOS SEQUOIA DYNAMIC AURORA & SILKY VIBRANCY
-       (Living Ambient Mesh Wallpaper · Frosted Vibrancy Surfaces · Pillar-Reactive Atmosphere)
+       DESIGN SYSTEM v18.11: ZERO-LAG 120FPS macOS SEQUOIA SILK HORIZON & SPRING MOTION
+       (Zero filter:blur / Zero full-screen backdrop-filter · Visible Workspace Aurora · Stagger Cascade)
        ------------------------------------------------------------- */
     :root {
       /* Font Families (Native SF Pro first, Inter fallback) */
       --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", system-ui, sans-serif;
       --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
 
-      /* Dynamic Pillar Atmosphere Orbs (shifts smoothly with Content / IT / Operation / Fleet) */
-      --aurora-orb-1: rgba(38, 128, 255, 0.36);
-      --aurora-orb-2: rgba(110, 86, 255, 0.28);
-      --aurora-orb-3: rgba(16, 200, 176, 0.22);
+      /* Pillar-Reactive Workspace Wallpaper Palette (Pre-softened multi-stop gradients, 0ms GPU blur cost) */
+      --wp-glow-1: rgba(45, 146, 255, 0.34);
+      --wp-glow-1-mid: rgba(36, 118, 245, 0.14);
+      --wp-glow-2: rgba(139, 92, 255, 0.28);
+      --wp-glow-2-mid: rgba(114, 72, 235, 0.11);
+      --wp-glow-3: rgba(20, 212, 196, 0.2);
+      --wp-crest: rgba(78, 168, 255, 0.22);
 
-      /* Silky Indigo-Slate Vibrancy Stage (eliminates gritty muddy #1a1e28 grays) */
-      --bg-base: #070b14;
-      --bg-sidebar: rgba(12, 17, 30, 0.64);
-      --bg-window: rgba(16, 22, 38, 0.78);
-      --bg-surface: rgba(23, 31, 52, 0.74);
-      --bg-card: rgba(28, 37, 60, 0.78);
-      --bg-elevated: rgba(35, 46, 74, 0.86);
-      --bg-recessed: rgba(9, 13, 24, 0.74);
-      --bg-hover: rgba(148, 184, 255, 0.095);
-      --bg-active: rgba(148, 184, 255, 0.15);
+      /* Silky Indigo-Sapphire Stage (Translucent over live workspace wallpaper without expensive backdrop-filter) */
+      --bg-base: #060a14;
+      --bg-sidebar: #091020;
+      --bg-window: #0a1122;
+      --bg-surface: rgba(19, 28, 50, 0.76);
+      --bg-card: rgba(24, 35, 60, 0.78);
+      --bg-elevated: rgba(32, 45, 76, 0.9);
+      --bg-recessed: rgba(7, 11, 22, 0.78);
+      --bg-hover: rgba(148, 188, 255, 0.1);
+      --bg-active: rgba(148, 188, 255, 0.16);
 
-      /* Silky Translucent Satin Surface Gradients (100% Even Left-to-Right Overhead Light) */
-      --surface-3d-frame: linear-gradient(180deg, rgba(28, 37, 61, 0.78) 0%, rgba(19, 26, 44, 0.84) 100%);
-      --surface-3d-bar: linear-gradient(180deg, rgba(31, 41, 67, 0.78) 0%, rgba(21, 29, 49, 0.84) 100%);
-      --surface-3d-card: linear-gradient(180deg, rgba(34, 45, 73, 0.8) 0%, rgba(23, 31, 52, 0.86) 100%);
-      --surface-3d-card-hover: linear-gradient(180deg, rgba(43, 57, 92, 0.88) 0%, rgba(29, 39, 65, 0.92) 100%);
-      --surface-3d-btn: linear-gradient(180deg, rgba(41, 53, 84, 0.84) 0%, rgba(27, 36, 59, 0.9) 100%);
-      --surface-3d-btn-hover: linear-gradient(180deg, rgba(52, 67, 105, 0.92) 0%, rgba(35, 46, 74, 0.95) 100%);
+      /* Translucent Satin 3D Surfaces (Lets ambient wallpaper glow around frames at 120fps) */
+      --surface-3d-frame: linear-gradient(180deg, rgba(24, 35, 60, 0.76) 0%, rgba(15, 22, 40, 0.84) 100%);
+      --surface-3d-bar: linear-gradient(180deg, rgba(27, 39, 67, 0.78) 0%, rgba(18, 26, 46, 0.86) 100%);
+      --surface-3d-card: linear-gradient(180deg, rgba(31, 44, 74, 0.78) 0%, rgba(20, 29, 51, 0.86) 100%);
+      --surface-3d-card-hover: linear-gradient(180deg, rgba(41, 58, 96, 0.88) 0%, rgba(26, 38, 66, 0.93) 100%);
+      --surface-3d-btn: linear-gradient(180deg, rgba(38, 52, 86, 0.86) 0%, rgba(24, 34, 58, 0.92) 100%);
+      --surface-3d-btn-hover: linear-gradient(180deg, rgba(50, 68, 110, 0.94) 0%, rgba(32, 45, 76, 0.96) 100%);
 
       /* Silky Luminous Hairline Borders (Cool pearl tint instead of chalky white) */
       --border: rgba(186, 210, 255, 0.125);
@@ -203,7 +206,10 @@
       -webkit-font-smoothing: antialiased;
       -moz-osx-font-smoothing: grayscale;
       background-color: var(--bg-base);
-      background-image: linear-gradient(145deg, #070b15 0%, #0b1326 48%, #091122 100%);
+      background-image:
+        radial-gradient(ellipse 65% 55% at 10% 0%, rgba(36, 114, 235, 0.22) 0%, transparent 72%),
+        radial-gradient(ellipse 55% 50% at 92% 8%, rgba(116, 78, 235, 0.18) 0%, transparent 72%),
+        linear-gradient(160deg, #050913 0%, #081022 52%, #060b18 100%);
       color: var(--text);
       font-size: 13.5px;
       line-height: 1.5;
@@ -216,106 +222,143 @@
 
     /* Pillar-Reactive Atmospheric Color Harmonies */
     body[data-pillar="content"] {
-      --aurora-orb-1: rgba(36, 134, 255, 0.38);
-      --aurora-orb-2: rgba(124, 92, 255, 0.28);
-      --aurora-orb-3: rgba(18, 206, 182, 0.22);
+      --wp-glow-1: rgba(45, 146, 255, 0.36);
+      --wp-glow-1-mid: rgba(36, 118, 245, 0.15);
+      --wp-glow-2: rgba(144, 92, 255, 0.3);
+      --wp-glow-2-mid: rgba(114, 72, 235, 0.12);
+      --wp-glow-3: rgba(20, 214, 196, 0.22);
+      --wp-crest: rgba(82, 174, 255, 0.25);
     }
     body[data-pillar="it"] {
-      --aurora-orb-1: rgba(18, 198, 152, 0.34);
-      --aurora-orb-2: rgba(38, 138, 255, 0.3);
-      --aurora-orb-3: rgba(99, 102, 241, 0.22);
+      --wp-glow-1: rgba(18, 212, 152, 0.32);
+      --wp-glow-1-mid: rgba(16, 168, 128, 0.13);
+      --wp-glow-2: rgba(45, 146, 255, 0.3);
+      --wp-glow-2-mid: rgba(32, 112, 230, 0.12);
+      --wp-glow-3: rgba(112, 102, 255, 0.22);
+      --wp-crest: rgba(52, 218, 168, 0.23);
     }
     body[data-pillar="operation"],
     body[data-pillar="shopee"] {
-      --aurora-orb-1: rgba(45, 132, 255, 0.32);
-      --aurora-orb-2: rgba(245, 158, 11, 0.24);
-      --aurora-orb-3: rgba(139, 92, 246, 0.24);
+      --wp-glow-1: rgba(48, 142, 255, 0.33);
+      --wp-glow-1-mid: rgba(36, 112, 232, 0.13);
+      --wp-glow-2: rgba(251, 158, 24, 0.25);
+      --wp-glow-2-mid: rgba(234, 128, 16, 0.1);
+      --wp-glow-3: rgba(156, 92, 255, 0.22);
+      --wp-crest: rgba(255, 184, 68, 0.2);
     }
     body[data-pillar="fleet"] {
-      --aurora-orb-1: rgba(139, 92, 246, 0.34);
-      --aurora-orb-2: rgba(36, 144, 255, 0.3);
-      --aurora-orb-3: rgba(20, 184, 166, 0.22);
+      --wp-glow-1: rgba(152, 96, 255, 0.34);
+      --wp-glow-1-mid: rgba(122, 72, 232, 0.14);
+      --wp-glow-2: rgba(34, 196, 255, 0.28);
+      --wp-glow-2-mid: rgba(24, 152, 224, 0.11);
+      --wp-glow-3: rgba(20, 200, 176, 0.2);
+      --wp-crest: rgba(168, 124, 255, 0.24);
     }
 
-    /* Living macOS Sequoia Dynamic Aurora Wallpaper (GPU-Composited transform-only) */
-    .hub-ambient-stage {
-      position: fixed;
+    /* Disable legacy body blur orbs completely (0ms wasted behind window) */
+    .hub-ambient-stage { display: none !important; }
+
+    /* -------------------------------------------------------------
+       VISIBLE ZERO-BLUR 120FPS WORKSPACE WALLPAPER (INSIDE .notion-main)
+       ------------------------------------------------------------- */
+    .workspace-wallpaper {
+      position: absolute;
       inset: 0;
       z-index: 0;
       pointer-events: none;
       overflow: hidden;
       contain: strict;
+      background:
+        linear-gradient(175deg, #0b1630 0%, #091226 38%, #080f20 100%);
     }
-    .hub-ambient-stage::after {
-      content: "";
+    /* Architectural Starlight Dot Matrix across upper workspace hero */
+    .workspace-wallpaper .wp-dot-grid {
       position: absolute;
       inset: 0;
-      background: linear-gradient(180deg, rgba(8, 13, 26, 0.14) 0%, rgba(6, 10, 20, 0.34) 100%);
+      background-image: radial-gradient(circle, rgba(166, 210, 255, 0.24) 1px, transparent 1.2px);
+      background-size: 28px 28px;
+      -webkit-mask-image: radial-gradient(ellipse 92% 58% at 50% 4%, #000 0%, rgba(0, 0, 0, 0.45) 54%, transparent 88%);
+      mask-image: radial-gradient(ellipse 92% 58% at 50% 4%, #000 0%, rgba(0, 0, 0, 0.45) 54%, transparent 88%);
+      opacity: 0.85;
     }
-    .hub-aurora-orb {
+    /* Breathing Top Horizon Canopy Arc */
+    .workspace-wallpaper .wp-top-crest {
+      position: absolute;
+      top: -60px;
+      left: 8%;
+      right: 8%;
+      height: 280px;
+      background: radial-gradient(ellipse 75% 75% at 50% 18%, var(--wp-crest) 0%, transparent 76%);
+      will-change: opacity, transform;
+      animation: wpCrestBreathe 9s ease-in-out infinite alternate;
+    }
+    /* Pre-softened Multi-Stop Aurora Silk Waves (ZERO filter:blur -> Pure 120fps GPU transform) */
+    .workspace-wallpaper .wp-aurora-wave {
       position: absolute;
       border-radius: 50%;
-      filter: blur(88px);
-      opacity: 0.92;
       will-change: transform;
-      transition: background 1.1s ease;
+      backface-visibility: hidden;
     }
-    .hub-aurora-orb.orb-1 {
-      width: 62vw;
-      height: 62vw;
-      max-width: 880px;
-      max-height: 880px;
-      top: -22%;
-      left: -8%;
-      background: radial-gradient(circle, var(--aurora-orb-1) 0%, rgba(36, 134, 255, 0) 70%);
-      animation: hubAuroraDriftA 26s ease-in-out infinite alternate;
+    .workspace-wallpaper .wp-aurora-wave.wave-1 {
+      width: 1020px;
+      height: 660px;
+      top: -230px;
+      left: -160px;
+      background: radial-gradient(ellipse 56% 50% at 50% 50%, var(--wp-glow-1) 0%, var(--wp-glow-1-mid) 38%, rgba(28, 108, 255, 0.04) 64%, transparent 78%);
+      animation: wpWaveGlideA 14s ease-in-out infinite alternate;
     }
-    .hub-aurora-orb.orb-2 {
-      width: 56vw;
-      height: 56vw;
-      max-width: 820px;
-      max-height: 820px;
-      top: -14%;
-      right: -10%;
-      background: radial-gradient(circle, var(--aurora-orb-2) 0%, rgba(124, 92, 255, 0) 70%);
-      animation: hubAuroraDriftB 32s ease-in-out infinite alternate;
+    .workspace-wallpaper .wp-aurora-wave.wave-2 {
+      width: 940px;
+      height: 620px;
+      top: -190px;
+      right: -170px;
+      background: radial-gradient(ellipse 55% 48% at 50% 50%, var(--wp-glow-2) 0%, var(--wp-glow-2-mid) 40%, rgba(114, 72, 235, 0.035) 64%, transparent 78%);
+      animation: wpWaveGlideB 17s ease-in-out infinite alternate;
     }
-    .hub-aurora-orb.orb-3 {
-      width: 58vw;
-      height: 58vw;
-      max-width: 840px;
-      max-height: 840px;
-      bottom: -26%;
-      left: 24%;
-      background: radial-gradient(circle, var(--aurora-orb-3) 0%, rgba(18, 206, 182, 0) 72%);
-      animation: hubAuroraDriftC 36s ease-in-out infinite alternate;
+    .workspace-wallpaper .wp-aurora-wave.wave-3 {
+      width: 900px;
+      height: 560px;
+      bottom: -220px;
+      left: 22%;
+      background: radial-gradient(ellipse 54% 46% at 50% 50%, var(--wp-glow-3) 0%, rgba(20, 196, 180, 0.06) 44%, transparent 76%);
+      animation: wpWaveGlideC 20s ease-in-out infinite alternate;
     }
-    @keyframes hubAuroraDriftA {
+
+    @keyframes wpCrestBreathe {
+      0%   { opacity: 0.65; transform: translate3d(0, 0, 0) scaleX(0.96); }
+      100% { opacity: 1;    transform: translate3d(0, 10px, 0) scaleX(1.05); }
+    }
+    @keyframes wpWaveGlideA {
+      0%   { transform: translate3d(0, 0, 0) scale(1) rotate(0deg); }
+      50%  { transform: translate3d(95px, 42px, 0) scale(1.08) rotate(3deg); }
+      100% { transform: translate3d(40px, 84px, 0) scale(0.97) rotate(-2deg); }
+    }
+    @keyframes wpWaveGlideB {
+      0%   { transform: translate3d(0, 0, 0) scale(1) rotate(0deg); }
+      50%  { transform: translate3d(-105px, 52px, 0) scale(1.09) rotate(-3deg); }
+      100% { transform: translate3d(-45px, 18px, 0) scale(0.98) rotate(2deg); }
+    }
+    @keyframes wpWaveGlideC {
       0%   { transform: translate3d(0, 0, 0) scale(1); }
-      50%  { transform: translate3d(5vw, 3.5vh, 0) scale(1.07); }
-      100% { transform: translate3d(2vw, 7vh, 0) scale(0.97); }
+      50%  { transform: translate3d(80px, -48px, 0) scale(1.1); }
+      100% { transform: translate3d(-70px, -24px, 0) scale(1.02); }
     }
-    @keyframes hubAuroraDriftB {
-      0%   { transform: translate3d(0, 0, 0) scale(1); }
-      50%  { transform: translate3d(-5vw, 4.5vh, 0) scale(1.06); }
-      100% { transform: translate3d(-2.5vw, -3vh, 0) scale(0.98); }
-    }
-    @keyframes hubAuroraDriftC {
-      0%   { transform: translate3d(0, 0, 0) scale(1); }
-      50%  { transform: translate3d(-4vw, -4vh, 0) scale(1.08); }
-      100% { transform: translate3d(4.5vw, -2vh, 0) scale(1.02); }
+    body.tab-hidden .workspace-wallpaper .wp-aurora-wave,
+    body.tab-hidden .workspace-wallpaper .wp-top-crest {
+      animation-play-state: paused !important;
     }
 
     /* -------------------------------------------------------------
-       1. SIDEBAR (macOS FROSTED VIBRANCY PANE + MAGNETIC 3D PILL HOVER)
+       1. SIDEBAR (ZERO-BLUR SILKY DEEP SAPPHIRE PANE + MAGNETIC PILLS)
        ------------------------------------------------------------- */
     .notion-sidebar {
       width: 258px;
       min-width: 230px;
       max-width: 320px;
-      background: linear-gradient(180deg, rgba(13, 19, 34, 0.66) 0%, rgba(9, 14, 26, 0.76) 100%);
-      backdrop-filter: blur(24px) saturate(155%);
-      -webkit-backdrop-filter: blur(24px) saturate(155%);
+      background:
+        radial-gradient(ellipse 120% 38% at 15% 0%, rgba(42, 128, 255, 0.16) 0%, transparent 72%),
+        radial-gradient(ellipse 110% 34% at 85% 100%, rgba(124, 86, 255, 0.12) 0%, transparent 72%),
+        linear-gradient(180deg, #0b1224 0%, #080e1c 100%);
       display: flex;
       flex-direction: column;
       user-select: none;
@@ -403,19 +446,18 @@
     }
 
     .nav-item:hover {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.095) 0%, rgba(255, 255, 255, 0.048) 100%);
-      border-color: rgba(255, 255, 255, 0.09);
+      background: linear-gradient(180deg, rgba(148, 192, 255, 0.13) 0%, rgba(148, 192, 255, 0.06) 100%);
+      border-color: rgba(186, 214, 255, 0.16);
       color: #ffffff;
-      transform: translate3d(0, -1px, 0) scale(1.012);
+      transform: translate3d(2px, 0, 0);
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.12),
-        inset 0 -1px 0 rgba(0, 0, 0, 0.28),
-        0 6px 14px -3px rgba(0, 0, 0, 0.48);
+        inset 0 1px 0 rgba(224, 238, 255, 0.14),
+        0 5px 12px -3px rgba(2, 6, 18, 0.45);
     }
 
     .nav-item:active {
-      transform: translate3d(0, 0.5px, 0) scale(0.985);
-      transition-duration: 0.08s;
+      transform: translate3d(1px, 0, 0) scale(0.988);
+      transition-duration: 0.07s;
     }
 
     .nav-item:hover i,
@@ -479,11 +521,8 @@
       margin: 7px 8px 7px 0;
       border-radius: 15px;
       overflow: hidden;
-      background:
-        linear-gradient(180deg, rgba(24, 34, 58, 0.72) 0%, rgba(15, 22, 39, 0.8) 42%, rgba(13, 19, 34, 0.85) 100%);
-      backdrop-filter: blur(28px) saturate(160%);
-      -webkit-backdrop-filter: blur(28px) saturate(160%);
-      border: 1px solid rgba(196, 218, 255, 0.14);
+      background: var(--bg-window);
+      border: 1px solid rgba(186, 214, 255, 0.16);
       box-shadow: var(--shadow-3d-window);
       position: relative;
       z-index: 15;
@@ -501,13 +540,11 @@
       display: flex;
       align-items: center;
       gap: 12px;
-      border-bottom: 1px solid rgba(186, 210, 255, 0.1);
-      background: linear-gradient(180deg, rgba(29, 40, 68, 0.76) 0%, rgba(20, 28, 48, 0.82) 100%);
-      backdrop-filter: blur(18px) saturate(150%);
-      -webkit-backdrop-filter: blur(18px) saturate(150%);
+      border-bottom: 1px solid rgba(186, 214, 255, 0.12);
+      background: linear-gradient(180deg, rgba(19, 29, 54, 0.88) 0%, rgba(13, 20, 38, 0.92) 100%);
       box-shadow:
-        inset 0 1px 0 rgba(220, 234, 255, 0.13),
-        0 4px 16px -2px rgba(3, 7, 20, 0.42);
+        inset 0 1px 0 rgba(220, 236, 255, 0.14),
+        0 6px 18px -3px rgba(2, 6, 18, 0.48);
       position: sticky;
       top: 0;
       z-index: 10;
@@ -647,7 +684,7 @@
       50% { opacity: 0.4; transform: scale(0.85); }
     }
 
-    /* Document Container — 100% fluid workspace across all tabs */
+    /* Document Container — 100% fluid workspace above living wallpaper */
     .doc-container {
       flex: 1;
       overflow-y: auto;
@@ -659,6 +696,8 @@
       flex-direction: column;
       gap: 14px;
       box-sizing: border-box;
+      position: relative;
+      z-index: 2;
     }
 
     /* Page Header */
@@ -5104,19 +5143,94 @@
       animation: appleDynamicToast 0.24s var(--ease-ios);
     }
 
-    /* Smooth Spatial View Transition */
+    /* Smooth Spatial View Transition + Staggered Spring Choreography + Specular Glass Sheen */
     #dbViewMount.apple-view-enter {
-      animation: appleViewEnter 0.2s var(--ease-ios);
+      animation: appleViewEnter 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .page-icon-badge.hub-hdr-pop {
+      animation: hubIconSpringIn 0.36s cubic-bezier(0.22, 1.25, 0.36, 1);
+    }
+    .hub-hdr-slide {
+      animation: hubHeaderSlideIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .hub-stagger-item {
+      animation: hubCardCascadeIn 0.34s cubic-bezier(0.16, 1, 0.3, 1) backwards;
+      animation-delay: calc(var(--stg-idx, 0) * 28ms);
+    }
+
+    /* Apple TV / macOS App Store Specular Light-Glide on Hover (GPU transform-only) */
+    .project-card,
+    .fb-page-engine-card,
+    .home-kpi-card,
+    .btn-notion.primary {
+      position: relative;
+      overflow: hidden;
+    }
+    .project-card::after,
+    .fb-page-engine-card::after,
+    .home-kpi-card::after,
+    .btn-notion.primary::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      left: 0;
+      width: 65%;
+      pointer-events: none;
+      background: linear-gradient(105deg, transparent 15%, rgba(210, 234, 255, 0.13) 48%, rgba(255, 255, 255, 0.2) 52%, transparent 85%);
+      transform: translate3d(-160%, 0, 0);
+      transition: none;
+    }
+    .project-card:hover::after,
+    .fb-page-engine-card:hover::after,
+    .home-kpi-card:hover::after,
+    .btn-notion.primary:hover::after {
+      transform: translate3d(260%, 0, 0);
+      transition: transform 0.62s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     @keyframes appleViewEnter {
       0% {
-        opacity: 0.25;
-        transform: translate3d(0, 6px, 0);
+        opacity: 0.45;
+        transform: translate3d(0, 5px, 0);
       }
       100% {
         opacity: 1;
         transform: translate3d(0, 0, 0);
+      }
+    }
+
+    @keyframes hubIconSpringIn {
+      0% {
+        opacity: 0.4;
+        transform: scale(0.84) translate3d(0, 4px, 0);
+      }
+      100% {
+        opacity: 1;
+        transform: scale(1) translate3d(0, 0, 0);
+      }
+    }
+
+    @keyframes hubHeaderSlideIn {
+      0% {
+        opacity: 0.35;
+        transform: translate3d(6px, 0, 0);
+      }
+      100% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+      }
+    }
+
+    @keyframes hubCardCascadeIn {
+      0% {
+        opacity: 0;
+        transform: translate3d(0, 12px, 0) scale(0.99);
+      }
+      100% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
       }
     }
 

@@ -591,7 +591,7 @@ function _buildOpsProductsRowsHtml(list) {
     const codeTxt = String(pr.ref_code || (pr.wc_id ? `${pr.channel === 'web_pharma' ? 'WP' : 'WD'}-${pr.wc_id}` : pr.id)).trim();
     const summaryTxt = String(pr.short_desc || pr.insight_hook || '').replace(/\s+/g, ' ').trim();
     const thumbHtml = pr.thumb_url
-      ? `<img src="${esc(pr.thumb_url)}" alt="" loading="lazy" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1px solid var(--border);background:#121418;flex-shrink:0;">`
+      ? `<img src="${esc(pr.thumb_url)}" alt="" loading="lazy" decoding="async" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1px solid var(--border);background:#121418;flex-shrink:0;">`
       : `<div style="width:44px;height:44px;border-radius:8px;border:1px solid var(--border);background:#1b1d24;display:flex;align-items:center;justify-content:center;color:var(--text-dim);flex-shrink:0;"><i data-lucide="package" style="width:17px;height:17px;"></i></div>`;
     const stMeta = OPS_PROD_STATUS_META[pr.status] || { label: pr.status, cls: '' };
 
@@ -654,6 +654,14 @@ function _buildOpsProductsRowsHtml(list) {
   return rowsHtml + moreRow;
 }
 
+let _OPS_SEARCH_TIMER = 0;
+window.debouncedOpsProductsSearch = val => {
+  OPS_FILTERS.q = val;
+  OPS_PROD_PAGE_LIMIT = 80;
+  clearTimeout(_OPS_SEARCH_TIMER);
+  _OPS_SEARCH_TIMER = setTimeout(() => refreshOpsProductsTableInPlace(), 110);
+};
+
 window.refreshOpsProductsTableInPlace = () => {
   const filtered = _filterOpsProductsList();
   const tbody = $('opsProductsRowsMount');
@@ -677,7 +685,7 @@ function buildOpsProductsHtml() {
   return `
     <div class="filter-bar" style="flex-wrap:wrap;gap:8px;">
       <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:240px;">
-        <input id="opsProdSearchInput" class="filter-select" style="flex:1;min-width:220px;" placeholder="🔍 Tìm theo Mã SP (WD-3638, WP-...), tên thuốc, hoạt chất, danh mục..." value="${esc(OPS_FILTERS.q || '')}" oninput="OPS_FILTERS.q=this.value;OPS_PROD_PAGE_LIMIT=80;refreshOpsProductsTableInPlace();">
+        <input id="opsProdSearchInput" class="filter-select" style="flex:1;min-width:220px;" placeholder="🔍 Tìm theo Mã SP (WD-3638, WP-...), tên thuốc, hoạt chất, danh mục..." value="${esc(OPS_FILTERS.q || '')}" oninput="debouncedOpsProductsSearch(this.value)">
         <span id="opsProductsResultBadge" style="font-size:11.5px;color:var(--text-dim);white-space:nowrap;">Hiển thị ${Math.min(list.length, OPS_PROD_PAGE_LIMIT)}/${list.length} SP</span>
       </div>
       <div class="filter-controls" style="display:flex;gap:6px;flex-wrap:wrap;">
