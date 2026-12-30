@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '18.4';
+    const HUB_CLIENT_UI_BUILD = '18.5';
     window.triggerAppleSpatialTransition = () => {
       const m = $('dbViewMount');
       if (!m) return;
@@ -9373,7 +9373,7 @@ const $ = id => document.getElementById(id);
     //  Threads Multi-Tier Connected Timeline, Instagram Swipeable Carousel)
     // =========================================================================
     const MOB_SIM_STATE = {
-      theme: (typeof localStorage !== 'undefined' && localStorage.getItem('ch_msim_theme')) || 'light',
+      theme: 'light',
       studioRightMode: 'phone', // 'phone' | 'desktop' | 'files'
       modalDevice: 'mobile', // 'mobile' | 'desktop'
       composerDevice: 'mobile', // 'mobile' | 'desktop'
@@ -9381,6 +9381,7 @@ const $ = id => document.getElementById(id);
       expanded: {},
       slideIdx: {},
       presetOverride: {},
+      mediaRatios: {},
       modalPostId: '',
       modalListIds: [],
     };
@@ -9388,6 +9389,7 @@ const $ = id => document.getElementById(id);
     const _FB_MOBILE_PRESETS = {
       '1V': { label: '1V · Dọc 4:5', cells: 1 },
       '1S': { label: '1S · Vuông 1:1', cells: 1 },
+      '1L': { label: '1L · Ngang', cells: 1 },
       '2A': { label: '2A · 2 Cột dọc', cells: 2 },
       '2H': { label: '2H · 2 Tầng ngang', cells: 2 },
       '3B': { label: '3B · 1 Dọc + 2 Vuông', cells: 3 },
@@ -9395,6 +9397,32 @@ const $ = id => document.getElementById(id);
       '4A': { label: '4A · Lưới 2×2', cells: 4 },
       '4C': { label: '4C · 1 Dọc + 3 Phải', cells: 4 },
       'REELS': { label: '🎬 Reels 9:16', cells: 1 },
+    };
+
+    function _fbPresetFromCountAndRatio(cnt, ratio) {
+      if (cnt <= 0) return 'NONE';
+      const r = Number(ratio || 0);
+      if (cnt === 1) {
+        if (r >= 1.2) return '1L';
+        if (r >= 0.92) return '1S';
+        return '1V';
+      }
+      if (cnt === 2) return (r >= 1.12) ? '2H' : '2A';
+      if (cnt === 3) return (r >= 1.12) ? '3T' : '3B';
+      return (r > 0 && r < 0.86) ? '4C' : '4A';
+    }
+
+    window.onSimFbImgLoaded = (imgEl, totalMediaCount) => {
+      if (!imgEl || !imgEl.naturalWidth || !imgEl.naturalHeight) return;
+      const r = imgEl.naturalWidth / imgEl.naturalHeight;
+      const srcKey = imgEl.getAttribute('src') || '';
+      if (srcKey) MOB_SIM_STATE.mediaRatios[srcKey] = r;
+      const gridEl = imgEl.closest('.msim-fb-grid');
+      if (!gridEl) return;
+      const ideal = _fbPresetFromCountAndRatio(Number(totalMediaCount || 1), r);
+      if (ideal && ideal !== 'NONE') {
+        gridEl.className = `msim-fb-grid preset-${ideal}`;
+      }
     };
 
     function _resolveSimMediaItems(mediaArr, fallbackImagePath = '') {
@@ -9408,10 +9436,17 @@ const $ = id => document.getElementById(id);
         if (!src || seen.has(src)) return;
         seen.add(src);
         const isVid = m.type === 'video' || /\.(mp4|mov|webm|m4v)(\?|$)/i.test(play || m.filename || '');
+        const w = Number(m.width || 0);
+        const h = Number(m.height || 0);
+        if (w > 0 && h > 0) {
+          MOB_SIM_STATE.mediaRatios[thumb || play] = w / h;
+          MOB_SIM_STATE.mediaRatios[play || thumb] = w / h;
+        }
         out.push({
           thumb: thumb || play,
           play: play || thumb,
           isVid,
+          ratio: (w > 0 && h > 0) ? (w / h) : (MOB_SIM_STATE.mediaRatios[thumb || play] || MOB_SIM_STATE.mediaRatios[play || thumb] || 0),
           filename: String(m.filename || m.name || m.eagle_id || 'Media'),
           duration: _fmtDuration(m.duration),
           eagleLink: m.eagle_link || (m.eagle_id ? `eagle://item/${m.eagle_id}` : ''),
@@ -9433,24 +9468,27 @@ const $ = id => document.getElementById(id);
       return out;
     }
 
-    function _inferMobileLayoutPreset(plat, postFormat, pm, mediaItems, overridePreset = '') {
-      const ov = String(overridePreset || '').trim().toUpperCase();
-      if (ov && _FB_MOBILE_PRESETS[ov]) return ov;
+    function _inferMobileLayoutPreset(plat, postFormat, pm, mediaItems) {
       if (plat === 'tiktok') return 'REELS';
-      const saved = String((pm && pm.layout_preset) || '').trim().toUpperCase();
-      if (saved && _FB_MOBILE_PRESETS[saved]) return saved;
+      if (!mediaItems.length) {
+        return postFormat === 'video_reels' && plat === 'fb' && !(pm && pm.as_feed_video) ? 'REELS' : 'NONE';
+      }
       if (postFormat === 'video_reels' || (mediaItems.length === 1 && mediaItems[0].isVid)) {
         if (plat === 'fb') return (pm && pm.as_feed_video) ? '1V' : 'REELS';
       }
-      const firstFn = String(mediaItems[0]?.filename || '');
-      const fnMatch = firstFn.match(/(?:^|[_\-\s])(1V|1S|2A|2H|3B|3T|4A|4C)(?:[_\-\s.]|$)/i);
-      if (fnMatch) return fnMatch[1].toUpperCase();
+      const firstM = mediaItems[0] || {};
+      const firstFn = String(firstM.filename || '');
+      const fnMatch = firstFn.match(/(?:^|[_\-\s])(1V|1S|1L|2A|2H|3B|3T|4A|4C)(?:[_\-\s.]|$)/i);
+      if (fnMatch) {
+        const matched = fnMatch[1].toUpperCase();
+        if ((_FB_MOBILE_PRESETS[matched]?.cells || 1) === Math.min(mediaItems.length, 4)) return matched;
+      }
+      const knownRatio = firstM.ratio || MOB_SIM_STATE.mediaRatios[firstM.thumb] || MOB_SIM_STATE.mediaRatios[firstM.play] || 0;
+      if (knownRatio > 0) {
+        return _fbPresetFromCountAndRatio(mediaItems.length, knownRatio);
+      }
       if (mediaItems.length === 1 && /1080x1080|1x1|square/i.test(firstFn)) return '1S';
-      if (!mediaItems.length) return 'NONE';
-      if (mediaItems.length === 1) return '1V';
-      if (mediaItems.length === 2) return '2A';
-      if (mediaItems.length === 3) return '3B';
-      return '4A';
+      return _fbPresetFromCountAndRatio(mediaItems.length, 0);
     }
 
     function _computeMobileFold(rawText, maxChars = 125, maxLines = 3) {
@@ -9503,15 +9541,8 @@ const $ = id => document.getElementById(id);
       `;
     }
 
-    function _renderSimMediaCellHtml(item, extraCount = 0, slotIdx = 0, isDark = false) {
-      if (!item) {
-        return `
-          <div class="msim-fb-cell" style="cursor:default;display:flex;flex-direction:column;align-items:center;justify-content:center;background:${isDark ? '#2a2d36' : '#e4e6eb'};color:${isDark ? '#9ca3af' : '#65676b'};font-size:11px;font-weight:600;gap:3px;">
-            <span>🖼️ Ô ảnh #${slotIdx + 1}</span>
-            <span style="font-size:9.5px;opacity:0.75;">Chờ gắn file</span>
-          </div>
-        `;
-      }
+    function _renderSimMediaCellHtml(item, extraCount = 0, slotIdx = 0, isDark = false, totalMediaCount = 1) {
+      if (!item) return '';
       if (item.isVid) {
         return `
           <div class="msim-fb-cell" onclick="event.stopPropagation()">
@@ -9520,9 +9551,10 @@ const $ = id => document.getElementById(id);
           </div>
         `;
       }
+      const onLoadAttr = slotIdx === 0 ? `onload="onSimFbImgLoaded(this, ${Number(totalMediaCount || 1)})"` : '';
       return `
         <div class="msim-fb-cell" onclick="event.stopPropagation(); openMediaLightbox('${esc(item.play)}', '${esc(item.filename)}')" title="Bấm để phóng to ảnh gốc">
-          <img src="${esc(item.thumb || item.play)}" alt="${esc(item.filename)}" loading="lazy"
+          <img src="${esc(item.thumb || item.play)}" alt="${esc(item.filename)}" loading="lazy" ${onLoadAttr}
             onerror="this.style.display='none'; if(this.nextElementSibling) this.nextElementSibling.style.display='flex';">
           <div style="display:none;width:100%;height:100%;align-items:center;justify-content:center;flex-direction:column;padding:10px;text-align:center;font-size:10.5px;color:#94a3b8;background:#141824;">
             <span>🦅 ${esc(_compactChannelName(item.filename, 22))}</span>
@@ -9548,58 +9580,12 @@ const $ = id => document.getElementById(id);
       const videoScript = String(pm.video_script || '').trim();
       const topicTag = String(pm.topic_tag || '').trim().replace(/^#/, '');
       const mediaItems = _resolveSimMediaItems(spec.media || [], spec.imagePath || '');
-      const overridePreset = MOB_SIM_STATE.presetOverride[ctxKey] || '';
-      const preset = _inferMobileLayoutPreset(plat, postFormat, pm, mediaItems, overridePreset);
+      const preset = _inferMobileLayoutPreset(plat, postFormat, pm, mediaItems);
       const isImmersive = plat === 'tiktok' || (plat === 'fb' && preset === 'REELS');
-      const isDark = MOB_SIM_STATE.theme === 'dark';
+      const isDark = false;
       const isExpanded = Boolean(MOB_SIM_STATE.expanded[ctxKey]);
       const initials = _avatarInitials(channelName);
-
-      // Build top Simulator Toolbar (Theme switcher + FB Layout Presets + Reach warnings)
-      let presetPillsHtml = '';
-      if (plat === 'fb') {
-        const cnt = mediaItems.length;
-        let codes = cnt <= 1 ? ['1V', '1S', 'REELS'] : (cnt === 2 ? ['2A', '2H', '1V'] : (cnt === 3 ? ['3B', '3T', '2A'] : ['4A', '4C', '3B']));
-        if (preset !== 'NONE' && !codes.includes(preset)) codes = [preset, ...codes];
-        presetPillsHtml = `
-          <div class="msim-toolbar-row">
-            <span style="font-size:10.8px;color:#94a3b8;font-weight:600;">Bố cục ảnh FB:</span>
-            <div class="msim-preset-rail">
-              ${codes.map(code => {
-                const meta = _FB_MOBILE_PRESETS[code] || { label: code };
-                return `<button type="button" class="msim-pill-btn ${preset === code ? 'active' : ''}" onclick="setMobileSimPreset('${esc(ctxKey)}', '${esc(code)}')">${esc(meta.label)}</button>`;
-              }).join('')}
-            </div>
-          </div>
-        `;
-      }
-
-      const platTitle = isImmersive
-        ? (plat === 'tiktok' ? '🎵 TikTok 9:16' : '🎬 Facebook Reels 9:16')
-        : (plat === 'threads'
-            ? `🧵 Threads Mobile (${1 + (Array.isArray(pm.thread_parts) ? pm.thread_parts.length : 0)} tầng)`
-            : (plat === 'ig'
-                ? `📸 Instagram Mobile (${Math.max(mediaItems.length, 1)} slide)`
-                : `📘 Facebook Mobile${preset !== 'NONE' ? ` · ${(_FB_MOBILE_PRESETS[preset] || {}).label || preset}` : ''}`));
-
-      const rightControlsHtml = isImmersive
-        ? `<button type="button" class="msim-pill-btn ${MOB_SIM_STATE.showSafeScript ? 'active' : ''}" onclick="toggleMobileSimSafeScript()" data-tip="Ẩn/hiện khung chữ Hook 0-3s trên màn hình dọc">📝 Chữ 0-3s</button>`
-        : `
-          <div style="display:inline-flex;gap:3px;">
-            <button type="button" class="msim-pill-btn ${!isDark ? 'active' : ''}" onclick="setMobileSimTheme('light')">☀️ Sáng</button>
-            <button type="button" class="msim-pill-btn ${isDark ? 'active' : ''}" onclick="setMobileSimTheme('dark')">🌙 Tối</button>
-          </div>
-        `;
-
-      const toolbarHtml = `
-        <div class="msim-toolbar">
-          <div class="msim-toolbar-row">
-            <span style="font-size:11.5px;font-weight:700;color:#cbd5e1;">${platTitle}</span>
-            ${rightControlsHtml}
-          </div>
-          ${presetPillsHtml}
-        </div>
-      `;
+      const toolbarHtml = '';
 
       // -----------------------------------------------------------------------
       // MODE 1: TIKTOK & FACEBOOK REELS (IMMERSIVE 9:16 VERTICAL)
@@ -9873,13 +9859,13 @@ const $ = id => document.getElementById(id);
       const shownCap = (!fold.folded || isExpanded) ? fold.full : fold.head;
 
       let fbMediaHtml = '';
-      if (preset !== 'NONE' && (mediaItems.length > 0 || Boolean(overridePreset) || Boolean(pm.layout_preset))) {
-        const targetCells = (_FB_MOBILE_PRESETS[preset] || { cells: 1 }).cells;
+      if (preset !== 'NONE' && mediaItems.length > 0) {
+        const targetCells = Math.min(mediaItems.length, (_FB_MOBILE_PRESETS[preset] || { cells: 1 }).cells);
         const cells = [];
         for (let i = 0; i < targetCells; i += 1) {
           const item = mediaItems[i] || null;
           const extra = (i === targetCells - 1 && mediaItems.length > targetCells) ? (mediaItems.length - targetCells) : 0;
-          cells.push(_renderSimMediaCellHtml(item, extra, i, isDark));
+          cells.push(_renderSimMediaCellHtml(item, extra, i, isDark, mediaItems.length));
         }
         fbMediaHtml = `<div class="msim-fb-grid preset-${esc(preset)}">${cells.join('')}</div>`;
       } else if (!caption.trim()) {
@@ -10012,50 +9998,12 @@ const $ = id => document.getElementById(id);
       const mediaItems = _resolveSimMediaItems(spec.media || [], spec.imagePath || '').map((it, idx) => (
         idx === 0 && it.isVid && customThumb ? { ...it, thumb: customThumb } : it
       ));
-      const overridePreset = MOB_SIM_STATE.presetOverride[ctxKey] || '';
-      const preset = _inferMobileLayoutPreset(plat, postFormat, pm, mediaItems, overridePreset);
+      const preset = _inferMobileLayoutPreset(plat, postFormat, pm, mediaItems);
       const isImmersive = plat === 'tiktok' || (plat === 'fb' && preset === 'REELS' && !pm.as_feed_video);
-      const isDark = MOB_SIM_STATE.theme === 'dark';
+      const isDark = false;
       const isExpanded = Boolean(MOB_SIM_STATE.expanded[ctxKey]);
       const initials = _avatarInitials(channelName);
-
-      let presetPillsHtml = '';
-      if (plat === 'fb') {
-        const cnt = mediaItems.length;
-        let codes = cnt <= 1 ? ['1V', '1S', 'REELS'] : (cnt === 2 ? ['2A', '2H', '1V'] : (cnt === 3 ? ['3B', '3T', '2A'] : ['4A', '4C', '3B']));
-        if (preset !== 'NONE' && !codes.includes(preset)) codes = [preset, ...codes];
-        presetPillsHtml = `
-          <div class="msim-toolbar-row">
-            <span style="font-size:10.8px;color:#94a3b8;font-weight:600;">Bố cục FB Web:</span>
-            <div class="msim-preset-rail">
-              ${codes.map(code => {
-                const meta = _FB_MOBILE_PRESETS[code] || { label: code };
-                return `<button type="button" class="msim-pill-btn ${preset === code ? 'active' : ''}" onclick="setMobileSimPreset('${esc(ctxKey)}', '${esc(code)}')">${esc(meta.label)}</button>`;
-              }).join('')}
-            </div>
-          </div>
-        `;
-      }
-
-      const platDeskLabel = isImmersive
-        ? (plat === 'tiktok' ? '💻 TikTok Web Desktop' : '💻 Facebook Reels Web (Máy tính)')
-        : (plat === 'threads'
-            ? '💻 Threads.net Desktop'
-            : (plat === 'ig' ? '💻 Instagram Web Desktop' : '💻 Facebook Web (Máy tính)'));
-
-      const toolbarHtml = `
-        <div class="msim-toolbar" style="max-width:660px;">
-          <div class="msim-toolbar-row">
-            <span style="font-size:11.5px;font-weight:700;color:#cbd5e1;">${platDeskLabel}</span>
-            <div style="display:inline-flex;gap:4px;">
-              ${isImmersive ? `<button type="button" class="msim-pill-btn ${MOB_SIM_STATE.showSafeScript ? 'active' : ''}" onclick="toggleMobileSimSafeScript()">📝 Chữ 0-3s</button>` : ''}
-              <button type="button" class="msim-pill-btn ${!isDark ? 'active' : ''}" onclick="setMobileSimTheme('light')">☀️ Sáng</button>
-              <button type="button" class="msim-pill-btn ${isDark ? 'active' : ''}" onclick="setMobileSimTheme('dark')">🌙 Tối</button>
-            </div>
-          </div>
-          ${presetPillsHtml}
-        </div>
-      `;
+      const toolbarHtml = '';
 
       const browserUrl = plat === 'tiktok'
         ? `tiktok.com/@${cleanHandle}/video`
@@ -10247,13 +10195,13 @@ const $ = id => document.getElementById(id);
           </div>
           ${title ? `<div style="padding:9px 16px;background:${isDark ? '#2d2f31' : '#f7f8fa'};border-bottom:1px solid ${isDark ? '#3a3b3c' : '#e4e6eb'};font-size:13.5px;font-weight:700;color:${fgMain};">${esc(title)}</div>` : ''}
         `;
-      } else if (preset !== 'NONE' && (mediaItems.length > 0 || Boolean(overridePreset) || Boolean(pm.layout_preset))) {
-        const targetCells = (_FB_MOBILE_PRESETS[preset] || { cells: 1 }).cells;
+      } else if (preset !== 'NONE' && mediaItems.length > 0) {
+        const targetCells = Math.min(mediaItems.length, (_FB_MOBILE_PRESETS[preset] || { cells: 1 }).cells);
         const cells = [];
         for (let i = 0; i < targetCells; i += 1) {
           const item = mediaItems[i] || null;
           const extra = (i === targetCells - 1 && mediaItems.length > targetCells) ? (mediaItems.length - targetCells) : 0;
-          cells.push(_renderSimMediaCellHtml(item, extra, i, isDark));
+          cells.push(_renderSimMediaCellHtml(item, extra, i, isDark, mediaItems.length));
         }
         deskMediaHtml = `<div class="msim-fb-grid preset-${esc(preset)}">${cells.join('')}</div>`;
       } else if (!caption.trim()) {
@@ -10636,12 +10584,18 @@ const $ = id => document.getElementById(id);
     };
 
     window.approveFromMobileModal = async (postId) => {
+      const p = (STATE.all_posts || STATE.posts || []).find(x => x.id === postId);
+      if (p && typeof isPostScheduleOverdue === 'function' && isPostScheduleOverdue(p)) {
+        closeMobilePreviewModal();
+        openQuickScheduleModal(postId, true, null);
+        return;
+      }
       try {
         await req(`/api/posts/${encodeURIComponent(postId)}`, {
           method: 'PATCH',
           body: JSON.stringify({ status: 'approved' }),
         });
-        toast('✅ Đã duyệt bài ngay từ màn hình Giả lập Điện thoại!');
+        toast('✅ Đã duyệt bài chờ đăng đúng lịch!');
         await loadData();
         if (ACTIVE_DOC_ID === postId && $('docStatus')) {
           $('docStatus').value = 'approved';
