@@ -156,10 +156,10 @@ let OPS_FILTERS = { type: '', status: '', channel: '', prodStatus: '', category:
 let OPS_PROD_PAGE_LIMIT = 80;
 
 const OPS_TYPE_META = {
-  ads: { label: '📣 Chạy Ads', cls: 'pillar-promo' },
-  traffic: { label: '🚀 Bơm Traffic', cls: 'fb' },
-  seeding: { label: '💬 Seeding BL', cls: 'pillar-lifestyle' },
-  ads_seeding: { label: '🔥 Ads + Seeding', cls: 'pillar-trend' },
+  ads: { label: 'Chạy Ads', cls: 'pillar-promo' },
+  traffic: { label: 'Bơm Traffic', cls: 'fb' },
+  seeding: { label: 'Seeding BL', cls: 'pillar-lifestyle' },
+  ads_seeding: { label: 'Ads + Seeding', cls: 'pillar-trend' },
 };
 
 const OPS_STATUS_META = {
@@ -177,11 +177,11 @@ const OPS_CHANNEL_META = {
 };
 
 const OPS_PROD_STATUS_META = {
-  content_writing: { label: '✍️ Content đang viết', cls: 'status-draft' },
-  waiting_it: { label: '📥 Chờ IT đăng', cls: 'status-review' },
-  it_processing: { label: '⚙️ IT đang lên', cls: 'fb' },
-  published: { label: '✅ Đã lên sàn', cls: 'status-approved' },
-  issue: { label: '⚠️ Thiếu TT / Lỗi', cls: 'prio-high' },
+  content_writing: { label: 'Content đang viết', cls: 'status-draft' },
+  waiting_it: { label: 'Chờ IT đăng', cls: 'status-review' },
+  it_processing: { label: 'IT đang lên', cls: 'fb' },
+  published: { label: 'Đã lên sàn', cls: 'status-approved' },
+  issue: { label: 'Thiếu TT / Lỗi', cls: 'prio-high' },
 };
 
 let _OPS_INFLIGHT = null;
@@ -338,33 +338,33 @@ function buildOpsAdsFbHtml() {
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:8px 12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:10px;">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1;min-width:240px;">
         <button type="button" class="btn-notion ${!isTool ? 'primary' : ''}" style="font-size:12px;padding:5px 11px;" onclick="ADS_FB_VIEW_MODE='notes';renderOperationHubView(true);">
-          📝 Ghi chú Ads (<span id="opsAdsNotesCountChip">${notesCount}</span>)
+          <i data-lucide="file-text" style="width:13.5px;height:13.5px;"></i> Ghi chú Ads (<span id="opsAdsNotesCountChip">${notesCount}</span>)
         </button>
         <button type="button" class="btn-notion ${isTool ? 'primary' : ''}" style="font-size:12px;padding:5px 11px;" onclick="ADS_FB_VIEW_MODE='tool';renderOperationHubView(true);">
-          🚀 Giao diện Tool Ads
+          <i data-lucide="sliders-horizontal" style="width:13.5px;height:13.5px;"></i> Giao diện Tool Ads
         </button>
         ${!isTool ? `
-          <input class="filter-select" style="min-width:210px;flex:1;max-width:340px;" placeholder="🔍 Tìm ghi chú, quy tắc, nhật ký camp..." oninput="if(typeof setOpsAdsNotesFilter==='function')setOpsAdsNotesFilter(this.value, null)">
+          <input class="filter-select" style="min-width:210px;flex:1;max-width:340px;" placeholder="Tìm ghi chú, quy tắc, nhật ký camp..." oninput="if(typeof setOpsAdsNotesFilter==='function')setOpsAdsNotesFilter(this.value, null)">
           <select class="filter-select" onchange="if(typeof setOpsAdsNotesFilter==='function')setOpsAdsNotesFilter(null, this.value)">
             <option value="">Mọi phân loại</option>
-            <option value="note">📝 Ghi chú</option>
-            <option value="structure">📐 Cấu trúc</option>
-            <option value="checklist">☑️ Checklist</option>
-            <option value="sop">📘 Quy trình / SOP</option>
+            <option value="note">Ghi chú</option>
+            <option value="structure">Cấu trúc</option>
+            <option value="checklist">Checklist</option>
+            <option value="sop">Quy trình / SOP</option>
           </select>
         ` : (ADS_BOARD_EDIT_URL ? `
-          <input id="adsToolUrlInput" style="background:#0d0f16;border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-size:12px;width:220px;" value="${esc(toolUrl)}">
+          <input id="adsToolUrlInput" style="background:#14161b;border:1px solid var(--border);border-radius:6px;color:var(--text);padding:4px 8px;font-size:12px;width:220px;" value="${esc(toolUrl)}">
           <button type="button" class="btn-notion primary" style="padding:4px 9px;font-size:11.5px;" onclick="saveAdsToolBaseUrl(document.getElementById('adsToolUrlInput').value)">Lưu</button>
           <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11.5px;" onclick="toggleAdsUrlEditor()">Hủy</button>
         ` : `
-          <span class="pill" style="font-size:10.5px;background:rgba(59,130,246,0.14);color:#93c5fd;border:1px solid rgba(59,130,246,0.3);">${esc(toolUrl)}</span>
-          <button type="button" class="btn-notion" style="padding:3px 7px;font-size:11px;color:var(--text-dim);" onclick="toggleAdsUrlEditor()" title="Chỉnh IP/URL Tool Ads">✏️</button>
+          <span class="pill" style="font-size:10.5px;background:rgba(10,132,255,0.12);color:#93c5fd;border:1px solid rgba(10,132,255,0.28);">${esc(toolUrl)}</span>
+          <button type="button" class="btn-notion" style="padding:4px 7px;font-size:11px;color:var(--text-dim);" onclick="toggleAdsUrlEditor()" title="Chỉnh IP/URL Tool Ads"><i data-lucide="settings-2" style="width:12.5px;height:12.5px;"></i></button>
         `)}
       </div>
       <div style="display:flex;align-items:center;gap:6px;">
         ${isTool ? `
-          <button type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="const f=$('adsToolIframe');if(f)f.src='/ext-tool/ads/?_t='+Date.now()">🔄 Tải lại</button>
-          <a href="${esc(toolUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:11.5px;padding:4px 11px;">🚀 Mở tab riêng ↗</a>
+          <button type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="const f=$('adsToolIframe');if(f)f.src='/ext-tool/ads/?_t='+Date.now()"><i data-lucide="rotate-cw" style="width:12.5px;height:12.5px;"></i> Tải lại</button>
+          <a href="${esc(toolUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:11.5px;padding:4px 11px;"><i data-lucide="external-link" style="width:12.5px;height:12.5px;"></i> Mở tab riêng</a>
         ` : `
           <button type="button" class="btn-notion primary" style="padding:5px 12px;font-size:12px;" onclick="createWorkspaceNote('ops_ads')">
             <i data-lucide="plus"></i> Tạo ghi chú mới
@@ -405,16 +405,16 @@ function buildOpsHandoffHtml(pMap) {
       <div class="filter-controls">
         <select class="filter-select" onchange="OPS_FILTERS.type=this.value;renderOperationHubView();">
           <option value="">Mọi loại bàn giao</option>
-          <option value="ads" ${OPS_FILTERS.type === 'ads' ? 'selected' : ''}>📣 Chạy Ads</option>
-          <option value="traffic" ${OPS_FILTERS.type === 'traffic' ? 'selected' : ''}>🚀 Bơm Traffic</option>
-          <option value="seeding" ${OPS_FILTERS.type === 'seeding' ? 'selected' : ''}>💬 Seeding BL</option>
-          <option value="ads_seeding" ${OPS_FILTERS.type === 'ads_seeding' ? 'selected' : ''}>🔥 Ads + Seeding</option>
+          <option value="ads" ${OPS_FILTERS.type === 'ads' ? 'selected' : ''}>Chạy Ads</option>
+          <option value="traffic" ${OPS_FILTERS.type === 'traffic' ? 'selected' : ''}>Bơm Traffic</option>
+          <option value="seeding" ${OPS_FILTERS.type === 'seeding' ? 'selected' : ''}>Seeding BL</option>
+          <option value="ads_seeding" ${OPS_FILTERS.type === 'ads_seeding' ? 'selected' : ''}>Ads + Seeding</option>
         </select>
         <select class="filter-select" onchange="OPS_FILTERS.status=this.value;renderOperationHubView();">
           <option value="">Mọi trạng thái</option>
-          <option value="pending" ${OPS_FILTERS.status === 'pending' ? 'selected' : ''}>⏳ Chờ nhận</option>
-          <option value="running" ${OPS_FILTERS.status === 'running' ? 'selected' : ''}>⚡ Đang chạy</option>
-          <option value="done" ${OPS_FILTERS.status === 'done' ? 'selected' : ''}>✅ Hoàn tất</option>
+          <option value="pending" ${OPS_FILTERS.status === 'pending' ? 'selected' : ''}>Chờ nhận</option>
+          <option value="running" ${OPS_FILTERS.status === 'running' ? 'selected' : ''}>Đang chạy</option>
+          <option value="done" ${OPS_FILTERS.status === 'done' ? 'selected' : ''}>Hoàn tất</option>
         </select>
       </div>
     </div>
@@ -438,7 +438,7 @@ function buildOpsHandoffHtml(pMap) {
             const curSt = p.ops_status || 'pending';
             const thumb = p.image_path
               ? `<img src="${resolveMediaUrl(p.image_path)}" class="table-thumb" alt="" onclick="event.stopPropagation();window.open('${resolveMediaUrl(p.image_path)}','_blank')">`
-              : `<span style="font-size:16px;">📄</span>`;
+              : `<span style="width:36px;height:36px;border-radius:8px;background:#1d2027;border:1px solid var(--border);display:inline-flex;align-items:center;justify-content:center;color:var(--text-dim);flex-shrink:0;"><i data-lucide="file-text" style="width:15px;height:15px;"></i></span>`;
             return `
               <tr>
                 <td>
@@ -447,7 +447,7 @@ function buildOpsHandoffHtml(pMap) {
                     <div style="min-width:0;">
                       <div style="font-weight:600;color:var(--text);">${esc(p.title || 'Chưa có tiêu đề')}</div>
                       <div style="font-size:11px;color:var(--text-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:290px;">${esc((p.caption || '').slice(0, 90))}</div>
-                      ${p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" style="font-size:10.5px;color:#60a5fa;text-decoration:none;">🔗 Mở link bài gốc ↗</a>` : ''}
+                      ${p.post_url ? `<a href="${esc(p.post_url)}" target="_blank" style="font-size:10.5px;color:#60a5fa;text-decoration:none;display:inline-flex;align-items:center;gap:3px;"><i data-lucide="external-link" style="width:10.5px;height:10.5px;"></i> Mở bài gốc</a>` : ''}
                     </div>
                   </div>
                 </td>
@@ -458,9 +458,9 @@ function buildOpsHandoffHtml(pMap) {
                 <td><span class="pill ${tMeta.cls}" style="font-size:11px;">${tMeta.label}</span></td>
                 <td>
                   <select class="filter-select" style="padding:4px 8px;font-size:11.5px;" onchange="updateOpsPostStatus('${p.id}', this.value)">
-                    <option value="pending" ${curSt === 'pending' ? 'selected' : ''}>⏳ Chờ nhận</option>
-                    <option value="running" ${curSt === 'running' ? 'selected' : ''}>⚡ Đang chạy / bơm</option>
-                    <option value="done" ${curSt === 'done' ? 'selected' : ''}>✅ Hoàn tất</option>
+                    <option value="pending" ${curSt === 'pending' ? 'selected' : ''}>Chờ nhận</option>
+                    <option value="running" ${curSt === 'running' ? 'selected' : ''}>Đang chạy / bơm</option>
+                    <option value="done" ${curSt === 'done' ? 'selected' : ''}>Hoàn tất</option>
                   </select>
                 </td>
                 <td>
@@ -504,7 +504,9 @@ window.toggleKeywordToolFullscreen = () => {
   if (frame) {
     frame.style.height = KEYWORD_TOOL_FULLSCREEN ? 'calc(100vh - 58px)' : 'calc(100vh - 108px)';
   }
-  if (btn) btn.textContent = KEYWORD_TOOL_FULLSCREEN ? '◫ Thu gọn' : '⛶ Toàn màn hình';
+  if (btn) btn.innerHTML = KEYWORD_TOOL_FULLSCREEN
+    ? '<i data-lucide="minimize-2" style="width:12.5px;height:12.5px;"></i> Thu gọn'
+    : '<i data-lucide="maximize-2" style="width:12.5px;height:12.5px;"></i> Toàn màn hình';
 };
 
 function buildOpsKeywordToolHtml() {
@@ -514,15 +516,16 @@ function buildOpsKeywordToolHtml() {
   return `
     <div id="kwToolWrap" style="display:flex;flex-direction:column;gap:8px;width:100%;">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:6px 12px;background:var(--bg-surface);border:1px solid var(--border);border-radius:9px;">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-          <strong style="font-size:13px;color:var(--text);">🔑 Tool Từ Khóa Shopee (Scraping Tool Keyword - Pro)</strong>
-          <span class="pill" style="font-size:10px;background:rgba(16,185,129,0.16);color:#6ee7b7;border:1px solid rgba(16,185,129,0.35);">● Live từ shopeepc:8080</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <i data-lucide="search-code" style="width:15px;height:15px;color:#409cff;"></i>
+          <strong style="font-size:13px;color:var(--text);">Tool Từ Khóa Shopee (Scraping Tool Keyword - Pro)</strong>
+          <span class="pill" style="font-size:10px;background:rgba(16,185,129,0.14);color:#6ee7b7;border:1px solid rgba(16,185,129,0.3);">● Live từ shopeepc:8080</span>
         </div>
         <div style="display:flex;align-items:center;gap:6px;">
-          <button id="kwToolFsBtn" type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="toggleKeywordToolFullscreen()">⛶ Toàn màn hình</button>
-          <button type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="const f=$('kwToolIframe');if(f)f.src='/ext-tool/keyword/?_t='+Date.now()">🔄 Tải lại</button>
+          <button id="kwToolFsBtn" type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="toggleKeywordToolFullscreen()"><i data-lucide="maximize-2" style="width:12.5px;height:12.5px;"></i> Toàn màn hình</button>
+          <button type="button" class="btn-notion" style="font-size:11.5px;padding:4px 10px;" onclick="const f=$('kwToolIframe');if(f)f.src='/ext-tool/keyword/?_t='+Date.now()"><i data-lucide="rotate-cw" style="width:12.5px;height:12.5px;"></i> Tải lại</button>
           <a href="${esc(lanUrl)}" target="_blank" rel="noopener" class="btn-notion primary" style="text-decoration:none;font-size:11.5px;padding:4px 11px;">
-            🚀 Mở tab riêng ↗
+            <i data-lucide="external-link" style="width:12.5px;height:12.5px;"></i> Mở tab riêng
           </a>
         </div>
       </div>
@@ -588,8 +591,8 @@ function _buildOpsProductsRowsHtml(list) {
     const codeTxt = String(pr.ref_code || (pr.wc_id ? `${pr.channel === 'web_pharma' ? 'WP' : 'WD'}-${pr.wc_id}` : pr.id)).trim();
     const summaryTxt = String(pr.short_desc || pr.insight_hook || '').replace(/\s+/g, ' ').trim();
     const thumbHtml = pr.thumb_url
-      ? `<img src="${esc(pr.thumb_url)}" alt="" loading="lazy" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1px solid var(--border);background:#0c0f17;flex-shrink:0;">`
-      : `<div style="width:44px;height:44px;border-radius:8px;border:1px solid var(--border);background:#121520;display:flex;align-items:center;justify-content:center;font-size:17px;flex-shrink:0;">💊</div>`;
+      ? `<img src="${esc(pr.thumb_url)}" alt="" loading="lazy" style="width:44px;height:44px;border-radius:8px;object-fit:cover;border:1px solid var(--border);background:#121418;flex-shrink:0;">`
+      : `<div style="width:44px;height:44px;border-radius:8px;border:1px solid var(--border);background:#1b1d24;display:flex;align-items:center;justify-content:center;color:var(--text-dim);flex-shrink:0;"><i data-lucide="package" style="width:17px;height:17px;"></i></div>`;
     const stMeta = OPS_PROD_STATUS_META[pr.status] || { label: pr.status, cls: '' };
 
     return `

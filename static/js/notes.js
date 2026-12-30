@@ -9,7 +9,7 @@
     let NOTE_VIEW_MODE = 'read'; // 'read' | 'edit'
     let NOTES_FILTER_Q = '';
     let NOTES_FILTER_CAT = '';
-    const NOTE_CAT_LABELS = { note: '📝 Ghi chú', structure: '📐 Cấu trúc', checklist: '☑️ Checklist', sop: '📘 Quy trình / SOP' };
+    const NOTE_CAT_LABELS = { note: 'Ghi chú', structure: 'Cấu trúc', checklist: 'Checklist', sop: 'Quy trình / SOP' };
 
     function _renderNoteMarkdown(rawText) {
       const lines = String(rawText || '').replace(/\r/g, '').split('\n');
@@ -52,7 +52,7 @@
         }
         if (trimmed.startsWith('> ')) {
           closeLists(0);
-          html += `<div style="background:rgba(59,130,246,0.08);border-left:3px solid #3b82f6;padding:9px 12px;border-radius:0 8px 8px 0;margin:8px 0;color:#dbeafe;font-size:13px;line-height:1.65;">${inlineFmt(trimmed.slice(2))}</div>`;
+          html += `<div style="background:rgba(10,132,255,0.08);border:1px solid rgba(10,132,255,0.22);padding:9px 12px;border-radius:8px;margin:8px 0;color:#dbeafe;font-size:13px;line-height:1.65;">${inlineFmt(trimmed.slice(2))}</div>`;
           continue;
         }
         const liMatch = line.match(/^(\s*)([-+*])\s+(.+)$/);
@@ -70,7 +70,7 @@
         html += `<p style="margin:4px 0;color:#cbd5e1;font-size:13.3px;line-height:1.7;">${inlineFmt(trimmed)}</p>`;
       }
       closeLists(0);
-      return html || '<div style="color:var(--text-dim);font-size:13px;">Chưa có nội dung. Bấm <b>✏️ Sửa</b> để bắt đầu viết.</div>';
+      return html || '<div style="color:var(--text-dim);font-size:13px;">Chưa có nội dung. Bấm <b>Sửa</b> để bắt đầu viết.</div>';
     }
 
     let _NOTES_REQ_SEQ = 0;
@@ -181,11 +181,11 @@
       const active = NOTE_PEEK_OPEN ? (NOTES_CACHE.find(n => n.id === ACTIVE_NOTE_ID) || null) : null;
       const isOpsAds = NOTES_CTX.scope === 'ops_ads';
       const badgeLabel = NOTES_CTX.scope === 'personal'
-        ? '🔒 Riêng tư cá nhân'
-        : (isOpsAds ? '📝 Ghi chú Vận hành Ads' : '📁 Nội bộ Tiệm');
+        ? '<i data-lucide="lock" style="width:14px;height:14px;"></i> Riêng tư cá nhân'
+        : (isOpsAds ? '<i data-lucide="file-text" style="width:14px;height:14px;"></i> Ghi chú Vận hành Ads' : '<i data-lucide="folder" style="width:14px;height:14px;"></i> Nội bộ Tiệm');
       const footerShareLabel = NOTES_CTX.scope === 'personal'
-        ? '🔒 Chỉ duy nhất tài khoản của bạn thấy nội dung này'
-        : (isOpsAds ? '⚡ Ghi chú chung khu Vận hành Ads (Anti & đội ngũ đều đọc/sửa được)' : '👥 Chia sẻ cho nhân sự được phân quyền Tiệm này');
+        ? 'Chỉ duy nhất tài khoản của bạn thấy nội dung này'
+        : (isOpsAds ? 'Ghi chú chung khu Vận hành Ads (Anti & đội ngũ đều đọc/sửa được)' : 'Chia sẻ cho nhân sự được phân quyền Tiệm này');
       const qLow = (NOTES_FILTER_Q || '').trim().toLowerCase();
       const visibleNotes = NOTES_CACHE.filter(n => {
         if (NOTES_FILTER_CAT && n.category !== NOTES_FILTER_CAT) return false;
@@ -223,7 +223,7 @@
                   <tr style="cursor:pointer;" onclick="selectWorkspaceNote('${n.id}')">
                     <td>
                       <div style="display:flex;align-items:center;gap:7px;">
-                        <span style="font-size:14px;">${n.is_pinned ? '📌' : '📄'}</span>
+                        <i data-lucide="${n.is_pinned ? 'pin' : 'file-text'}" style="width:14px;height:14px;color:${n.is_pinned ? '#409cff' : 'var(--text-dim)'};"></i>
                         <strong style="font-size:13.5px;color:#f8fafc;">${esc(n.title)}</strong>
                       </div>
                       <div style="font-size:11.5px;color:var(--text-dim);margin-top:3px;padding-left:21px;">${esc(_notePreviewSnippet(n.content) || 'Chưa có nội dung — bấm để viết...')}</div>
@@ -232,7 +232,7 @@
                     <td style="font-size:11.5px;color:var(--text-muted);">${esc((n.updated_at || '').slice(5, 16).replace('T', ' '))}</td>
                     <td style="text-align:right;" onclick="event.stopPropagation()">
                       <div style="display:inline-flex;gap:5px;">
-                        <button type="button" class="btn-notion primary" style="font-size:11px;padding:4px 9px;" onclick="selectWorkspaceNote('${n.id}')">📖 Mở</button>
+                        <button type="button" class="btn-notion primary" style="font-size:11px;padding:4px 9px;" onclick="selectWorkspaceNote('${n.id}')"><i data-lucide="arrow-up-right" style="width:12px;height:12px;"></i> Mở</button>
                         <button type="button" class="btn-notion danger" style="font-size:11px;padding:4px 8px;" onclick="deleteNoteById('${n.id}')"><i data-lucide="trash-2" style="width:12px;height:12px;"></i></button>
                       </div>
                     </td>
@@ -257,19 +257,19 @@
               ` : ''}
               <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border);padding-bottom:12px;flex-wrap:wrap;">
                 <div style="display:flex;align-items:center;gap:8px;">
-                  <div style="display:inline-flex;background:#131726;border:1px solid var(--border);border-radius:7px;padding:2px;">
-                    <button type="button" class="btn-notion ${NOTE_VIEW_MODE === 'read' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 11px;" onclick="setNoteViewMode('read')">📖 Đọc</button>
-                    <button type="button" class="btn-notion ${NOTE_VIEW_MODE === 'edit' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 11px;" onclick="setNoteViewMode('edit')">✏️ Sửa</button>
+                  <div style="display:inline-flex;background:#1a1c22;border:1px solid var(--border);border-radius:7px;padding:2px;gap:2px;">
+                    <button type="button" class="btn-notion ${NOTE_VIEW_MODE === 'read' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 11px;" onclick="setNoteViewMode('read')"><i data-lucide="book-open" style="width:12.5px;height:12.5px;"></i> Đọc</button>
+                    <button type="button" class="btn-notion ${NOTE_VIEW_MODE === 'edit' ? 'primary' : ''}" style="font-size:11.5px;padding:4px 11px;" onclick="setNoteViewMode('edit')"><i data-lucide="pen-line" style="width:12.5px;height:12.5px;"></i> Sửa</button>
                   </div>
                   <select id="noteCategorySelect" class="filter-select" onchange="saveActiveNoteNow()">
                     ${Object.entries(NOTE_CAT_LABELS).map(([k, v]) => `<option value="${k}" ${active.category === k ? 'selected' : ''}>${v}</option>`).join('')}
                   </select>
                 </div>
                 <div style="display:flex;align-items:center;gap:6px;">
-                  <button type="button" class="btn-notion" onclick="toggleNotePeekFullscreen()" title="${NOTE_PEEK_FULLSCREEN ? 'Thu gọn về Side Peek' : 'Phóng to toàn màn hình'}">${NOTE_PEEK_FULLSCREEN ? '◫ Side Peek' : '⛶ Toàn màn hình'}</button>
-                  <button type="button" class="btn-notion" onclick="togglePinActiveNote()">${active.is_pinned ? '📌 Bỏ ghim' : '📌 Ghim'}</button>
+                  <button type="button" class="btn-notion" onclick="toggleNotePeekFullscreen()" title="${NOTE_PEEK_FULLSCREEN ? 'Thu gọn về Side Peek' : 'Phóng to toàn màn hình'}"><i data-lucide="${NOTE_PEEK_FULLSCREEN ? 'minimize-2' : 'maximize-2'}" style="width:12.5px;height:12.5px;"></i> ${NOTE_PEEK_FULLSCREEN ? 'Side Peek' : 'Toàn màn hình'}</button>
+                  <button type="button" class="btn-notion" onclick="togglePinActiveNote()"><i data-lucide="pin" style="width:12.5px;height:12.5px;"></i> ${active.is_pinned ? 'Bỏ ghim' : 'Ghim'}</button>
                   <button type="button" class="btn-notion danger" onclick="deleteActiveNote()"><i data-lucide="trash-2" style="width:13px;height:13px;"></i></button>
-                  <button type="button" class="btn-notion" onclick="closeNoteSidePeek()" style="font-weight:700;">✕ Đóng</button>
+                  <button type="button" class="btn-notion" onclick="closeNoteSidePeek()"><i data-lucide="x" style="width:13px;height:13px;"></i> Đóng</button>
                 </div>
               </div>
 

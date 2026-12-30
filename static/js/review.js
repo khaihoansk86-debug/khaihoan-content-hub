@@ -3,12 +3,12 @@
 // =========================================================================
 
 const CAT_PLAT_DEFS = [
-  { id: '', label: 'Tất cả nền tảng', icon: '🌐' },
-  { id: 'fb', label: 'Facebook', icon: '📘' },
-  { id: 'threads', label: 'Threads', icon: '🧵' },
-  { id: 'ig', label: 'Instagram', icon: '📸' },
-  { id: 'tiktok', label: 'TikTok', icon: '🎬' },
-  { id: 'web', label: 'Website', icon: '🌍' },
+  { id: '', label: 'Tất cả nền tảng', iconHtml: () => '<i data-lucide="layers" style="width:13px;height:13px;"></i>' },
+  { id: 'fb', label: 'Facebook', iconHtml: () => (window.hubPlatSvg ? window.hubPlatSvg('fb', 12) : '') },
+  { id: 'threads', label: 'Threads', iconHtml: () => (window.hubPlatSvg ? window.hubPlatSvg('threads', 12) : '') },
+  { id: 'ig', label: 'Instagram', iconHtml: () => (window.hubPlatSvg ? window.hubPlatSvg('ig', 12) : '') },
+  { id: 'tiktok', label: 'TikTok', iconHtml: () => (window.hubPlatSvg ? window.hubPlatSvg('tiktok', 12) : '') },
+  { id: 'web', label: 'Website', iconHtml: () => (window.hubPlatSvg ? window.hubPlatSvg('web', 12) : '') },
 ];
 
 const CAT_QUEUE_STATE = {
@@ -153,12 +153,12 @@ function _catRenderModeTabs(activeMode) {
   const appCnt = all.filter(p => p.status === 'approved').length;
   const postCnt = all.filter(p => p.status === 'posted' || Boolean(p.auto_publish_error)).length;
   return `
-    <div class="cat-plat-bar" style="background:rgba(139,92,246,0.06);border-color:rgba(139,92,246,0.2);">
+    <div class="cat-plat-bar">
       <span class="ov-strip-label">LUỒNG VIỆC</span>
-      <button class="cat-plat-pill ${activeMode === 'review' ? 'active' : ''}" onclick="catSelectMode('review')">⏳ Chờ duyệt <span class="cnt">${revCnt}</span></button>
-      <button class="cat-plat-pill ${activeMode === 'approved' ? 'active' : ''}" onclick="catSelectMode('approved')">✅ Sẵn sàng đăng <span class="cnt">${appCnt}</span></button>
-      <button class="cat-plat-pill ${activeMode === 'posted' ? 'active' : ''}" onclick="catSelectMode('posted')">🚀 Đã đăng &amp; Lỗi <span class="cnt">${postCnt}</span></button>
-      <button class="cat-plat-pill ${activeMode === 'threads_replies' ? 'active' : ''}" onclick="catSelectMode('threads_replies')">🧵 Threads Đã Reply</button>
+      <button class="cat-plat-pill ${activeMode === 'review' ? 'active' : ''}" onclick="catSelectMode('review')"><i data-lucide="clock" style="width:13px;height:13px;"></i> Chờ duyệt <span class="cnt">${revCnt}</span></button>
+      <button class="cat-plat-pill ${activeMode === 'approved' ? 'active' : ''}" onclick="catSelectMode('approved')"><i data-lucide="check-circle-2" style="width:13px;height:13px;"></i> Sẵn sàng đăng <span class="cnt">${appCnt}</span></button>
+      <button class="cat-plat-pill ${activeMode === 'posted' ? 'active' : ''}" onclick="catSelectMode('posted')"><i data-lucide="send" style="width:13px;height:13px;"></i> Đã đăng &amp; Lỗi <span class="cnt">${postCnt}</span></button>
+      <button class="cat-plat-pill ${activeMode === 'threads_replies' ? 'active' : ''}" onclick="catSelectMode('threads_replies')">${window.hubPlatSvg ? window.hubPlatSvg('threads', 12) : ''} Threads Đã Reply</button>
     </div>
   `;
 }
@@ -484,7 +484,7 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
         profName: prof.name,
         name: ch.name || prof.name,
         platform: ch.platform || 'fb',
-        platIcon: ch.platform === 'threads' ? '🧵' : (ch.platform === 'tiktok' ? '🎬' : (ch.platform === 'ig' ? '📸' : '📘')),
+        platIcon: window.hubPlatSvg ? window.hubPlatSvg(ch.platform || 'fb', 12) : '',
         chromeDir: prof.chrome_profile_dir || '',
       };
     });
@@ -507,7 +507,7 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
         profName: prof.name,
         name: prof.name,
         platform: p.platform || 'fb',
-        platIcon: p.platform === 'threads' ? '🧵' : (p.platform === 'tiktok' ? '🎬' : '📘'),
+        platIcon: window.hubPlatSvg ? window.hubPlatSvg(p.platform || 'fb', 12) : '',
         chromeDir: prof.chrome_profile_dir || '',
       };
     }
@@ -551,7 +551,7 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
     }
     return `
       <button class="cat-plat-pill ${CAT_QUEUE_STATE.platform === pl.id ? 'active' : ''}" onclick="catSelectPlatform('${pl.id}')">
-        <span>${pl.icon}</span>
+        ${pl.iconHtml ? pl.iconHtml() : ''}
         <span>${pl.label}</span>
         <span class="cnt">${cnt}</span>
       </button>
@@ -561,7 +561,7 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
   // Render Level 2: Real Page / Channel Category List
   const pageListHtml = pageEntries.length ? `
     <div class="cat-page-item ${!CAT_QUEUE_STATE.channelId ? 'active' : ''}" onclick="catSelectChannel('', '')">
-      <span style="font-size:12.5px;font-weight:600;">📚 Tất cả Page (${pageEntries.length})</span>
+      <span style="font-size:12.5px;font-weight:600;display:inline-flex;align-items:center;gap:6px;"><i data-lucide="layers" style="width:13.5px;height:13.5px;"></i> Tất cả Page (${pageEntries.length})</span>
       <span class="badge-cnt ${isReview ? '' : 'green'}">${platPosts.length}</span>
     </div>
     ${pageEntries.map(e => `
@@ -631,7 +631,7 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
       <div class="cat-plat-bar">
         <span class="ov-strip-label">NỀN TẢNG</span>
         ${platBarHtml}
-        ${isReview ? `<button class="cat-plat-pill ${CAT_QUEUE_STATE.onlyAnti ? 'active' : ''}" style="margin-left:auto;" onclick="catToggleOnlyAnti()">📸 Chờ ảnh Anti <span class="cnt">${pagePostsRaw.filter(p => p.next_actor === 'anti').length}</span></button>` : ''}
+        ${isReview ? `<button class="cat-plat-pill ${CAT_QUEUE_STATE.onlyAnti ? 'active' : ''}" style="margin-left:auto;" onclick="catToggleOnlyAnti()"><i data-lucide="image" style="width:13px;height:13px;"></i> Chờ ảnh Anti <span class="cnt">${pagePostsRaw.filter(p => p.next_actor === 'anti').length}</span></button>` : ''}
       </div>
 
       <!-- LEVEL 2 (PAGES) + LEVEL 3 (CALENDAR + TABLE OF PAGE) -->
@@ -640,7 +640,7 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
           <div style="font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.05em;">
             DANH MỤC PAGE (${pageEntries.length})
           </div>
-          <input class="filter-select" style="width:100%;padding:5px 9px;font-size:12px;" placeholder="🔍 Tìm nhanh Page..." value="${esc(CAT_QUEUE_STATE.pageSearch)}" oninput="CAT_QUEUE_STATE.pageSearch=this.value;renderCategoryQueueWorkspace('${mode}', _catQueuePostsForMode('${mode}'))">
+          <input class="filter-select" style="width:100%;padding:5px 9px;font-size:12px;" placeholder="Tìm nhanh Page..." value="${esc(CAT_QUEUE_STATE.pageSearch)}" oninput="CAT_QUEUE_STATE.pageSearch=this.value;renderCategoryQueueWorkspace('${mode}', _catQueuePostsForMode('${mode}'))">
           <div class="cat-page-list">${pageListHtml}</div>
         </div>
 

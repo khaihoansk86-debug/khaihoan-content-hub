@@ -19,10 +19,10 @@ const SHOPEE_SHOP_META = {
 const SHOPEE_MAIN_SHOPS = ['dermaskin86', 'btderma.86', 'daily_house'];
 const SHOPEE_HANDLE_OPTS = ['Chưa xử lý', 'Đang kiểm tra', 'Đã nhận lại hàng', 'Khiếu nại', 'Đã đóng'];
 const SHOPEE_REP_STATUS_META = {
-  queued: { label: '⏳ Chờ bot chạy', cls: 'status-review' },
-  running: { label: '⚡ Bot đang chạy', cls: 'fb' },
-  done: { label: '✅ Đã lên SP mới', cls: 'status-approved' },
-  error: { label: '❌ Lỗi', cls: 'prio-high' },
+  queued: { label: 'Chờ bot chạy', cls: 'status-review' },
+  running: { label: 'Bot đang chạy', cls: 'fb' },
+  done: { label: 'Đã lên SP mới', cls: 'status-approved' },
+  error: { label: 'Lỗi', cls: 'prio-high' },
 };
 
 window.switchShopeeTab = tab => {
@@ -84,12 +84,12 @@ window.openDrivePreviewModal = (url, title = 'Thư mục ảnh Google Drive') =>
   const embedHtml = fid
     ? `<iframe src="https://drive.google.com/embeddedfolderview?id=${encodeURIComponent(fid)}#grid" style="width:100%;height:420px;border:1px solid var(--border);border-radius:8px;background:#0f1117;" loading="lazy"></iframe>`
     : `<div style="padding:20px;background:#14161f;border-radius:8px;color:var(--text-muted);font-size:12px;">Link này không phải thư mục Google Drive chuẩn (<code>/folders/ID</code>). Bấm nút bên dưới để mở trực tiếp.</div>`;
-  openQuickModal(`🖼️ ${title}`, `
+  openQuickModal(title, `
     <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--text-muted);">
       <span>Nếu khung dưới không hiện ảnh (do thư mục đang để quyền riêng tư), bấm <strong>Mở trên Google Drive</strong> để xem trực tiếp.</span>
       <div style="display:flex;gap:6px;">
-        <button class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="navigator.clipboard.writeText('${esc(safeUrl)}');toast('📋 Đã copy Link Drive!');">📋 Copy Link</button>
-        <a href="${esc(safeUrl)}" target="_blank" class="btn-notion primary" style="padding:4px 9px;font-size:11px;text-decoration:none;">📂 Mở trên Google Drive ↗</a>
+        <button class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="navigator.clipboard.writeText('${esc(safeUrl)}');toast('Đã copy Link Drive!');"><i data-lucide="copy" style="width:12px;height:12px;"></i> Copy Link</button>
+        <a href="${esc(safeUrl)}" target="_blank" class="btn-notion primary" style="padding:4px 9px;font-size:11px;text-decoration:none;"><i data-lucide="folder-open" style="width:12px;height:12px;"></i> Mở trên Google Drive</a>
       </div>
     </div>
     ${embedHtml}
@@ -214,7 +214,7 @@ function buildShopeeMasterProductsHtml() {
 
   return `
     <div class="filter-bar">
-      <input class="filter-select" style="min-width:230px;" placeholder="🔍 Tìm tên SP gốc, SKU, biến thể, từ khóa..." value="${esc(SHOPEE_FILTERS.q)}" oninput="SHOPEE_FILTERS.q=this.value;renderShopeeHubPanel();">
+      <input class="filter-select" style="min-width:230px;" placeholder="Tìm tên SP gốc, SKU, biến thể, từ khóa..." value="${esc(SHOPEE_FILTERS.q)}" oninput="SHOPEE_FILTERS.q=this.value;renderShopeeHubPanel();">
       <div class="filter-controls">
         <select class="filter-select" onchange="SHOPEE_FILTERS.shop=this.value;renderShopeeHubPanel();">
           <option value="">Mọi shop phân bổ</option>
@@ -251,8 +251,8 @@ function buildShopeeMasterProductsHtml() {
             const shopFolderLinks = Object.entries(mp.shop_folders || {}).map(([sk, u]) =>
               `<div style="display:flex;align-items:center;gap:5px;margin-top:2px;">
                 <span style="font-size:10px;color:var(--text-dim);">${esc(sk)}:</span>
-                <button class="btn-notion" style="padding:1px 6px;font-size:10px;" onclick="openDrivePreviewModal('${esc(u)}','${esc(mp.name)} · ${esc(sk)}')">👁️ Xem</button>
-                <a href="${esc(u)}" target="_blank" style="font-size:10.5px;color:#93c5fd;text-decoration:none;">📂 Drive ↗</a>
+                <button class="btn-notion" style="padding:1px 6px;font-size:10px;" onclick="openDrivePreviewModal('${esc(u)}','${esc(mp.name)} · ${esc(sk)}')"><i data-lucide="eye" style="width:11px;height:11px;"></i> Xem</button>
+                <a href="${esc(u)}" target="_blank" style="font-size:10.5px;color:#93c5fd;text-decoration:none;">Drive ↗</a>
               </div>`
             ).join('');
             return `
@@ -268,8 +268,8 @@ function buildShopeeMasterProductsHtml() {
                 <td>
                   ${mp.drive_folder_url
                     ? `<div style="display:flex;align-items:center;gap:5px;">
-                        <button class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="openDrivePreviewModal('${esc(mp.drive_folder_url)}','${esc(mp.name)} (Drive gốc)')">👁️ Xem ảnh</button>
-                        <a href="${esc(mp.drive_folder_url)}" target="_blank" style="font-size:11px;color:#93c5fd;text-decoration:none;">📂 Drive gốc ↗</a>
+                        <button class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="openDrivePreviewModal('${esc(mp.drive_folder_url)}','${esc(mp.name)} (Drive gốc)')"><i data-lucide="eye" style="width:11.5px;height:11.5px;"></i> Xem ảnh</button>
+                        <a href="${esc(mp.drive_folder_url)}" target="_blank" style="font-size:11px;color:#93c5fd;text-decoration:none;">Drive gốc ↗</a>
                       </div>`
                     : '<span style="font-size:11px;color:var(--text-dim);">Chưa gắn Drive gốc</span>'}
                   ${shopFolderLinks}
@@ -277,7 +277,7 @@ function buildShopeeMasterProductsHtml() {
                 <td><span class="pill ${mp.status === 'Đang bán' ? 'status-approved' : (mp.status === 'Cần sửa' ? 'prio-high' : 'status-draft')}" style="font-size:10.5px;">${esc(mp.status)}</span></td>
                 <td style="text-align:right;">
                   <div style="display:inline-flex;gap:5px;">
-                    <button class="btn-notion primary" style="padding:4px 8px;font-size:11px;" onclick="openDistributeMasterModal('${esc(mp.id)}')" title="Phân bổ sang Shop &amp; tự tạo khung Insight">🚀 Đổ Shop</button>
+                    <button class="btn-notion primary" style="padding:4px 8px;font-size:11px;" onclick="openDistributeMasterModal('${esc(mp.id)}')" title="Phân bổ sang Shop &amp; tự tạo khung Insight"><i data-lucide="share-2" style="width:12px;height:12px;"></i> Đổ Shop</button>
                     <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="openShopeeMasterModal('${esc(mp.id)}')">Sửa</button>
                     <button class="btn-notion danger" style="padding:4px 7px;font-size:11px;" onclick="deleteShopeeMasterItem('${esc(mp.id)}','${esc(mp.name)}')">✕</button>
                   </div>
@@ -312,7 +312,7 @@ function buildShopeeReturnsHtml() {
 
   return `
     <div class="filter-bar">
-      <input class="filter-select" style="min-width:220px;" placeholder="🔍 Tìm mã đơn, SPXVN, trạng thái..." value="${esc(SHOPEE_FILTERS.q)}" oninput="SHOPEE_FILTERS.q=this.value;renderShopeeHubPanel();">
+      <input class="filter-select" style="min-width:220px;" placeholder="Tìm mã đơn, SPXVN, trạng thái..." value="${esc(SHOPEE_FILTERS.q)}" oninput="SHOPEE_FILTERS.q=this.value;renderShopeeHubPanel();">
       <div class="filter-controls">
         <select class="filter-select" onchange="SHOPEE_FILTERS.profile=this.value;renderShopeeHubPanel();">
           <option value="">Mọi Shop / Profile</option>
@@ -324,9 +324,9 @@ function buildShopeeReturnsHtml() {
         </select>
         <select class="filter-select" onchange="SHOPEE_FILTERS.color=this.value;renderShopeeHubPanel();">
           <option value="">Mọi cờ màu</option>
-          <option value="Đỏ" ${SHOPEE_FILTERS.color === 'Đỏ' ? 'selected' : ''}>🔴 Đỏ</option>
-          <option value="Vàng" ${SHOPEE_FILTERS.color === 'Vàng' ? 'selected' : ''}>🟡 Vàng</option>
-          <option value="Xanh" ${SHOPEE_FILTERS.color === 'Xanh' ? 'selected' : ''}>🟢 Xanh</option>
+          <option value="Đỏ" ${SHOPEE_FILTERS.color === 'Đỏ' ? 'selected' : ''}>Cờ Đỏ</option>
+          <option value="Vàng" ${SHOPEE_FILTERS.color === 'Vàng' ? 'selected' : ''}>Cờ Vàng</option>
+          <option value="Xanh" ${SHOPEE_FILTERS.color === 'Xanh' ? 'selected' : ''}>Cờ Xanh</option>
         </select>
       </div>
     </div>
@@ -405,7 +405,7 @@ function buildShopeeInventoryHtml() {
 
   return `
     <div class="filter-bar">
-      <input class="filter-select" style="min-width:220px;" placeholder="🔍 Tìm tên SP, Item ID, Model ID..." value="${esc(SHOPEE_FILTERS.q)}" oninput="SHOPEE_FILTERS.q=this.value;renderShopeeHubPanel();">
+      <input class="filter-select" style="min-width:220px;" placeholder="Tìm tên SP, Item ID, Model ID..." value="${esc(SHOPEE_FILTERS.q)}" oninput="SHOPEE_FILTERS.q=this.value;renderShopeeHubPanel();">
       <div class="filter-controls">
         <select class="filter-select" onchange="SHOPEE_FILTERS.shop=this.value;renderShopeeHubPanel();">
           <option value="">Mọi shop</option>
@@ -413,7 +413,7 @@ function buildShopeeInventoryHtml() {
         </select>
         <select class="filter-select" onchange="SHOPEE_FILTERS.replaceOnly=this.value;renderShopeeHubPanel();">
           <option value="">Tất cả sản phẩm</option>
-          <option value="yes" ${SHOPEE_FILTERS.replaceOnly === 'yes' ? 'selected' : ''}>⚠️ Chỉ SP cần thay thế</option>
+          <option value="yes" ${SHOPEE_FILTERS.replaceOnly === 'yes' ? 'selected' : ''}>Chỉ SP cần thay thế</option>
         </select>
       </div>
     </div>
@@ -446,7 +446,7 @@ function buildShopeeInventoryHtml() {
               </td>
               <td style="text-align:right;">
                 <button class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="queueReplacementFromInventory('${esc(inv.id)}')" title="Đẩy sản phẩm này sang hàng đợi thay thế cho bot re-up">
-                  🔁 Đẩy thay thế
+                  <i data-lucide="repeat" style="width:12px;height:12px;"></i> Đẩy thay thế
                 </button>
               </td>
             </tr>
@@ -531,11 +531,11 @@ function buildShopeeInsightsHtml() {
 
   return `
     <div class="filter-bar">
-      <input class="filter-select" style="min-width:210px;" placeholder="🔍 Tìm bài, sản phẩm, insight, từ khóa..." value="${esc(SHOPEE_FILTERS.q)}" oninput="SHOPEE_FILTERS.q=this.value;renderShopeeHubPanel();">
+      <input class="filter-select" style="min-width:210px;" placeholder="Tìm bài, sản phẩm, insight, từ khóa..." value="${esc(SHOPEE_FILTERS.q)}" oninput="SHOPEE_FILTERS.q=this.value;renderShopeeHubPanel();">
       <div class="filter-controls">
         <select class="filter-select" onchange="SHOPEE_FILTERS.masterId=this.value;renderShopeeHubPanel();">
           <option value="">Mọi sản phẩm gốc</option>
-          ${masters.map(m => `<option value="${esc(m.id)}" ${SHOPEE_FILTERS.masterId === m.id ? 'selected' : ''}>📦 ${esc(m.name)}</option>`).join('')}
+          ${masters.map(m => `<option value="${esc(m.id)}" ${SHOPEE_FILTERS.masterId === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
         </select>
         <select class="filter-select" onchange="SHOPEE_FILTERS.shop=this.value;renderShopeeHubPanel();">
           <option value="">Mọi shop Shopee</option>
@@ -543,9 +543,9 @@ function buildShopeeInsightsHtml() {
         </select>
         <select class="filter-select" onchange="SHOPEE_FILTERS.postStatus=this.value;renderShopeeHubPanel();">
           <option value="">Mọi trạng thái đăng</option>
-          <option value="Chưa đăng" ${SHOPEE_FILTERS.postStatus === 'Chưa đăng' ? 'selected' : ''}>📝 Chưa đăng</option>
-          <option value="Sẵn sàng" ${SHOPEE_FILTERS.postStatus === 'Sẵn sàng' ? 'selected' : ''}>🚀 Sẵn sàng</option>
-          <option value="Đã đăng" ${SHOPEE_FILTERS.postStatus === 'Đã đăng' ? 'selected' : ''}>✅ Đã đăng</option>
+          <option value="Chưa đăng" ${SHOPEE_FILTERS.postStatus === 'Chưa đăng' ? 'selected' : ''}>Chưa đăng</option>
+          <option value="Sẵn sàng" ${SHOPEE_FILTERS.postStatus === 'Sẵn sàng' ? 'selected' : ''}>Sẵn sàng</option>
+          <option value="Đã đăng" ${SHOPEE_FILTERS.postStatus === 'Đã đăng' ? 'selected' : ''}>Đã đăng</option>
         </select>
       </div>
     </div>
@@ -584,11 +584,11 @@ function buildShopeeInsightsHtml() {
                   <div style="display:flex;flex-direction:column;gap:4px;">
                     ${effDrive
                       ? `<div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-                          <button class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="openDrivePreviewModal('${esc(effDrive)}','${esc(ins.post_title)}')">👁️ Xem ảnh</button>
-                          <a href="${esc(effDrive)}" target="_blank" style="color:#93c5fd;text-decoration:none;">📂 Drive${srcTag} ↗</a>
+                          <button class="btn-notion" style="padding:2px 7px;font-size:10.5px;" onclick="openDrivePreviewModal('${esc(effDrive)}','${esc(ins.post_title)}')"><i data-lucide="eye" style="width:11.5px;height:11.5px;"></i> Xem ảnh</button>
+                          <a href="${esc(effDrive)}" target="_blank" style="color:#93c5fd;text-decoration:none;">Drive${srcTag} ↗</a>
                         </div>`
                       : '<span style="color:var(--text-dim);">Chưa gắn Drive</span>'}
-                    ${ins.product_url ? `<a href="${esc(ins.product_url)}" target="_blank" style="color:#34d399;text-decoration:none;">🛒 Link Shopee ↗</a>` : ''}
+                    ${ins.product_url ? `<a href="${esc(ins.product_url)}" target="_blank" style="color:#34d399;text-decoration:none;">Link Shopee ↗</a>` : ''}
                   </div>
                 </td>
                 <td>

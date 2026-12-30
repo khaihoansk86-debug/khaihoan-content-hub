@@ -3,10 +3,10 @@
 // =========================================================================
 
 const STUDIO_PLATFORMS = [
-  { id: 'fb', label: 'Facebook', short: 'FB', icon: '📘', maxChars: 2200, hookLimit: 125, maxTags: 5 },
-  { id: 'threads', label: 'Threads', short: 'TH', icon: '🧵', maxChars: 500, hookLimit: 90, maxTags: 1 },
-  { id: 'ig', label: 'Instagram', short: 'IG', icon: '📸', maxChars: 2200, hookLimit: 125, maxTags: 15 },
-  { id: 'tiktok', label: 'TikTok', short: 'TT', icon: '🎬', maxChars: 1200, hookLimit: 100, maxTags: 5 },
+  { id: 'fb', label: 'Facebook', short: 'FB', icon: '', maxChars: 2200, hookLimit: 125, maxTags: 5 },
+  { id: 'threads', label: 'Threads', short: 'TH', icon: '', maxChars: 500, hookLimit: 90, maxTags: 1 },
+  { id: 'ig', label: 'Instagram', short: 'IG', icon: '', maxChars: 2200, hookLimit: 125, maxTags: 15 },
+  { id: 'tiktok', label: 'TikTok', short: 'TT', icon: '', maxChars: 1200, hookLimit: 100, maxTags: 5 },
 ];
 
 const WB_FORBIDDEN_WORDS = ['trị dứt điểm', 'cam kết 100%', 'hết sạch hoàn toàn', 'khỏi vĩnh viễn', 'cấp tốc 1 đêm', 'bào mòn', 'lột tẩy'];
@@ -99,8 +99,8 @@ function _kbBuildDescendantSet(rootId, cats) {
 }
 
 function _kbGetBreadcrumbPath(catId, cats) {
-  if (!catId || catId === '__all__') return [{ id: '__all__', name: 'Tất cả Tri Thức', icon: '🗂️' }];
-  if (catId === '__platform__') return [{ id: '__platform__', name: 'Skill Nền Tảng (FB/TH/IG/TT)', icon: '📱' }];
+  if (!catId || catId === '__all__') return [{ id: '__all__', name: 'Tất cả Tri Thức', icon: 'library' }];
+  if (catId === '__platform__') return [{ id: '__platform__', name: 'Skill Nền Tảng (FB/TH/IG/TT)', icon: 'sparkles' }];
   const map = Object.fromEntries(cats.map(c => [c.id, c]));
   const chain = [];
   let cur = map[catId];
@@ -118,7 +118,7 @@ function _kbCategoryOptionsHtml(cats, selectedId = '', excludeIds = new Set(), p
   children.forEach(c => {
     if (excludeIds.has(c.id)) return;
     const prefix = depth > 0 ? `${'— '.repeat(depth)}` : '';
-    html += `<option value="${esc(c.id)}" ${c.id === selectedId ? 'selected' : ''}>${prefix}${esc(c.icon || '📁')} ${esc(c.name)}</option>`;
+    html += `<option value="${esc(c.id)}" ${c.id === selectedId ? 'selected' : ''}>${prefix}${esc(c.name)}</option>`;
     html += _kbCategoryOptionsHtml(cats, selectedId, excludeIds, c.id, depth + 1);
   });
   return html;
@@ -401,7 +401,7 @@ function _kbRenderTreeNodes(cats, knowledge, parentId = '', depth = 0) {
         <span class="kb-tree-toggle" onclick="${hasKids ? `kbToggleCollapse('${esc(c.id)}', event)` : 'event.stopPropagation()'}">
           ${hasKids ? (collapsed ? '▸' : '▾') : '·'}
         </span>
-        <span style="flex-shrink:0;">${esc(c.icon || '📁')}</span>
+        ${typeof window.hubKbIconHtml === 'function' ? window.hubKbIconHtml(c.icon, 14) : '<i data-lucide="folder" style="width:14px;height:14px;"></i>'}
         <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(c.name)}</span>
         <span class="kb-tree-actions">
           <button class="kb-mini-ico-btn" title="Thêm Category con vào trong '${esc(c.name)}'" onclick="kbOpenCategoryModal('', '${esc(c.id)}', event)">+</button>
@@ -470,7 +470,7 @@ function renderContentStudioView() {
         <div style="font-size:11px;color:var(--text-dim);">
           ${isPlat
             ? esc(it.description || '')
-            : `${cObj ? `${esc(cObj.icon || '📁')} ${esc(cObj.name)} · ` : ''}🏷️ ${esc(it.tags || 'chung')}`}
+            : `${cObj ? `${esc(cObj.name)} · ` : ''}${esc(it.tags || 'chung')}`}
         </div>
       </div>
     `;
@@ -487,7 +487,7 @@ function renderContentStudioView() {
             <h3 style="margin:5px 0 2px 0;font-size:16px;">${esc(activeItem.name)}</h3>
             <div style="font-size:12px;color:var(--text-dim);">${esc(activeItem.description || '')}</div>
           </div>
-          ${canManage ? `<button class="btn-notion" onclick="studioOpenSkillModal('${esc(activeItem.id)}')">✏️ Sửa Skill</button>` : ''}
+          ${canManage ? `<button class="btn-notion" onclick="studioOpenSkillModal('${esc(activeItem.id)}')"><i data-lucide="pen-line" style="width:13px;height:13px;"></i> Sửa Skill</button>` : ''}
         </div>
         <div class="lint-grid">
           <span class="lint-pill ok">Max ký tự: ${rules.max_chars || 2200}</span>
@@ -508,11 +508,11 @@ function renderContentStudioView() {
       detailHtml = `
         <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--border);padding-bottom:10px;">
           <div>
-            <div style="font-size:11px;color:#a5b4fc;font-weight:700;">${docTrail.map(t => `${esc(t.icon || '📁')} ${esc(t.name)}`).join(' › ')}</div>
+            <div style="font-size:11px;color:#a5b4fc;font-weight:700;">${docTrail.map(t => esc(t.name)).join(' › ')}</div>
             <h3 style="margin:4px 0 3px 0;font-size:16px;">${esc(activeItem.title)}</h3>
             <div style="font-size:11.5px;color:var(--text-dim);">Tags: ${esc(activeItem.tags || 'không')} · Sửa bởi: <b>${esc(activeItem.updated_by || 'human')}</b> · ${esc((activeItem.updated_at || '').slice(0, 16).replace('T', ' '))}</div>
           </div>
-          <button class="btn-notion" onclick="wbOpenKnowledgeModal('${esc(activeItem.id)}')">✏️ Sửa</button>
+          <button class="btn-notion" onclick="wbOpenKnowledgeModal('${esc(activeItem.id)}')"><i data-lucide="pen-line" style="width:13px;height:13px;"></i> Sửa</button>
         </div>
         <div class="kb-doc-pre">${esc(activeItem.content || '')}</div>
       `;
@@ -525,8 +525,8 @@ function renderContentStudioView() {
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;">
         ${trail.map((t, idx) => `
           ${idx > 0 ? '<span style="color:var(--text-dim);">/</span>' : ''}
-          <span style="cursor:pointer;font-weight:${idx === trail.length - 1 ? '700' : '500'};color:${idx === trail.length - 1 ? 'var(--text)' : 'var(--text-muted)'};" onclick="kbSelectCategory('${esc(t.id)}')">
-            ${esc(t.icon || '📁')} ${esc(t.name)}
+          <span style="cursor:pointer;display:inline-flex;align-items:center;gap:5px;font-weight:${idx === trail.length - 1 ? '700' : '500'};color:${idx === trail.length - 1 ? 'var(--text)' : 'var(--text-muted)'};" onclick="kbSelectCategory('${esc(t.id)}')">
+            ${typeof window.hubKbIconHtml === 'function' ? window.hubKbIconHtml(t.icon, 13.5) : ''} ${esc(t.name)}
           </span>
         `).join('')}
         ${activeCatObj?.description ? `<span style="font-size:11.5px;color:var(--text-dim);margin-left:6px;">— ${esc(activeCatObj.description)}</span>` : ''}
@@ -555,7 +555,7 @@ function renderContentStudioView() {
 
         <div class="kb-tree-row ${isAll ? 'active' : ''}" onclick="kbSelectCategory('__all__')">
           <span class="kb-tree-toggle">·</span>
-          <span>🗂️</span>
+          <i data-lucide="library" style="width:14px;height:14px;"></i>
           <span style="flex:1;">Tất cả Tri Thức</span>
           <span style="font-size:10.5px;color:var(--text-dim);">${knowledge.length}</span>
         </div>
@@ -566,7 +566,7 @@ function renderContentStudioView() {
           <div style="font-size:10px;font-weight:700;color:var(--text-dim);padding:0 6px 4px 6px;text-transform:uppercase;">KỸ NĂNG ĐĂNG BÀI MẠNG XÃ HỘI</div>
           <div class="kb-tree-row ${isPlat ? 'active' : ''}" onclick="kbSelectCategory('__platform__')">
             <span class="kb-tree-toggle">·</span>
-            <span>📱</span>
+            <i data-lucide="sparkles" style="width:14px;height:14px;"></i>
             <span style="flex:1;">Skill Nền Tảng (FB/TH/IG/TT)</span>
             <span style="font-size:10.5px;color:var(--text-dim);">${skills.length}</span>
           </div>
@@ -574,7 +574,7 @@ function renderContentStudioView() {
       </div>
 
       <div class="wb-feed-panel" style="max-height:700px;">
-        <input class="filter-select" style="width:100%;padding:5px 9px;font-size:12px;" placeholder="🔍 Tìm tài liệu..." value="${esc(KB_VIEW_STATE.kbSearch)}" oninput="KB_VIEW_STATE.kbSearch=this.value;renderContentStudioView()">
+        <input class="filter-select" style="width:100%;padding:5px 9px;font-size:12px;" placeholder="Tìm tài liệu..." value="${esc(KB_VIEW_STATE.kbSearch)}" oninput="KB_VIEW_STATE.kbSearch=this.value;renderContentStudioView()">
         ${listHtml}
       </div>
 

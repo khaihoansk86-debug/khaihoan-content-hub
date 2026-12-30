@@ -8,15 +8,15 @@
   <!-- Modern Typography & Preconnect Hints -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
-  <link rel="preload" href="/static/styles.css?v=18.1" as="style">
-  <link rel="preload" href="/static/js/core_content.js?v=18.3" as="script">
+  <link rel="preload" href="/static/styles.css?v=18.4" as="style">
+  <link rel="preload" href="/static/vendor/lucide.min.js?v=18.4" as="script">
+  <link rel="preload" href="/static/js/core_content.js?v=18.4" as="script">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="/static/styles.css?v=18.1">
+  <link rel="stylesheet" href="/static/styles.css?v=18.4">
 
-  <!-- Non-blocking pinned Lucide Icons (0ms render blocking, zero CDN redirect) -->
-  <script defer src="https://cdn.jsdelivr.net/npm/lucide@0.469.0/dist/umd/lucide.min.js" onload="if(window.lucide)lucide.createIcons()"></script>
+  <!-- Local Immutable Lucide Vector Icons (0ms cache hit, zero blank-icon flash) -->
+  <script src="/static/vendor/lucide.min.js?v=18.4"></script>
 </head>
 <body>
 
@@ -60,9 +60,9 @@
 
     <!-- GLOBAL QUICK SEARCH TRIGGER (NOTION CTRL+K) -->
     <div style="padding:8px 10px 4px;">
-      <button type="button" onclick="openGlobalSearch()" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:var(--radius-md);background:#151720;border:1px solid var(--border);color:var(--text-muted);font-size:12px;cursor:pointer;transition:var(--transition-fast);" onmouseover="this.style.borderColor='var(--border-hover)';this.style.color='var(--text)'" onmouseout="this.style.borderColor='var(--border)';this.style.color='var(--text-muted)'">
+      <button type="button" class="btn-notion" onclick="openGlobalSearch()" style="width:100%;justify-content:space-between;gap:8px;padding:7px 10px;background:#1b1d23;color:var(--text-muted);font-size:12px;">
         <span style="display:flex;align-items:center;gap:7px;"><i data-lucide="search" style="width:13px;height:13px;"></i> Tìm nhanh mục, bài, repo...</span>
-        <kbd style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,0.06);border:1px solid var(--border);font-family:inherit;">Ctrl K</kbd>
+        <kbd style="font-size:10px;padding:1px 5px;border-radius:4px;background:rgba(255,255,255,0.05);border:1px solid var(--border);font-family:inherit;">Ctrl K</kbd>
       </button>
     </div>
 
@@ -70,7 +70,7 @@
       <!-- PILLAR 1 SIDEBAR: 4 CLEAN BLOCKS (CONTENT -> CHỈ SỐ TỔNG QUAN -> KHU VỰC CÁ NHÂN -> SKILL Ở DƯỚI) -->
       <div id="sidebarContentSection">
         <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('content')">
-          <span><span id="sbSecCaret_content" class="sb-sec-caret">▾</span> 🎯 CONTENT (LÀM VIỆC CHÍNH)</span>
+          <span><span id="sbSecCaret_content" class="sb-sec-caret">▾</span> CONTENT</span>
         </div>
         <div id="sbSecBody_content" style="display:flex;flex-direction:column;gap:2px;">
           <div class="nav-item active" data-nav="home" onclick="selectWorkspaceView('home')">
@@ -108,7 +108,7 @@
       <div id="sidebarMetricsOverviewSection" style="display:none;"></div>
 
       <div id="sidebarPersonalTabSection">
-        <div class="sidebar-section-label"><span>🔒 KHU VỰC CÁ NHÂN</span></div>
+        <div class="sidebar-section-label"><span>KHU VỰC CÁ NHÂN</span></div>
         <div style="display:flex;flex-direction:column;gap:2px;">
           <div class="nav-item" data-nav="private_notes" onclick="selectWorkspaceView('private_notes')">
             <i data-lucide="lock"></i>
@@ -120,7 +120,7 @@
 
       <div id="sidebarKnowledgeSection">
         <div class="sidebar-section-label clickable" onclick="toggleSidebarSection('knowledge')">
-          <span><span id="sbSecCaret_knowledge" class="sb-sec-caret">▾</span> 📚 KHO SKILL &amp; TRI THỨC</span>
+          <span><span id="sbSecCaret_knowledge" class="sb-sec-caret">▾</span> KHO SKILL &amp; TRI THỨC</span>
           <button onclick="event.stopPropagation(); if(typeof kbOpenCategoryModal==='function') kbOpenCategoryModal('','');" class="cal-add-btn" style="opacity:1;" title="Tạo Category Tri thức mới">
             <i data-lucide="plus" style="width:14px;height:14px;"></i>
           </button>
@@ -369,10 +369,11 @@
           <div id="notifCenterPanel" class="notif-center-panel" style="display:none;" onclick="event.stopPropagation()">
             <div class="notif-center-head">
               <div style="display:flex;align-items:center;gap:7px;">
-                <strong style="font-size:13px;color:var(--text);">🔔 Thông Báo Live</strong>
+                <i data-lucide="bell" style="width:14px;height:14px;color:#0a84ff;"></i>
+                <strong style="font-size:13px;color:var(--text);">Thông Báo Live</strong>
                 <span class="notif-sse-pill"><span class="notif-sse-dot"></span>SSE</span>
               </div>
-              <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="markAllNotifsRead()">✓ Đánh dấu đã đọc</button>
+              <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="markAllNotifsRead()"><i data-lucide="check" style="width:12px;height:12px;"></i> Đã đọc</button>
             </div>
             <div class="notif-filter-bar" id="notifFilterBar">
               <button type="button" class="notif-filter-chip active" data-nf="all" onclick="setNotifFilter('all')">Tất cả</button>
@@ -421,7 +422,7 @@
         <strong id="breadcrumbCurrent" style="color:var(--text-muted);font-weight:500;">Tổng quan Content</strong>
       </div>
       <div class="page-header-row" style="margin-bottom:8px;gap:10px;">
-        <div class="page-icon-badge" id="pageHeaderIcon" style="width:36px;height:36px;font-size:18px;">📋</div>
+        <div class="page-icon-badge" id="pageHeaderIcon"><i data-lucide="layers"></i></div>
         <div style="min-width:0;flex:1;">
           <h1 class="page-h1" id="pageHeaderTitle" style="font-size:20px;line-height:1.2;margin:0;">Kế Hoạch & Soạn Bài Đa Kênh</h1>
           <p class="page-subtext" id="pageHeaderDesc" style="margin:2px 0 0;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Không gian tập trung để biên tập nội dung Facebook, Instagram & Threads. Tự động lấy ảnh từ Eagle và nạp bài vào Chrome.</p>
@@ -433,17 +434,17 @@
 
       <!-- SHOP SUB-TABS: BIG PLATFORM TABS FIRST (FACEBOOK | THREADS | TIKTOK) + SECONDARY TOOLS -->
       <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0 12px;">
-        <div class="shop-nav-tab mod-tab-fb" data-subtab="mod_fb" onclick="switchShopSubTab('mod_fb')" style="font-size:13px;font-weight:700;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
-          <span class="mp-plat-badge fb" style="width:18px;height:18px;font-size:11px;">f</span> Facebook
-          <span id="shopTabCnt_fb" class="mod-live-badge" style="background:rgba(59,130,246,0.2);color:#93c5fd;display:none;">0</span>
+        <div class="shop-nav-tab mod-tab-fb" data-subtab="mod_fb" onclick="switchShopSubTab('mod_fb')" style="font-size:13px;font-weight:600;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
+          <span class="mp-plat-badge fb" style="width:18px;height:18px;"><svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M13.5 21v-7.5h2.5l.4-3h-2.9V8.6c0-.9.3-1.5 1.5-1.5H16.6V4.4c-.3 0-1.3-.1-2.4-.1-2.4 0-4 1.4-4 4.1v2.1H7.7v3h2.5V21h3.3z"/></svg></span> Facebook
+          <span id="shopTabCnt_fb" class="mod-live-badge" style="background:rgba(10,132,255,0.18);color:#93c5fd;display:none;">0</span>
         </div>
-        <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')" style="font-size:13px;font-weight:700;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
-          <span class="mp-plat-badge threads" style="width:18px;height:18px;font-size:11px;">@</span> Threads
+        <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')" style="font-size:13px;font-weight:600;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
+          <span class="mp-plat-badge threads" style="width:18px;height:18px;"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg></span> Threads
           <span id="threadsLiveTabBadge" class="mod-live-badge" style="display:none;">0</span>
         </div>
-        <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')" style="font-size:13px;font-weight:700;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
-          <span class="mp-plat-badge tiktok" style="width:18px;height:18px;font-size:11px;">♪</span> TikTok
-          <span id="shopTabCnt_tiktok" class="mod-live-badge" style="background:rgba(244,63,94,0.2);color:#fda4af;display:none;">0</span>
+        <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')" style="font-size:13px;font-weight:600;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
+          <span class="mp-plat-badge tiktok" style="width:18px;height:18px;"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5"/></svg></span> TikTok
+          <span id="shopTabCnt_tiktok" class="mod-live-badge" style="background:rgba(244,63,94,0.18);color:#fda4af;display:none;">0</span>
         </div>
 
         <div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto;">
@@ -488,7 +489,7 @@
           </div>
           <div class="filter-controls">
             <select id="filterPlatform" onchange="onFilterChanged()" class="filter-select">
-              <option value="">📱 Mọi kênh</option>
+              <option value="">Mọi kênh</option>
               <option value="fb">Facebook</option>
               <option value="ig">Instagram</option>
               <option value="threads">Threads</option>
@@ -496,7 +497,7 @@
               <option value="web">Website</option>
             </select>
             <select id="filterPillar" onchange="onFilterChanged()" class="filter-select">
-              <option value="">🏛️ Tuyến bài</option>
+              <option value="">Tuyến bài</option>
               <option value="knowledge">Chuyên môn</option>
               <option value="before_after">Before & After</option>
               <option value="trend">Bắt trend</option>
@@ -504,7 +505,7 @@
               <option value="lifestyle">Đời thường</option>
             </select>
             <select id="filterStatus" onchange="onFilterChanged()" class="filter-select">
-              <option value="">🚥 Trạng thái</option>
+              <option value="">Trạng thái</option>
               <option value="idea">Ý tưởng</option>
               <option value="draft">Bản nháp</option>
               <option value="review">Chờ duyệt</option>
@@ -513,8 +514,8 @@
               <option value="posted">Đã lên sóng</option>
             </select>
             <select id="filterGroupBy" onchange="onFilterChanged()" class="filter-select" title="Nhóm bảng theo cột">
-              <option value="">📑 Nhóm: Không</option>
-              <option value="cluster_id">🧬 Nhóm: Chùm chủ đề</option>
+              <option value="">Nhóm: Không</option>
+              <option value="cluster_id">Nhóm: Chùm chủ đề</option>
               <option value="status">Nhóm: Trạng thái</option>
               <option value="profile_id">Nhóm: Tiệm / Page</option>
               <option value="pillar">Nhóm: Tuyến bài</option>
@@ -748,7 +749,7 @@
           <!-- CARD 2: REVISION HISTORY (AUTO-HIDDEN WHEN EMPTY) -->
           <div id="docRevisionsWrap" style="display:none;flex-direction:column;gap:6px;background:#12141d;border:1px solid var(--border);border-radius:var(--radius-lg);padding:11px;">
             <div style="font-size:11.5px;font-weight:700;color:var(--text-muted);display:flex;align-items:center;justify-content:space-between;">
-              <span id="docRevisionsCount">🕒 Lịch sử phiên bản (0)</span>
+              <span id="docRevisionsCount" style="display:inline-flex;align-items:center;gap:5px;"><i data-lucide="history" style="width:13px;height:13px;"></i> Lịch sử phiên bản (0)</span>
               <span style="font-size:10.5px;color:var(--text-dim);">Khôi phục 1 chạm</span>
             </div>
             <div id="docRevisionsList" style="display:flex;flex-direction:column;gap:5px;max-height:150px;overflow-y:auto;"></div>
@@ -782,8 +783,8 @@
       <button class="btn-notion" onclick="drawerProfiles.classList.remove('open')">Đóng</button>
     </div>
     <div style="padding:18px;overflow-y:auto;flex:1;display:flex;flex-direction:column;gap:14px;">
-      <div style="font-size:11.5px;font-weight:700;color:#34d399;text-transform:uppercase;letter-spacing:.05em;">
-        🖥️ Máy Nhân Viên & Chrome Profile Đang Gắn (SidePanel v2)
+      <div style="font-size:11.5px;font-weight:700;color:#34d399;text-transform:uppercase;letter-spacing:.05em;display:flex;align-items:center;gap:6px;">
+        <i data-lucide="monitor" style="width:14px;height:14px;"></i> Máy Nhân Viên &amp; Chrome Profile Đang Gắn (SidePanel v2)
       </div>
       <div id="liveDevicesContainer" style="display:flex;flex-direction:column;gap:8px;"></div>
       <div style="border-top:1px solid var(--border);padding-top:12px;display:flex;align-items:center;justify-content:space-between;">
@@ -827,8 +828,8 @@
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
           <button type="button" class="btn-notion eagle-type-tab active" data-etype="all" style="padding:3px 9px;font-size:11.5px;" onclick="setEagleMediaFilter('all')">Tất cả</button>
-          <button type="button" class="btn-notion eagle-type-tab" data-etype="video" style="padding:3px 9px;font-size:11.5px;" onclick="setEagleMediaFilter('video')">🎬 Video</button>
-          <button type="button" class="btn-notion eagle-type-tab" data-etype="image" style="padding:3px 9px;font-size:11.5px;" onclick="setEagleMediaFilter('image')">🖼️ Ảnh</button>
+          <button type="button" class="btn-notion eagle-type-tab" data-etype="video" style="padding:3px 9px;font-size:11.5px;" onclick="setEagleMediaFilter('video')"><i data-lucide="video" style="width:13px;height:13px;"></i> Video</button>
+          <button type="button" class="btn-notion eagle-type-tab" data-etype="image" style="padding:3px 9px;font-size:11.5px;" onclick="setEagleMediaFilter('image')"><i data-lucide="image" style="width:13px;height:13px;"></i> Ảnh</button>
           <button class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="loadEagleModalImages()">
             <i data-lucide="refresh-cw"></i> Quét lại
           </button>
@@ -895,8 +896,8 @@
         </div>
         <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
           <div class="msim-stage-tabs">
-            <button type="button" id="btnModalDeviceMobile" class="msim-stage-tab active" onclick="setModalSimDevice('mobile')">📱 Điện thoại</button>
-            <button type="button" id="btnModalDeviceDesktop" class="msim-stage-tab" onclick="setModalSimDevice('desktop')">💻 Máy tính</button>
+            <button type="button" id="btnModalDeviceMobile" class="msim-stage-tab active" onclick="setModalSimDevice('mobile')"><i data-lucide="smartphone" style="width:13px;height:13px;"></i> Điện thoại</button>
+            <button type="button" id="btnModalDeviceDesktop" class="msim-stage-tab" onclick="setModalSimDevice('desktop')"><i data-lucide="laptop" style="width:13px;height:13px;"></i> Máy tính</button>
           </div>
           <button type="button" id="btnMobSimPrev" class="btn-notion" style="padding:4px 8px;font-size:11.5px;" onclick="stepMobilePreviewPost(-1)" data-tip="Xem bài trước đó">‹ Trước</button>
           <button type="button" id="btnMobSimNext" class="btn-notion" style="padding:4px 8px;font-size:11.5px;" onclick="stepMobilePreviewPost(1)" data-tip="Xem bài kế tiếp">Sau ›</button>
@@ -929,8 +930,8 @@
         <div id="mbsFooterHint" style="font-size:12px;color:#94a3b8;min-width:0;flex:1;"></div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
           <button type="button" class="btn-notion" onclick="closeMetaComposerModal()">Hủy</button>
-          <button type="button" id="btnMbsSaveDraft" class="btn-notion" style="color:#cbd5e1;" onclick="submitMetaComposer('draft')">💾 Lưu nháp vào Hub</button>
-          <button type="button" id="btnMbsPrimaryPublish" class="btn-notion primary" style="background:#2563eb;padding:8px 18px;font-size:13px;font-weight:600;" onclick="submitMetaComposer('publish')">🚀 Đăng ngay</button>
+          <button type="button" id="btnMbsSaveDraft" class="btn-notion" style="color:#cbd5e1;" onclick="submitMetaComposer('draft')"><i data-lucide="save" style="width:13.5px;height:13.5px;"></i> Lưu nháp vào Hub</button>
+          <button type="button" id="btnMbsPrimaryPublish" class="btn-notion primary" style="padding:8px 18px;font-size:13px;font-weight:600;" onclick="submitMetaComposer('publish')"><i data-lucide="send" style="width:13.5px;height:13.5px;"></i> Đăng ngay</button>
         </div>
       </div>
     </div>
@@ -1192,9 +1193,9 @@
           <div>
             <label style="font-size:11px;color:var(--text-dim);">Ưu tiên</label>
             <select id="devTaskPriority" class="filter-select" style="width:100%;margin-top:3px;">
-              <option value="high">🔴 Cao</option>
-              <option value="medium">🟡 Trung bình</option>
-              <option value="low">⚪ Thấp</option>
+              <option value="high">Cao</option>
+              <option value="medium">Trung bình</option>
+              <option value="low">Thấp</option>
             </select>
           </div>
         </div>
@@ -1202,10 +1203,10 @@
           <div>
             <label style="font-size:11px;color:var(--text-dim);">Trạng thái</label>
             <select id="devTaskStatus" class="filter-select" style="width:100%;margin-top:3px;">
-              <option value="backlog">📋 Backlog</option>
-              <option value="in_progress">🔨 Đang làm</option>
-              <option value="testing">🧪 Testing</option>
-              <option value="done">✅ Done</option>
+              <option value="backlog">Backlog</option>
+              <option value="in_progress">Đang làm</option>
+              <option value="testing">Testing</option>
+              <option value="done">Done</option>
             </select>
           </div>
           <div>
@@ -1623,10 +1624,10 @@
     .notif-bell-btn {
       position: relative; display: inline-flex; align-items: center; justify-content: center;
       width: 34px; height: 32px; border-radius: var(--radius-md);
-      background: #151824; border: 1px solid var(--border); color: var(--text);
-      cursor: pointer; transition: all 0.16s ease;
+      background: #20232b; border: 1px solid var(--border); color: var(--text);
+      cursor: pointer; transition: var(--transition-fast);
     }
-    .notif-bell-btn:hover { border-color: #60a5fa; background: #1b2030; }
+    .notif-bell-btn:hover { border-color: var(--border-hover); background: #292d37; }
     .notif-bell-btn.ringing { animation: p1bBellShake 0.55s ease; border-color: #f59e0b; }
     @keyframes p1bBellShake {
       0%, 100% { transform: rotate(0); }
@@ -1638,41 +1639,40 @@
       position: absolute; top: -5px; right: -6px; min-width: 18px; height: 18px;
       padding: 0 5px; border-radius: 999px; background: #ef4444; color: #fff;
       font-size: 10.5px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center;
-      box-shadow: 0 0 0 2px #0b0d13;
+      box-shadow: 0 0 0 2px #141519;
     }
     .notif-center-panel {
       position: absolute; top: calc(100% + 8px); right: 0; width: 410px; max-width: 92vw;
-      background: #121520; border: 1px solid rgba(148,163,184,0.24); border-radius: 12px;
+      background: #181a20; border: 1px solid var(--border-hover); border-radius: 12px;
       box-shadow: 0 18px 48px rgba(0,0,0,0.62); z-index: 1200; overflow: hidden;
     }
     .notif-center-head {
       display: flex; align-items: center; justify-content: space-between;
-      padding: 11px 14px; border-bottom: 1px solid var(--border); background: #161a27;
+      padding: 11px 14px; border-bottom: 1px solid var(--border); background: #1d2027;
     }
     .notif-sse-pill {
       display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 700;
       padding: 2px 7px; border-radius: 999px; background: rgba(16,185,129,0.15); color: #34d399;
     }
-    .notif-sse-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; box-shadow: 0 0 6px #10b981; }
+    .notif-sse-dot { width: 6px; height: 6px; border-radius: 50%; background: #10b981; }
     .notif-filter-bar {
       display: flex; gap: 5px; padding: 8px 12px; border-bottom: 1px solid var(--border);
-      background: #0f121b; overflow-x: auto;
+      background: #15171c; overflow-x: auto;
     }
     .notif-filter-chip {
       border: 1px solid var(--border); background: transparent; color: var(--text-muted);
       font-size: 11px; padding: 3px 9px; border-radius: 999px; cursor: pointer; white-space: nowrap;
     }
-    .notif-filter-chip.active { background: rgba(59,130,246,0.2); border-color: rgba(96,165,250,0.5); color: #93c5fd; font-weight: 600; }
+    .notif-filter-chip.active { background: rgba(10,132,255,0.18); border-color: rgba(10,132,255,0.42); color: #b4d8ff; font-weight: 600; }
     .notif-center-list { max-height: 410px; overflow-y: auto; display: flex; flex-direction: column; }
     .notif-row-item {
-      padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.05); cursor: pointer;
-      display: flex; flex-direction: column; gap: 4px; transition: background 0.14s ease;
+      padding: 10px 14px; border-bottom: 1px solid var(--border-subtle); cursor: pointer;
+      display: flex; flex-direction: column; gap: 4px; transition: background 0.12s ease;
     }
     .notif-row-item:hover { background: rgba(255,255,255,0.04); }
-    .notif-row-item.unread { background: rgba(59,130,246,0.08); border-left: 3px solid #60a5fa; }
-    .notif-row-item.sev-critical, .notif-row-item.sev-error { border-left: 3px solid #ef4444; }
-    .notif-row-item.sev-priority { border-left: 3px solid #f59e0b; }
-    .notif-row-item.sev-success { border-left: 3px solid #10b981; }
+    .notif-row-item.unread { background: rgba(10,132,255,0.075); }
+    .notif-row-item.sev-critical, .notif-row-item.sev-error { background: rgba(239,68,68,0.075); }
+    .notif-row-item.sev-priority { background: rgba(245,158,11,0.07); }
 
     .live-notif-toast-stack {
       position: fixed; right: 18px; bottom: 18px; z-index: 2500;
@@ -1680,15 +1680,15 @@
       pointer-events: none;
     }
     .live-notif-card {
-      pointer-events: auto; background: #151926; border: 1px solid rgba(148,163,184,0.28);
-      border-left: 4px solid #60a5fa; border-radius: 10px; padding: 10px 12px;
+      pointer-events: auto; background: #1c1f27; border: 1px solid var(--border-hover);
+      border-radius: 10px; padding: 10px 12px;
       box-shadow: 0 12px 32px rgba(0,0,0,0.55); cursor: pointer;
-      animation: p1bSlideIn 0.22s ease-out;
+      animation: p1bSlideIn 0.2s ease-out;
     }
-    .live-notif-card.sev-priority { border-left-color: #f59e0b; }
-    .live-notif-card.sev-success { border-left-color: #10b981; }
-    .live-notif-card.sev-error, .live-notif-card.sev-critical { border-left-color: #ef4444; background: #1d141b; }
-    .live-notif-card.sev-warn { border-left-color: #fbbf24; }
+    .live-notif-card.sev-priority { border-color: rgba(245,158,11,0.45); }
+    .live-notif-card.sev-success { border-color: rgba(16,185,129,0.42); }
+    .live-notif-card.sev-error, .live-notif-card.sev-critical { border-color: rgba(239,68,68,0.48); background: #22181c; }
+    .live-notif-card.sev-warn { border-color: rgba(251,191,36,0.45); }
     @keyframes p1bSlideIn {
       from { opacity: 0; transform: translateY(12px); }
       to { opacity: 1; transform: translateY(0); }
@@ -1722,7 +1722,7 @@
     @media (max-width: 900px) {
       .p1b-wall-row { grid-template-columns: 1fr; }
     }
-    .p1b-wall-row:hover { border-color: rgba(96,165,250,0.42); }
+    .p1b-wall-row:hover { border-color: var(--border-hover); background: #151820; }
     .p1b-media-wrap {
       display: grid; gap: 6px; width: 100%;
     }
@@ -1758,7 +1758,7 @@
       display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); gap: 12px;
       padding: 12px; background: #0d1018; border: 1px solid rgba(255,255,255,0.07); border-radius: 10px;
     }
-    .p1b-inbox-split-row.is-priority { border-color: rgba(245,158,11,0.42); background: linear-gradient(90deg, rgba(245,158,11,0.06), #0d1018 42%); }
+    .p1b-inbox-split-row.is-priority { border-color: rgba(245,158,11,0.35); background: rgba(245,158,11,0.05); }
     .p1b-inbox-left { display: flex; flex-direction: column; gap: 6px; padding-right: 10px; border-right: 1px solid rgba(255,255,255,0.06); }
     .p1b-inbox-right { display: flex; flex-direction: column; gap: 7px; }
     .p1b-reply-textarea {
@@ -1777,10 +1777,9 @@
       border-radius: 9px; border: 1px solid rgba(148,163,184,0.2); background: #161a27;
       color: var(--text-muted); font-size: 12px; cursor: pointer; transition: all 0.14s ease;
     }
-    .p2-acc-chip:hover { border-color: rgba(96,165,250,0.45); color: var(--text); }
+    .p2-acc-chip:hover { border-color: var(--border-hover); color: var(--text); background: #1e222b; }
     .p2-acc-chip.active {
-      background: rgba(37,99,235,0.2); border-color: #60a5fa; color: #f8fafc; font-weight: 600;
-      box-shadow: 0 0 0 1px rgba(96,165,250,0.22);
+      background: rgba(10,132,255,0.16); border-color: rgba(10,132,255,0.38); color: #f8fafc; font-weight: 600;
     }
     .p2-subtab-bar {
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
@@ -1788,12 +1787,16 @@
     }
     .p2-subtab-btn {
       display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px;
-      border-radius: 9px; border: 1px solid var(--border); background: #131724;
+      border-radius: 9px; border: 1px solid var(--border); background: #191c23;
       color: var(--text-muted); font-size: 12.8px; font-weight: 600; cursor: pointer;
+      transition: var(--transition-fast);
+    }
+    .p2-subtab-btn:hover {
+      border-color: var(--border-hover); color: var(--text); background: #21252e;
     }
     .p2-subtab-btn.active {
-      background: linear-gradient(135deg, rgba(59,130,246,0.24), rgba(99,102,241,0.2));
-      border-color: #60a5fa; color: #fff;
+      background: rgba(10,132,255,0.16);
+      border-color: rgba(10,132,255,0.38); color: #fff;
     }
     .p2-history-row {
       display: grid; grid-template-columns: 150px minmax(0, 1fr) minmax(0, 1.15fr); gap: 12px;
@@ -1827,11 +1830,10 @@
        META BUSINESS SUITE PLANNER UI (MODERN CALENDAR & PAGE PICKER)
        ================================================================ */
     .mp-shell {
-      background: #0e111a;
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      border-radius: 14px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
       overflow: visible;
-      box-shadow: 0 8px 30px rgba(0, 0, 0, 0.28);
     }
     .mp-toolbar {
       display: flex;
@@ -1839,10 +1841,10 @@
       justify-content: space-between;
       gap: 12px;
       flex-wrap: wrap;
-      padding: 12px 16px;
-      background: linear-gradient(180deg, rgba(255,255,255,0.03), rgba(255,255,255,0.01));
-      border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-      border-radius: 14px 14px 0 0;
+      padding: 11px 16px;
+      background: #17191f;
+      border-bottom: 1px solid var(--border);
+      border-radius: 12px 12px 0 0;
     }
     .mp-seg {
       display: inline-flex;
@@ -1944,7 +1946,7 @@
       cursor: pointer;
       transition: all 0.14s ease;
     }
-    .mp-picker-btn:hover { border-color: rgba(96,165,250,0.5); background: #182032; }
+    .mp-picker-btn:hover { border-color: var(--border-hover); background: #20232c; }
     .mp-picker-btn-text {
       overflow: hidden;
       text-overflow: ellipsis;
@@ -2091,20 +2093,19 @@
     .mp-day-cell:hover .mp-day-add, .mp-week-col:hover .mp-day-add { opacity: 1; }
     .mp-day-add:hover { background: #1877f2; border-color: #1877f2; color: #fff; }
     .mp-card {
-      background: #151926;
-      border: 1px solid rgba(148, 163, 184, 0.14);
+      background: #1d2028;
+      border: 1px solid var(--border);
       border-radius: 8px;
       padding: 5px 7px;
       cursor: pointer;
       display: flex;
       align-items: center;
       gap: 6px;
-      transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+      transition: border-color 0.12s ease, background-color 0.12s ease;
     }
     .mp-card:hover {
-      background: #1b2133;
-      border-color: rgba(96, 165, 250, 0.45);
-      transform: translateY(-1px);
+      background: #252933;
+      border-color: var(--border-hover);
     }
     .mp-card-thumb {
       width: 28px;
@@ -2158,20 +2159,19 @@
       border-bottom-color: rgba(59, 130, 246, 0.35);
     }
     .mp-week-card {
-      background: #151926;
-      border: 1px solid rgba(148, 163, 184, 0.14);
-      border-radius: 10px;
+      background: #1d2028;
+      border: 1px solid var(--border);
+      border-radius: 9px;
       padding: 8px 9px;
       cursor: pointer;
       display: flex;
       flex-direction: column;
       gap: 6px;
-      transition: transform 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+      transition: border-color 0.12s ease, background-color 0.12s ease;
     }
     .mp-week-card:hover {
-      background: #1b2133;
-      border-color: rgba(96, 165, 250, 0.45);
-      transform: translateY(-1px);
+      background: #252933;
+      border-color: var(--border-hover);
     }
     .mp-cta-btn {
       display: inline-flex;
@@ -2179,23 +2179,23 @@
       gap: 6px;
       height: 32px;
       padding: 0 13px;
-      border-radius: 9px;
-      border: none;
-      background: linear-gradient(135deg, #1877f2, #3b82f6);
+      border-radius: 8px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      background: #0a84ff;
       color: #ffffff;
       font-size: 12px;
-      font-weight: 700;
+      font-weight: 600;
       cursor: pointer;
-      box-shadow: 0 2px 10px rgba(24, 119, 242, 0.32);
-      transition: filter 0.14s ease, transform 0.12s ease;
+      transition: background-color 0.12s ease, border-color 0.12s ease;
     }
-    .mp-cta-btn:hover { filter: brightness(1.1); transform: translateY(-1px); }
+    .mp-cta-btn:hover { background: #2492ff; border-color: rgba(255, 255, 255, 0.2); }
+    .mp-cta-btn:active { transform: scale(0.985); }
 
     /* Meta Business Suite — Modern Fanpage Engine Cards & Filter Bar */
     .fb-mod-head {
       display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-      padding: 10px 14px; border-radius: 12px;
-      background: #111420; border: 1px solid rgba(255,255,255,0.07);
+      padding: 10px 14px; border-radius: 11px;
+      background: var(--bg-surface); border: 1px solid var(--border);
     }
     .fb-page-engine-grid {
       display: grid;
@@ -2203,29 +2203,27 @@
       gap: 10px;
     }
     .fb-page-engine-card {
-      background: #121521;
-      border: 1px solid rgba(255,255,255,0.08);
-      border-radius: 12px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border);
+      border-radius: 11px;
       padding: 12px 14px;
       display: flex;
       flex-direction: column;
       gap: 10px;
       cursor: pointer;
-      transition: border-color 0.15s ease, background 0.15s ease, transform 0.12s ease;
+      transition: border-color 0.12s ease, background-color 0.12s ease;
     }
     .fb-page-engine-card:hover {
-      border-color: rgba(96,165,250,0.45);
-      background: #161a29;
-      transform: translateY(-1px);
+      border-color: var(--border-hover);
+      background: var(--bg-card);
     }
     .fb-page-engine-card.active-filter {
-      border-color: #2563eb;
-      background: rgba(37,99,235,0.11);
-      box-shadow: 0 0 0 1px rgba(37,99,235,0.35);
+      border-color: rgba(10, 132, 255, 0.45);
+      background: rgba(10, 132, 255, 0.09);
     }
     .fb-page-avatar {
-      width: 30px; height: 30px; border-radius: 9px;
-      background: linear-gradient(135deg, #1877f2, #2563eb);
+      width: 30px; height: 30px; border-radius: 8px;
+      background: #1877f2;
       color: #fff; font-weight: 800; font-size: 15px;
       display: inline-flex; align-items: center; justify-content: center;
       flex-shrink: 0;
@@ -2892,9 +2890,9 @@
       transition: all 0.12s ease;
     }
     .fbi-quick-chip:hover {
-      border-color: #818cf8;
+      border-color: var(--border-hover);
       color: #ffffff;
-      background: rgba(99, 102, 241, 0.16);
+      background: rgba(255, 255, 255, 0.08);
     }
     @media (max-width: 960px) {
       .fbi-split {
@@ -2977,14 +2975,14 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=18.3"></script>
-  <script src="/static/js/studio.js?v=8.0"></script>
-  <script src="/static/js/review.js?v=18.3"></script>
-  <script src="/static/js/operation.js?v=18.0"></script>
-  <script src="/static/js/shopee_hub.js?v=18.0"></script>
-  <script src="/static/js/dev.js?v=18.1"></script>
-  <script src="/static/js/admin.js?v=18.3"></script>
-  <script src="/static/js/notes.js?v=11.2"></script>
+  <script src="/static/js/core_content.js?v=18.4"></script>
+  <script src="/static/js/studio.js?v=18.4"></script>
+  <script src="/static/js/review.js?v=18.4"></script>
+  <script src="/static/js/operation.js?v=18.4"></script>
+  <script src="/static/js/shopee_hub.js?v=18.4"></script>
+  <script src="/static/js/dev.js?v=18.4"></script>
+  <script src="/static/js/admin.js?v=18.4"></script>
+  <script src="/static/js/notes.js?v=18.4"></script>
   <script id="phase1bOpsScript">
     // =========================================================================
     // PHASE 1B: LIVE SSE NOTIFICATION CENTER + COMPACT 2-ZONE THREADS OPS UI
@@ -3415,12 +3413,13 @@
       // 1. Account Switcher Chips (Project Aggregate + Each @handle)
       const accChipsHtml = `
         <button type="button" class="p2-acc-chip ${selCid === 'all' ? 'active' : ''}" onclick="selectThreadsAccountScope('all')">
-          <span>📊 Tổng hợp Dự án (${accounts.length} nick)</span>
+          <i data-lucide="bar-chart-2" style="width:13px;height:13px;"></i>
+          <span>Tổng hợp Dự án (${accounts.length} nick)</span>
           <span class="pill" style="font-size:10px;">Wall ${totalWallPosted}/${totalWallPlanned}</span>
         </button>
         ${accounts.map(a => `
           <button type="button" class="p2-acc-chip ${selCid === a.channel_id ? 'active' : ''}" onclick="selectThreadsAccountScope('${p1bEsc(a.channel_id)}')">
-            <span>${a.is_checkpoint ? '🚨' : (a.is_online ? '🟢' : '⚪')}</span>
+            <span class="dev-dot ${a.is_checkpoint ? 'warn' : (a.is_online ? 'online' : 'offline')}"></span>
             <span>${p1bEsc(a.handle)}</span>
             <span class="pill" style="font-size:10px;background:rgba(255,255,255,0.07);">
               Wall ${a.wall_posted_day}/${a.wall_planned_day || 0} · Reply ${a.replied_today_count}/${a.max_replies_day}
@@ -3428,7 +3427,7 @@
           </button>
         `).join('')}
         <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11px;margin-left:auto;" onclick="switchShopSubTab('brand_voice')" title="Thêm hoặc chỉnh vai diễn (Persona) cho từng nick Threads trong dự án">
-          + Quản lý @Account &amp; Vai diễn
+          <i data-lucide="plus" style="width:12px;height:12px;"></i> Quản lý @Account &amp; Vai diễn
         </button>
       `;
 
@@ -3495,16 +3494,16 @@
               </div>
               <div style="display:flex;flex-direction:column;gap:5px;align-items:stretch;min-width:126px;" onclick="event.stopPropagation()">
                 <button type="button" class="btn-notion" style="justify-content:center;padding:5px 10px;font-size:11.5px;color:#93c5fd;" onclick="openMobilePreviewModal('${p1bEsc(p.id)}', event)">
-                  📱 Xem ĐT
+                  <i data-lucide="smartphone" style="width:13px;height:13px;"></i> Xem ĐT
                 </button>
                 ${!['approved', 'filled', 'posted'].includes(p.status) ? `
                   <button type="button" class="btn-notion" style="justify-content:center;padding:5px 10px;font-size:11.5px;color:#6ee7b7;border-color:rgba(16,185,129,0.4);" onclick="quickApproveFromHome('${p1bEsc(p.id)}', event)">
-                    ✓ Duyệt
+                    <i data-lucide="check" style="width:13px;height:13px;"></i> Duyệt
                   </button>
                 ` : ''}
                 ${p.status !== 'posted' ? `
-                  <button type="button" id="btnPubNow_${p1bEsc(p.id)}" class="btn-notion primary" style="justify-content:center;padding:5px 10px;font-size:11.5px;background:#2563eb;" onclick="publishThreadsPostNow('${p1bEsc(p.id)}')">
-                    🧵 Đăng Threads
+                  <button type="button" id="btnPubNow_${p1bEsc(p.id)}" class="btn-notion primary" style="justify-content:center;padding:5px 10px;font-size:11.5px;" onclick="publishThreadsPostNow('${p1bEsc(p.id)}')">
+                    <i data-lucide="send" style="width:13px;height:13px;"></i> Đăng Threads
                   </button>
                 ` : (p.post_url ? `<a href="${p1bEsc(p.post_url)}" target="_blank" class="btn-notion" style="justify-content:center;padding:4px 8px;font-size:11px;text-decoration:none;color:#93c5fd;">Xem bài ↗</a>` : '')}
               </div>
@@ -3772,23 +3771,26 @@
           <div class="p2-subtab-bar">
             <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button type="button" class="p2-subtab-btn ${P1B.activeThreadsTab === 'wall' ? 'active' : ''}" onclick="selectThreadsInnerTab('wall')">
-                <span>📅 Kế Hoạch Đăng Wall Ngày</span>
-                <span class="pill" style="font-size:10.5px;">${((ws.wall_tab || {}).day_posts || []).length} bài${ownPendingCnt ? ` · 💬 ${ownPendingCnt}` : ''}</span>
+                <i data-lucide="calendar-days" style="width:14px;height:14px;"></i>
+                <span>Kế Hoạch Đăng Wall Ngày</span>
+                <span class="pill" style="font-size:10.5px;">${((ws.wall_tab || {}).day_posts || []).length} bài${ownPendingCnt ? ` · ${ownPendingCnt} cmt` : ''}</span>
               </button>
               <button type="button" class="p2-subtab-btn ${P1B.activeThreadsTab === 'replies' ? 'active' : ''}" onclick="selectThreadsInnerTab('replies')">
-                <span>💬 Duyệt Mẻ Reply &amp; Lịch Sử</span>
-                <span class="pill" style="font-size:10.5px;background:${totalBatchReady ? 'rgba(245,158,11,0.25)' : 'rgba(255,255,255,0.08)'};color:${totalBatchReady ? '#fcd34d' : 'inherit'};">
+                <i data-lucide="message-square" style="width:14px;height:14px;"></i>
+                <span>Duyệt Mẻ Reply &amp; Lịch Sử</span>
+                <span class="pill" style="font-size:10.5px;background:${totalBatchReady ? 'rgba(245,158,11,0.2)' : 'rgba(255,255,255,0.08)'};color:${totalBatchReady ? '#fcd34d' : 'inherit'};">
                   ${totalBatchReady} chờ duyệt · ${totalDripQueued ? `${totalDripQueued} đang rải · ` : ''}${totalRepliedHist} đã đi
                 </span>
               </button>
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="promptGeminiAiKeyConfig()" title="Cấu hình Gemini API Key để Server tự viết nháp 24/7 theo SKILL.md">
-                ${aiCfg.has_key ? '🤖 AI Auto-Draft: Gemini Flash' : '🔑 Gắn Gemini Key (Đang dùng Smart Draft)'}
+                <i data-lucide="${aiCfg.has_key ? 'sparkles' : 'key-round'}" style="width:12.5px;height:12.5px;"></i>
+                ${aiCfg.has_key ? 'AI Auto-Draft: Gemini Flash' : 'Gắn Gemini Key'}
               </button>
-              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;color:#93c5fd;border-color:rgba(59,130,246,0.4);" onclick="runThreadsPatrolNow('${p1bEsc(shop.id)}')" title="Bảo Chrome máy Mac mở tab ngầm quét /activity + săn Hot Threads mới + đo View/Tym bài đã đăng">📡 Tuần tra &amp; Đo View ngay</button>
-              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="openQuotaConfigModal('${p1bEsc(shop.id)}')">⚙️ Quota &amp; Giãn cách</button>
-              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="runSchedulerTickNow()">⚡ Chạy nhịp 60s ngay</button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;color:#93c5fd;border-color:rgba(10,132,255,0.32);" onclick="runThreadsPatrolNow('${p1bEsc(shop.id)}')" title="Bảo Chrome máy Mac mở tab ngầm quét /activity + săn Hot Threads mới + đo View/Tym bài đã đăng"><i data-lucide="radar" style="width:12.5px;height:12.5px;"></i> Tuần tra &amp; Đo View</button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="openQuotaConfigModal('${p1bEsc(shop.id)}')"><i data-lucide="sliders-horizontal" style="width:12.5px;height:12.5px;"></i> Quota &amp; Giãn cách</button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="runSchedulerTickNow()"><i data-lucide="zap" style="width:12.5px;height:12.5px;"></i> Chạy nhịp 60s</button>
             </div>
           </div>
 
