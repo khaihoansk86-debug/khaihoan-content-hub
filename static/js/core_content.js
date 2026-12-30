@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '19.0';
+    const HUB_CLIENT_UI_BUILD = '19.1';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -2212,25 +2212,45 @@ const $ = id => document.getElementById(id);
       const isMgr = CURRENT_USER && ['admin', 'manager'].includes(CURRENT_USER.role);
       const owners = _resolveProfileOwners(shop);
       const projRef = _formatProjRef(shop);
-      const approvedCnt = (shopPosts || []).filter(p => p.status === 'approved' || p.status === 'filled').length;
       const ownerChipsHtml = owners.length
-        ? owners.map(u => `<span class="owner-chip" title="@${esc(u.username || u.id)}"><i data-lucide="user" style="width:11px;height:11px;"></i> ${esc(u.display_name)}${u.username ? ` (@${esc(u.username)})` : ''}</span>`).join(' ')
-        : `<span class="owner-chip unassigned"><i data-lucide="alert-circle" style="width:11px;height:11px;"></i> Chưa gán phụ trách</span>`;
+        ? owners.map(u => {
+            const initChr = String(u.display_name || u.username || 'U').trim().charAt(0).toUpperCase();
+            return `<span class="cmd-owner-pill" title="@${esc(u.username || u.id)}"><span class="cmd-owner-ava">${esc(initChr)}</span><span>${esc(u.display_name)}</span>${u.username ? `<span class="cmd-owner-handle">@${esc(u.username)}</span>` : ''}</span>`;
+          }).join('')
+        : `<span class="cmd-owner-pill unassigned"><i data-lucide="alert-circle" style="width:11.5px;height:11.5px;"></i><span>Chưa gán phụ trách</span></span>`;
 
       bar.style.display = 'flex';
       bar.innerHTML = `
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <button type="button" class="btn-notion" style="padding:4px 10px;font-size:12px;" onclick="selectWorkspaceView('home')">
-            <i data-lucide="arrow-left" style="width:13px;height:13px;"></i> Về Catalogue Dự án
+        <div class="cmd-bar-cluster">
+          <button type="button" class="cmd-back-pill" onclick="selectWorkspaceView('home')">
+            <i data-lucide="arrow-left" style="width:13px;height:13px;"></i>
+            <span>Về Catalogue Dự án</span>
           </button>
-          <span class="ref-code-pill" title="Bấm để copy Mã dự án dùng gọi với Anti" onclick="copyRefCode('${esc(projRef)}', '${esc(projRef)}', event)">Mã dự án: ${esc(projRef)}</span>
-          <span style="font-size:12px;color:var(--text-dim);">Đảm nhiệm:</span>
-          ${ownerChipsHtml}
-          ${isMgr ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="openAssignOwnersModal('${esc(shop.id)}', event)"><i data-lucide="pen-line" style="width:12px;height:12px;"></i> Phân công</button>` : ''}
+          <span class="bar-v-sep"></span>
+          <div class="cmd-meta-pod">
+            <button type="button" class="cmd-code-chip" title="Bấm để copy Mã dự án dùng gọi với Anti" onclick="copyRefCode('${esc(projRef)}', '${esc(projRef)}', event)">
+              <span class="cmd-code-dot"></span>
+              <span>Mã: <b>${esc(projRef)}</b></span>
+              <i data-lucide="copy" style="width:10.5px;height:10.5px;opacity:0.75;"></i>
+            </button>
+            <span class="pod-dot-sep"></span>
+            <span class="cmd-pod-label">Đảm nhiệm</span>
+            ${ownerChipsHtml}
+            ${isMgr ? `<button type="button" class="cmd-pod-action" onclick="openAssignOwnersModal('${esc(shop.id)}', event)"><i data-lucide="pen-line" style="width:11.5px;height:11.5px;"></i><span>Phân công</span></button>` : ''}
+          </div>
         </div>
-        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-          ${isMgr ? `<button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="switchShopSubTab('brand_voice')" title="Cấu hình kênh &amp; giọng văn (Brand Voice)"><i data-lucide="sliders-horizontal" style="width:12.5px;height:12.5px;"></i> Cài đặt Kênh &amp; Voice</button>` : ''}
-          ${isMgr ? `<button type="button" class="btn-notion danger" style="padding:4px 10px;font-size:11.5px;" onclick="deleteShopProfile('${esc(shop.id)}', event)"><i data-lucide="trash-2" style="width:12px;height:12px;"></i> Bỏ dự án</button>` : ''}
+        <div class="cmd-bar-cluster">
+          ${isMgr ? `<div class="cmd-action-pod">
+            <button type="button" class="cmd-pod-btn" onclick="switchShopSubTab('brand_voice')" title="Cấu hình kênh &amp; giọng văn (Brand Voice)">
+              <i data-lucide="sliders-horizontal" style="width:12.5px;height:12.5px;color:#7cc4ff;"></i>
+              <span>Cài đặt Kênh &amp; Voice</span>
+            </button>
+            <span class="pod-dot-sep"></span>
+            <button type="button" class="cmd-pod-btn danger" onclick="deleteShopProfile('${esc(shop.id)}', event)">
+              <i data-lucide="trash-2" style="width:12px;height:12px;"></i>
+              <span>Bỏ dự án</span>
+            </button>
+          </div>` : ''}
         </div>
       `;
       refreshIcons();
@@ -5216,17 +5236,27 @@ const $ = id => document.getElementById(id);
       mount.innerHTML = `
         <div style="display:flex;flex-direction:column;gap:12px;">
           <div class="fb-mod-head">
-            <div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;">
-              ${_mpPlatBadgeHtml('fb')}
-              <strong style="font-size:14px;color:#f8fafc;letter-spacing:-0.01em;">Fanpage Facebook</strong>
-              <span class="fb-status-pill api" style="font-size:11px;padding:2px 8px;">${tokenizedCnt}/${fbChannels.length} kết nối API</span>
-              ${slaCornerPillHtml}
-              ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="fb-card-btn" onclick="toggleFbModulePageFilter('')"><i data-lucide="x" style="width:12px;height:12px;"></i> Hiện tất cả ${fbChannels.length} Page</button>` : ''}
+            <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+              <span class="mod-hero-emblem fb">${window.hubPlatSvg('fb', 15)}</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong style="font-size:14.2px;color:#f8fafc;letter-spacing:-0.015em;">Fanpage Facebook</strong>
+                <span class="bar-v-sep"></span>
+                <div class="cmd-telemetry-pod">
+                  <span class="fb-status-pill api" style="font-size:11px;padding:2.5px 9px;">
+                    <span class="live-led-dot"></span>
+                    <span>${tokenizedCnt}/${fbChannels.length} kết nối API</span>
+                  </span>
+                  ${slaCornerPillHtml}
+                </div>
+                ${FB_MOD_CHANNEL_FILTER ? `<button type="button" class="fb-card-btn" onclick="toggleFbModulePageFilter('')"><i data-lucide="x" style="width:12px;height:12px;"></i> Hiện tất cả ${fbChannels.length} Page</button>` : ''}
+              </div>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
-              ${tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;color:#93c5fd;border-color:rgba(10,132,255,0.32);" onclick="reconcileFbPublishedPostsNow('${esc(shop.id)}')" data-tip="Đồng bộ ngược bài & Reels đã đăng trên Meta về Lịch Hub + chấm điểm bài thắng để Vít Ads"><i data-lucide="rotate-cw" style="width:12.5px;height:12.5px;"></i> Kéo bài &amp; Reels Meta</button>` : ''}
-              ${isMgr && tokenizedCnt > 0 ? `<button type="button" class="fb-card-btn" style="padding:6px 10px;font-size:11.5px;" onclick="inspectFbTokensHealthNow('${esc(shop.id)}')" data-tip="Kiểm tra hạn Token của toàn bộ Fanpage"><i data-lucide="shield-check" style="width:12.5px;height:12.5px;"></i> Hạn Token</button>` : ''}
-              ${isMgr ? `<button type="button" class="fb-card-btn" style="padding:6px 11px;font-size:12px;color:#6ee7b7;border-color:rgba(16,185,129,0.32);background:rgba(16,185,129,0.08);" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')"><i data-lucide="key-round" style="width:13px;height:13px;"></i> Nạp Token</button>` : ''}
+            <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
+              <div class="cmd-action-pod">
+                ${tokenizedCnt > 0 ? `<button type="button" class="cmd-pod-btn" style="color:#a8d4ff;" onclick="reconcileFbPublishedPostsNow('${esc(shop.id)}')" data-tip="Đồng bộ ngược bài & Reels đã đăng trên Meta về Lịch Hub + chấm điểm bài thắng để Vít Ads"><i data-lucide="rotate-cw" style="width:12.5px;height:12.5px;"></i><span>Kéo bài &amp; Reels Meta</span></button>` : ''}
+                ${isMgr && tokenizedCnt > 0 ? `<span class="pod-dot-sep"></span><button type="button" class="cmd-pod-btn" onclick="inspectFbTokensHealthNow('${esc(shop.id)}')" data-tip="Kiểm tra hạn Token của toàn bộ Fanpage"><i data-lucide="shield-check" style="width:12.5px;height:12.5px;"></i><span>Hạn Token</span></button>` : ''}
+                ${isMgr ? `<span class="pod-dot-sep"></span><button type="button" class="cmd-pod-btn emerald" onclick="openFbUserTokenConnectModal('${esc(shop.id)}')"><i data-lucide="key-round" style="width:12.5px;height:12.5px;"></i><span>Nạp Token</span></button>` : ''}
+              </div>
               <button type="button" class="mp-cta-btn" onclick="openMetaComposerModal('${esc(shop.id)}', 'fb', '${esc(FB_MOD_CHANNEL_FILTER)}', 'post')"><i data-lucide="plus" style="width:14px;height:14px;"></i> Bài mới</button>
             </div>
           </div>
@@ -5234,13 +5264,16 @@ const $ = id => document.getElementById(id);
           ${FB_MOD_VIEW !== 'inbox' && fbChannels.length ? `<div class="fb-page-engine-grid">${pageCardsHtml}</div>` : ''}
 
           <div class="fb-filter-bar">
-            <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
+            <div style="display:flex;gap:7px;flex-wrap:wrap;align-items:center;">
               ${FB_MOD_VIEW !== 'inbox' ? `
-                <button type="button" class="fb-filter-chip ${!FB_MOD_STATUS_FILTER ? 'active' : ''}" onclick="setFbStatusFilter('')">Tất cả <span class="cnt">${stCounts.all}</span></button>
-                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'draft' ? 'active' : ''}" onclick="setFbStatusFilter('draft')">Nháp <span class="cnt">${chFilteredPosts.filter(p => p.status === 'draft' || p.status === 'idea').length}</span></button>
-                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" onclick="setFbStatusFilter('review')">Chờ duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'review').length}</span></button>
-                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="setFbStatusFilter('approved')">Đã duyệt <span class="cnt">${stCounts.approved}</span></button>
-                <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" onclick="setFbStatusFilter('posted')">Đã đăng <span class="cnt">${stCounts.posted}</span></button>
+                <div class="fb-status-seg">
+                  <button type="button" class="fb-filter-chip ${!FB_MOD_STATUS_FILTER ? 'active' : ''}" onclick="setFbStatusFilter('')">Tất cả <span class="cnt">${stCounts.all}</span></button>
+                  <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'draft' ? 'active' : ''}" onclick="setFbStatusFilter('draft')">Nháp <span class="cnt">${chFilteredPosts.filter(p => p.status === 'draft' || p.status === 'idea').length}</span></button>
+                  <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" onclick="setFbStatusFilter('review')">Chờ duyệt <span class="cnt">${chFilteredPosts.filter(p => p.status === 'review').length}</span></button>
+                  <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="setFbStatusFilter('approved')">Đã duyệt <span class="cnt">${stCounts.approved}</span></button>
+                  <button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" onclick="setFbStatusFilter('posted')">Đã đăng <span class="cnt">${stCounts.posted}</span></button>
+                </div>
+                ${(stCounts.overdue_sched > 0 || stCounts.ads_winners > 0 || stCounts.need_media_anti > 0 || stCounts.link_warn > 0) ? `<span class="bar-v-sep"></span>` : ''}
                 ${stCounts.overdue_sched > 0 ? `<button type="button" class="fb-filter-chip warn" style="color:#fde68a;border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);" onclick="openAutoSpreadOverdueModal('${esc(shop.id)}', '${esc(FB_MOD_CHANNEL_FILTER)}', 'fb', event)" data-tip="Tự động rải đều các bài chưa đăng bị quá hạn lịch cũ sang ngày mới (hoặc copy lệnh cho Anti rải)"><i data-lucide="calendar-clock" style="width:13px;height:13px;"></i> Rải lịch cũ <span class="cnt">${stCounts.overdue_sched}</span></button>` : ''}
                 ${stCounts.ads_winners > 0 ? `<button type="button" class="fb-filter-chip ${FB_MOD_STATUS_FILTER === 'ads_winners' ? 'active' : ''}" style="color:#fde68a;border-color:rgba(245,158,11,0.35);background:rgba(245,158,11,0.1);" onclick="setFbStatusFilter('ads_winners')"><i data-lucide="trending-up" style="width:13px;height:13px;"></i> Đề xuất Vít Ads <span class="cnt">${stCounts.ads_winners}</span></button>` : ''}
                 ${stCounts.need_media_anti > 0 ? `<button type="button" class="fb-filter-chip warn ${FB_MOD_STATUS_FILTER === 'need_media_anti' ? 'active' : ''}" onclick="setFbStatusFilter('need_media_anti')"><i data-lucide="image-plus" style="width:13px;height:13px;"></i> Chờ Anti chọn ảnh <span class="cnt">${stCounts.need_media_anti}</span></button>` : ''}

@@ -749,50 +749,152 @@
       max-width: none;
     }
 
-    /* SHOP SUB-TABS (Kế hoạch bài viết vs Brand Voice Tiệm) */
+    /* SHOP SUB-TABS: DUAL-ISLAND SCULPTED GLASS SEGMENTED DOCKS (v19.1) */
     .shop-nav-tabs {
       display: flex;
-      gap: 8px;
-      border-bottom: 1px solid var(--border);
-      padding-bottom: 8px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 2px 0 4px;
+      border-bottom: none;
+    }
+
+    .shop-plat-dock,
+    .shop-tool-dock {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 4.5px;
+      border-radius: 13px;
+      background: linear-gradient(180deg, rgba(10, 16, 32, 0.86) 0%, rgba(15, 23, 43, 0.82) 100%);
+      border: 1px solid rgba(176, 210, 255, 0.15);
+      box-shadow:
+        inset 0 2px 5px rgba(2, 6, 16, 0.65),
+        0 1px 0 rgba(210, 230, 255, 0.09),
+        0 8px 20px -6px rgba(2, 6, 18, 0.55);
+    }
+    .shop-plat-dock::before,
+    .shop-tool-dock::before {
+      content: "";
+      position: absolute;
+      top: -1px;
+      left: 16%;
+      right: 16%;
+      height: 1px;
+      pointer-events: none;
+      background: linear-gradient(90deg, transparent, rgba(140, 202, 255, 0.52), rgba(235, 246, 255, 0.82), rgba(164, 134, 255, 0.48), transparent);
     }
 
     .shop-nav-tab {
+      position: relative;
       display: inline-flex;
       align-items: center;
-      gap: 7px;
-      padding: 6px 14px;
+      gap: 8px;
+      padding: 7px 14px;
       font-size: 13px;
-      font-weight: 500;
-      color: var(--text-muted);
-      border-radius: 9px;
+      font-weight: 600;
+      color: #a6b4d0;
+      border-radius: 9.5px;
       border: 1px solid transparent;
       cursor: pointer;
       transition: var(--transition-fast);
       user-select: none;
     }
+    .shop-nav-tab.tool-tab {
+      font-size: 12.3px;
+      padding: 6.5px 12px;
+      font-weight: 500;
+    }
+
+    .shop-nav-tab .mp-plat-badge {
+      width: 20px;
+      height: 20px;
+      border-radius: 6px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 2px 6px rgba(0, 0, 0, 0.36);
+    }
+
+    .shop-nav-tab .mod-live-badge {
+      font-size: 10.8px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      padding: 1.5px 7px;
+      border-radius: 999px;
+      background: rgba(148, 184, 255, 0.12);
+      border: 1px solid rgba(176, 210, 255, 0.16);
+      color: #cbd8f0;
+    }
+    .shop-nav-tab .mod-live-badge.fb-cnt {
+      background: rgba(24, 134, 255, 0.18);
+      border-color: rgba(96, 176, 255, 0.32);
+      color: #a8d4ff;
+    }
+    .shop-nav-tab .mod-live-badge.th-cnt {
+      background: rgba(239, 68, 68, 0.22);
+      border-color: rgba(248, 113, 113, 0.42);
+      color: #fecaca;
+    }
+    .shop-nav-tab .mod-live-badge.tk-cnt {
+      background: rgba(244, 63, 94, 0.18);
+      border-color: rgba(251, 113, 133, 0.35);
+      color: #fecdd3;
+    }
 
     .shop-nav-tab i,
-    .shop-nav-tab svg.lucide { width: 15px; height: 15px; stroke-width: 1.75; }
+    .shop-nav-tab svg.lucide { width: 14.5px; height: 14.5px; stroke-width: 1.8; }
 
     .shop-nav-tab:hover {
-      background: linear-gradient(180deg, rgba(255, 255, 255, 0.085) 0%, rgba(255, 255, 255, 0.04) 100%);
-      border-color: rgba(255, 255, 255, 0.1);
+      background: linear-gradient(180deg, rgba(148, 192, 255, 0.12) 0%, rgba(148, 192, 255, 0.05) 100%);
+      border-color: rgba(186, 214, 255, 0.16);
       color: #ffffff;
       transform: translate3d(0, -1px, 0);
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.11),
-        0 4px 10px -2px rgba(0, 0, 0, 0.42);
     }
 
     .shop-nav-tab:active { transform: scale(0.98); }
 
     .shop-nav-tab.active {
-      background: linear-gradient(180deg, rgba(52, 74, 122, 0.88) 0%, rgba(34, 48, 84, 0.94) 100%);
-      border-color: rgba(164, 202, 255, 0.28);
+      background: linear-gradient(180deg, rgba(52, 82, 146, 0.72) 0%, rgba(30, 48, 92, 0.86) 100%);
+      border-color: rgba(140, 196, 255, 0.45);
       color: #ffffff;
-      font-weight: 600;
-      box-shadow: var(--shadow-3d-pill-active);
+      font-weight: 700;
+      box-shadow:
+        inset 0 1px 0 rgba(230, 244, 255, 0.25),
+        0 6px 16px -3px rgba(2, 6, 18, 0.6),
+        0 2px 8px rgba(29, 144, 255, 0.2);
+    }
+    .shop-nav-tab.mod-tab-fb.active {
+      background: linear-gradient(180deg, rgba(32, 132, 255, 0.36) 0%, rgba(16, 84, 198, 0.24) 100%);
+      border-color: rgba(96, 180, 255, 0.54);
+    }
+    .shop-nav-tab.mod-tab-threads.active {
+      background: linear-gradient(180deg, rgba(148, 163, 235, 0.28) 0%, rgba(79, 92, 168, 0.2) 100%);
+      border-color: rgba(196, 210, 255, 0.46);
+    }
+    .shop-nav-tab.mod-tab-tiktok.active {
+      background: linear-gradient(180deg, rgba(254, 44, 85, 0.3) 0%, rgba(20, 184, 166, 0.16) 100%);
+      border-color: rgba(251, 113, 133, 0.52);
+    }
+    /* Signature Glowing Bottom LED Laser Indicator on Active Platform & Tool Tabs */
+    .shop-nav-tab.active::after {
+      content: "";
+      position: absolute;
+      bottom: -1px;
+      left: 22%;
+      right: 22%;
+      height: 2px;
+      border-radius: 99px;
+      background: linear-gradient(90deg, transparent, #64beff, #ffffff, #64beff, transparent);
+      box-shadow: 0 0 10px rgba(64, 178, 255, 0.9);
+    }
+    .shop-nav-tab.mod-tab-threads.active::after {
+      background: linear-gradient(90deg, transparent, #c7d2fe, #ffffff, #c7d2fe, transparent);
+      box-shadow: 0 0 10px rgba(199, 210, 254, 0.85);
+    }
+    .shop-nav-tab.mod-tab-tiktok.active::after {
+      background: linear-gradient(90deg, transparent, #fb7185, #5eead4, #fb7185, transparent);
+      box-shadow: 0 0 10px rgba(251, 113, 133, 0.85);
     }
 
     /* iOS / macOS Carved 3D Segmented Capsule Switcher */
@@ -5756,4 +5858,313 @@
       color: #cbd5e1;
       white-space: pre-wrap;
       font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+
+    /* =========================================================================
+       v19.1 SCULPTED 2026 macOS GLASS COMMAND BARS, PODS & LED INDICATORS
+       (Zero-blur 120fps specular horizon beams · Carved pods · Laser active tabs)
+       ========================================================================= */
+    .project-top-nav,
+    .ov-strip,
+    .cat-staff-bar,
+    .filter-bar,
+    .it-dev-filter-bar,
+    .it-toolbar,
+    .kb-breadcrumb-bar,
+    .cat-plat-bar,
+    .fleet-subview-bar,
+    .channel-filter-bar,
+    .p1b-ops-strip,
+    .p2-acc-rail {
+      position: relative;
+      border-radius: 14px;
+      background:
+        linear-gradient(90deg, rgba(42, 128, 255, 0.08) 0%, rgba(30, 44, 78, 0.84) 24%, rgba(18, 27, 50, 0.9) 100%);
+      border: 1px solid rgba(176, 210, 255, 0.17);
+      box-shadow:
+        inset 0 1px 0 rgba(226, 240, 255, 0.18),
+        inset 0 -1px 0 rgba(4, 9, 22, 0.45),
+        0 0 0 1px rgba(3, 7, 18, 0.52),
+        0 12px 26px -6px rgba(2, 6, 18, 0.6);
+    }
+
+    /* Centered Chamfered Top Specular Horizon Beam (100% Symmetric, Zero Corner Glare) */
+    .project-top-nav::before,
+    .ov-strip::before,
+    .cat-staff-bar::before,
+    .filter-bar::before,
+    .it-dev-filter-bar::before,
+    .it-toolbar::before,
+    .kb-breadcrumb-bar::before,
+    .cat-plat-bar::before,
+    .fleet-subview-bar::before,
+    .channel-filter-bar::before,
+    .p1b-ops-strip::before,
+    .p2-acc-rail::before {
+      content: "";
+      position: absolute;
+      top: -1px;
+      left: 12%;
+      right: 12%;
+      height: 1px;
+      pointer-events: none;
+      background: linear-gradient(90deg, transparent 0%, rgba(104, 184, 255, 0.56) 28%, rgba(235, 246, 255, 0.88) 50%, rgba(164, 134, 255, 0.52) 72%, transparent 100%);
+    }
+
+    .project-top-nav {
+      padding: 8px 12px;
+      margin-bottom: 4px;
+    }
+
+    /* Command Bar Clusters, Hairline Dividers & Carved Recessed Pods */
+    .cmd-bar-cluster {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      flex-wrap: wrap;
+    }
+
+    .bar-v-sep {
+      display: inline-block;
+      width: 1px;
+      height: 18px;
+      background: linear-gradient(180deg, transparent 0%, rgba(186, 214, 255, 0.28) 50%, transparent 100%);
+      flex-shrink: 0;
+    }
+
+    .pod-dot-sep {
+      display: inline-block;
+      width: 1px;
+      height: 14px;
+      background: rgba(176, 210, 255, 0.14);
+      flex-shrink: 0;
+    }
+
+    .cmd-back-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 31px;
+      padding: 0 12px;
+      border-radius: 9.5px;
+      font-size: 12.2px;
+      font-weight: 600;
+      font-family: inherit;
+      color: #dbe8ff;
+      background: linear-gradient(180deg, rgba(46, 66, 112, 0.82) 0%, rgba(28, 40, 72, 0.9) 100%);
+      border: 1px solid rgba(176, 210, 255, 0.2);
+      box-shadow: var(--shadow-3d-btn);
+      cursor: pointer;
+      transition: var(--transition-fast);
+    }
+    .cmd-back-pill:hover {
+      background: linear-gradient(180deg, rgba(60, 86, 144, 0.92) 0%, rgba(36, 52, 92, 0.95) 100%);
+      border-color: rgba(186, 220, 255, 0.36);
+      color: #ffffff;
+      transform: translate3d(0, -1px, 0);
+      box-shadow: var(--shadow-3d-btn-hover);
+    }
+    .cmd-back-pill:active { transform: scale(0.98); }
+
+    .cmd-meta-pod,
+    .cmd-action-pod,
+    .cmd-telemetry-pod {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      padding: 3.5px 6px;
+      border-radius: 11px;
+      background: rgba(7, 12, 24, 0.72);
+      border: 1px solid rgba(176, 210, 255, 0.12);
+      box-shadow:
+        inset 0 2px 4px rgba(2, 6, 16, 0.58),
+        0 1px 0 rgba(210, 230, 255, 0.07);
+    }
+    .cmd-action-pod {
+      padding: 3px 4px;
+      gap: 3px;
+    }
+
+    .cmd-code-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: 7.5px;
+      font-size: 11.4px;
+      font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: #b8dcff;
+      background: linear-gradient(180deg, rgba(36, 126, 255, 0.22) 0%, rgba(20, 78, 184, 0.16) 100%);
+      border: 1px solid rgba(96, 178, 255, 0.34);
+      cursor: pointer;
+      transition: var(--transition-fast);
+    }
+    .cmd-code-chip b { color: #eef7ff; font-weight: 700; }
+    .cmd-code-chip:hover {
+      background: linear-gradient(180deg, rgba(45, 142, 255, 0.34) 0%, rgba(24, 96, 214, 0.26) 100%);
+      border-color: rgba(132, 198, 255, 0.55);
+      color: #ffffff;
+    }
+    .cmd-code-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #48a8ff;
+      box-shadow: 0 0 7px rgba(72, 168, 255, 0.9);
+      flex-shrink: 0;
+    }
+
+    .cmd-pod-label {
+      font-size: 11.2px;
+      font-weight: 600;
+      color: #7e90b4;
+      padding-left: 2px;
+    }
+
+    .cmd-owner-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 24px;
+      padding: 0 9px 0 4px;
+      border-radius: 999px;
+      font-size: 11.6px;
+      font-weight: 600;
+      color: #e6f0ff;
+      background: linear-gradient(180deg, rgba(56, 138, 255, 0.2) 0%, rgba(36, 94, 204, 0.14) 100%);
+      border: 1px solid rgba(112, 182, 255, 0.32);
+    }
+    .cmd-owner-pill.unassigned {
+      padding-left: 8px;
+      color: #fde68a;
+      background: rgba(245, 158, 11, 0.14);
+      border-color: rgba(245, 158, 11, 0.34);
+    }
+    .cmd-owner-ava {
+      width: 17px;
+      height: 17px;
+      border-radius: 50%;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 10px;
+      font-weight: 800;
+      color: #ffffff;
+      background: linear-gradient(180deg, #3ba0ff 0%, #1668d9 100%);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35);
+      flex-shrink: 0;
+    }
+    .cmd-owner-handle {
+      color: #8cb8f2;
+      font-weight: 500;
+      font-size: 11px;
+    }
+
+    .cmd-pod-action,
+    .cmd-pod-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 5.5px;
+      height: 25px;
+      padding: 0 9.5px;
+      border-radius: 7.5px;
+      font-size: 11.6px;
+      font-weight: 600;
+      font-family: inherit;
+      color: #cbd8f0;
+      background: rgba(255, 255, 255, 0.035);
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: var(--transition-fast);
+    }
+    .cmd-pod-action:hover,
+    .cmd-pod-btn:hover {
+      background: linear-gradient(180deg, rgba(148, 192, 255, 0.16) 0%, rgba(148, 192, 255, 0.08) 100%);
+      border-color: rgba(176, 210, 255, 0.22);
+      color: #ffffff;
+    }
+    .cmd-pod-btn.emerald {
+      color: #7bf2be;
+      background: rgba(16, 185, 129, 0.1);
+      border-color: rgba(16, 185, 129, 0.24);
+    }
+    .cmd-pod-btn.emerald:hover {
+      background: rgba(16, 185, 129, 0.2);
+      border-color: rgba(52, 211, 153, 0.48);
+      color: #d1fae5;
+    }
+    .cmd-pod-btn.danger {
+      color: #fda4af;
+    }
+    .cmd-pod-btn.danger:hover {
+      background: rgba(244, 63, 94, 0.18);
+      border-color: rgba(251, 113, 133, 0.42);
+      color: #ffe4e6;
+    }
+
+    /* 3D App-Icon Hero Emblem inside Module Command Bars */
+    .mod-hero-emblem {
+      width: 31px;
+      height: 31px;
+      border-radius: 9px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      flex-shrink: 0;
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.36),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+        0 5px 12px -2px rgba(2, 6, 18, 0.55);
+    }
+    .mod-hero-emblem.fb {
+      background: linear-gradient(180deg, #3292ff 0%, #1668e3 100%);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.38),
+        0 5px 14px -2px rgba(22, 104, 227, 0.48);
+    }
+
+    .live-led-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: #34d399;
+      box-shadow: 0 0 7px rgba(52, 211, 153, 0.9);
+      display: inline-block;
+      flex-shrink: 0;
+    }
+
+    /* Signature Glowing Bottom LED Laser Indicator on Topbar Pillars, DB Tabs & Filter Pills */
+    .ops-pillar-btn,
+    .db-tab,
+    .mp-seg-btn,
+    .cat-staff-pill,
+    .it-dev-pill {
+      position: relative;
+    }
+    .ops-pillar-btn.active::after,
+    .db-tab.active::after,
+    .mp-seg-btn.active::after,
+    .cat-staff-pill.active::after,
+    .it-dev-pill.active::after {
+      content: "";
+      position: absolute;
+      bottom: -1px;
+      left: 24%;
+      right: 24%;
+      height: 2px;
+      border-radius: 99px;
+      background: linear-gradient(90deg, transparent, #64beff, #ffffff, #64beff, transparent);
+      box-shadow: 0 0 9px rgba(64, 178, 255, 0.88);
+    }
+    .ops-pillar-btn.pillar-it.active::after {
+      background: linear-gradient(90deg, transparent, #34d399, #ecfdf5, #34d399, transparent);
+      box-shadow: 0 0 9px rgba(52, 211, 153, 0.88);
+    }
+    .ops-pillar-btn.pillar-ops.active::after {
+      background: linear-gradient(90deg, transparent, #fbbf24, #fffbeb, #fbbf24, transparent);
+      box-shadow: 0 0 9px rgba(251, 191, 36, 0.88);
     }

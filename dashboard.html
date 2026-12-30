@@ -8,15 +8,15 @@
   <!-- Modern Typography & Preconnect Hints -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preload" href="/static/styles.css?v=19.0" as="style">
-  <link rel="preload" href="/static/vendor/lucide.min.js?v=19.0" as="script">
-  <link rel="preload" href="/static/js/core_content.js?v=19.0" as="script">
+  <link rel="preload" href="/static/styles.css?v=19.1" as="style">
+  <link rel="preload" href="/static/vendor/lucide.min.js?v=19.1" as="script">
+  <link rel="preload" href="/static/js/core_content.js?v=19.1" as="script">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="/static/styles.css?v=19.0">
+  <link rel="stylesheet" href="/static/styles.css?v=19.1">
 
   <!-- Local Immutable Lucide Vector Icons (0ms cache hit, zero blank-icon flash) -->
-  <script src="/static/vendor/lucide.min.js?v=19.0"></script>
+  <script src="/static/vendor/lucide.min.js?v=19.1"></script>
 </head>
 <body data-pillar="content">
 
@@ -445,30 +445,38 @@
       <!-- TIER 2 PROJECT NAVIGATION & OWNER BAR -->
       <div id="projectTopNavBar" class="project-top-nav" style="display:none;"></div>
 
-      <!-- SHOP SUB-TABS: BIG PLATFORM TABS FIRST (FACEBOOK | THREADS | TIKTOK) + SECONDARY TOOLS -->
-      <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 0 12px;">
-        <div class="shop-nav-tab mod-tab-fb" data-subtab="mod_fb" onclick="switchShopSubTab('mod_fb')" style="font-size:13px;font-weight:600;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
-          <span class="mp-plat-badge fb" style="width:18px;height:18px;"><svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor"><path d="M13.5 21v-7.5h2.5l.4-3h-2.9V8.6c0-.9.3-1.5 1.5-1.5H16.6V4.4c-.3 0-1.3-.1-2.4-.1-2.4 0-4 1.4-4 4.1v2.1H7.7v3h2.5V21h3.3z"/></svg></span> Facebook
-          <span id="shopTabCnt_fb" class="mod-live-badge" style="background:rgba(10,132,255,0.18);color:#93c5fd;display:none;">0</span>
-        </div>
-        <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')" style="font-size:13px;font-weight:600;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
-          <span class="mp-plat-badge threads" style="width:18px;height:18px;"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg></span> Threads
-          <span id="threadsLiveTabBadge" class="mod-live-badge" style="display:none;">0</span>
-        </div>
-        <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')" style="font-size:13px;font-weight:600;padding:7px 14px;display:inline-flex;align-items:center;gap:7px;">
-          <span class="mp-plat-badge tiktok" style="width:18px;height:18px;"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5"/></svg></span> TikTok
-          <span id="shopTabCnt_tiktok" class="mod-live-badge" style="background:rgba(244,63,94,0.18);color:#fda4af;display:none;">0</span>
+      <!-- SHOP SUB-TABS: DUAL-ISLAND SCULPTED GLASS SEGMENTED DOCKS (PLATFORMS | WORKSPACE TOOLS) -->
+      <div id="shopSubTabsWrap" class="shop-nav-tabs" style="display:none;">
+        <div class="shop-plat-dock" role="tablist" aria-label="Nền tảng mạng xã hội">
+          <div class="shop-nav-tab mod-tab-fb" data-subtab="mod_fb" onclick="switchShopSubTab('mod_fb')">
+            <span class="mp-plat-badge fb"><svg viewBox="0 0 24 24" width="11.5" height="11.5" fill="currentColor"><path d="M13.5 21v-7.5h2.5l.4-3h-2.9V8.6c0-.9.3-1.5 1.5-1.5H16.6V4.4c-.3 0-1.3-.1-2.4-.1-2.4 0-4 1.4-4 4.1v2.1H7.7v3h2.5V21h3.3z"/></svg></span>
+            <span>Facebook</span>
+            <span id="shopTabCnt_fb" class="mod-live-badge fb-cnt" style="display:none;">0</span>
+          </div>
+          <div class="shop-nav-tab mod-tab-threads" data-subtab="mod_threads" onclick="switchShopSubTab('mod_threads')">
+            <span class="mp-plat-badge threads"><svg viewBox="0 0 24 24" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8"/></svg></span>
+            <span>Threads</span>
+            <span id="threadsLiveTabBadge" class="mod-live-badge th-cnt" style="display:none;">0</span>
+          </div>
+          <div class="shop-nav-tab mod-tab-tiktok" data-subtab="mod_tiktok" onclick="switchShopSubTab('mod_tiktok')">
+            <span class="mp-plat-badge tiktok"><svg viewBox="0 0 24 24" width="11.5" height="11.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 12a4 4 0 1 0 4 4V4a5 5 0 0 0 5 5"/></svg></span>
+            <span>TikTok</span>
+            <span id="shopTabCnt_tiktok" class="mod-live-badge tk-cnt" style="display:none;">0</span>
+          </div>
         </div>
 
-        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-left:auto;">
-          <div class="shop-nav-tab" data-subtab="plan" onclick="switchShopSubTab('plan')" style="font-size:12px;padding:6px 10px;">
-            <i data-lucide="calendar-days"></i> Lịch tổng hợp
+        <div class="shop-tool-dock" role="tablist" aria-label="Công cụ kế hoạch & báo cáo">
+          <div class="shop-nav-tab tool-tab" data-subtab="plan" onclick="switchShopSubTab('plan')">
+            <i data-lucide="calendar-days"></i>
+            <span>Lịch tổng hợp</span>
           </div>
-          <div class="shop-nav-tab" data-subtab="channel_metrics" onclick="switchShopSubTab('channel_metrics')" style="font-size:12px;padding:6px 10px;">
-            <i data-lucide="trending-up"></i> Báo cáo &amp; AI
+          <div class="shop-nav-tab tool-tab" data-subtab="channel_metrics" onclick="switchShopSubTab('channel_metrics')">
+            <i data-lucide="trending-up"></i>
+            <span>Báo cáo &amp; AI</span>
           </div>
-          <div class="shop-nav-tab" data-subtab="shop_notes" onclick="switchShopSubTab('shop_notes')" style="font-size:12px;padding:6px 10px;">
-            <i data-lucide="notebook-pen"></i> Ghi chú
+          <div class="shop-nav-tab tool-tab" data-subtab="shop_notes" onclick="switchShopSubTab('shop_notes')">
+            <i data-lucide="notebook-pen"></i>
+            <span>Ghi chú</span>
           </div>
         </div>
       </div>
@@ -2294,12 +2302,26 @@
     }
     .mp-cta-btn:active { transform: translate3d(0, 0.5px, 0) scale(0.978); }
 
-    /* Meta Business Suite — Modern 3D Fanpage Engine Cards & Filter Bar */
+    /* Meta Business Suite — Sculpted 2026 Glass Command Header & Filter Dock */
     .fb-mod-head {
+      position: relative;
       display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-      padding: 10px 14px; border-radius: 12px;
-      background: var(--surface-3d-bar); border: 1px solid var(--border);
-      box-shadow: var(--shadow-3d-bar);
+      padding: 10px 15px; border-radius: 14px;
+      background:
+        linear-gradient(90deg, rgba(24, 119, 242, 0.16) 0%, rgba(30, 44, 78, 0.84) 32%, rgba(18, 27, 50, 0.9) 100%);
+      border: 1px solid rgba(154, 198, 255, 0.2);
+      box-shadow:
+        inset 0 1px 0 rgba(226, 240, 255, 0.18),
+        inset 0 -1px 0 rgba(4, 9, 22, 0.45),
+        0 0 0 1px rgba(3, 7, 18, 0.52),
+        0 12px 26px -6px rgba(2, 6, 18, 0.62);
+    }
+    .fb-mod-head::before {
+      content: "";
+      position: absolute;
+      top: -1px; left: 10%; right: 10%; height: 1px;
+      pointer-events: none;
+      background: linear-gradient(90deg, transparent 0%, rgba(96, 178, 255, 0.62) 26%, rgba(235, 246, 255, 0.92) 50%, rgba(148, 130, 255, 0.52) 74%, transparent 100%);
     }
     .fb-page-engine-grid {
       display: grid;
@@ -2383,30 +2405,66 @@
     }
     .fb-card-btn.primary:hover { background: var(--accent-gradient-hover); }
     .fb-filter-bar {
+      position: relative;
       display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
-      padding: 8px 12px; border-radius: 12px;
-      background: var(--surface-3d-bar); border: 1px solid var(--border);
-      box-shadow: var(--shadow-3d-bar);
+      padding: 8px 12px; border-radius: 14px;
+      background: linear-gradient(180deg, rgba(32, 46, 82, 0.84) 0%, rgba(18, 27, 50, 0.9) 100%);
+      border: 1px solid rgba(176, 210, 255, 0.16);
+      box-shadow:
+        inset 0 1px 0 rgba(226, 240, 255, 0.16),
+        inset 0 -1px 0 rgba(4, 9, 22, 0.44),
+        0 0 0 1px rgba(3, 7, 18, 0.5),
+        0 10px 24px -6px rgba(2, 6, 18, 0.58);
+    }
+    .fb-filter-bar::before {
+      content: "";
+      position: absolute;
+      top: -1px; left: 14%; right: 14%; height: 1px;
+      pointer-events: none;
+      background: linear-gradient(90deg, transparent 0%, rgba(112, 188, 255, 0.48) 30%, rgba(232, 245, 255, 0.82) 50%, rgba(154, 134, 255, 0.48) 70%, transparent 100%);
+    }
+    .fb-status-seg {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      flex-wrap: wrap;
+      padding: 3.5px;
+      border-radius: 11px;
+      background: rgba(7, 12, 24, 0.76);
+      border: 1px solid rgba(176, 210, 255, 0.11);
+      box-shadow: var(--shadow-3d-recessed);
     }
     .fb-filter-chip {
+      position: relative;
       display: inline-flex; align-items: center; gap: 6px;
-      padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 600;
-      border: 1px solid transparent; background: transparent; color: #9fa6b7;
+      padding: 5px 11px; border-radius: 8.5px; font-size: 12px; font-weight: 600;
+      border: 1px solid transparent; background: transparent; color: #a6b4d0;
       cursor: pointer; transition: var(--transition-fast);
     }
     .fb-filter-chip:hover {
-      background: rgba(255,255,255,0.075); color: #ffffff;
+      background: rgba(148, 192, 255, 0.1); color: #ffffff;
       transform: translate3d(0, -1px, 0);
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.09), 0 3px 8px -2px rgba(0,0,0,0.38);
     }
     .fb-filter-chip.active {
-      background: linear-gradient(180deg, rgba(10,132,255,0.28) 0%, rgba(10,132,255,0.16) 100%);
-      border-color: rgba(10,132,255,0.46); color: #d6ebff;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,0.16), 0 3px 10px -2px rgba(0,0,0,0.44);
+      background: linear-gradient(180deg, rgba(38, 138, 255, 0.32) 0%, rgba(18, 92, 212, 0.2) 100%);
+      border-color: rgba(96, 178, 255, 0.48); color: #eef6ff;
+      box-shadow: inset 0 1px 0 rgba(224, 240, 255, 0.22), 0 4px 12px -2px rgba(3, 8, 22, 0.52);
+    }
+    .fb-filter-chip.active::after {
+      content: "";
+      position: absolute;
+      bottom: -1px; left: 24%; right: 24%; height: 2px;
+      border-radius: 99px;
+      background: linear-gradient(90deg, transparent, #64beff, #ffffff, #64beff, transparent);
+      box-shadow: 0 0 8px rgba(64, 172, 255, 0.85);
     }
     .fb-filter-chip .cnt {
-      font-size: 10.5px; padding: 0 6px; border-radius: 999px;
-      background: rgba(255,255,255,0.07); color: inherit;
+      font-size: 10.5px; padding: 1px 6.5px; border-radius: 999px;
+      background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.07); color: inherit;
+      font-variant-numeric: tabular-nums;
+    }
+    .fb-filter-chip.active .cnt {
+      background: rgba(56, 156, 255, 0.28); border-color: rgba(148, 208, 255, 0.35); color: #ffffff;
     }
     .fb-filter-chip.warn { color: #e9d5ff; border-color: rgba(168,85,247,0.3); background: rgba(168,85,247,0.08); }
     .fb-filter-chip.warn.active { background: rgba(168,85,247,0.25); border-color: rgba(168,85,247,0.6); color: #f3e8ff; }
@@ -3320,14 +3378,14 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=19.0"></script>
-  <script src="/static/js/studio.js?v=19.0"></script>
-  <script src="/static/js/review.js?v=19.0"></script>
-  <script src="/static/js/operation.js?v=19.0"></script>
-  <script src="/static/js/shopee_hub.js?v=19.0"></script>
-  <script src="/static/js/dev.js?v=19.0"></script>
-  <script src="/static/js/admin.js?v=19.0"></script>
-  <script src="/static/js/notes.js?v=19.0"></script>
+  <script src="/static/js/core_content.js?v=19.1"></script>
+  <script src="/static/js/studio.js?v=19.1"></script>
+  <script src="/static/js/review.js?v=19.1"></script>
+  <script src="/static/js/operation.js?v=19.1"></script>
+  <script src="/static/js/shopee_hub.js?v=19.1"></script>
+  <script src="/static/js/dev.js?v=19.1"></script>
+  <script src="/static/js/admin.js?v=19.1"></script>
+  <script src="/static/js/notes.js?v=19.1"></script>
   <script id="phase1bOpsScript">
     // =========================================================================
     // PHASE 1B: LIVE SSE NOTIFICATION CENTER + COMPACT 2-ZONE THREADS OPS UI
