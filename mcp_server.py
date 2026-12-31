@@ -18,8 +18,10 @@ import io
 import json
 import os
 import socket
+import sqlite3
 import urllib.parse
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, AsyncGenerator
 import uvicorn
@@ -157,77 +159,100 @@ async def broadcast_event(event_type: str, data: dict[str, Any] | None = None) -
 
 # ---------------------------------------------------------------------------
 # Universal SQLite Live Revision Watcher (catches ALL API, MCP, Worker & Direct DB changes)
+# Uses O(1) `PRAGMA data_version` gating + full-row CRC32 digests (immune to UTC/UTC+7 skew & missing updated_at)
 # ---------------------------------------------------------------------------
 _LIVE_REV_TASK: asyncio.Task[Any] | None = None
 _LIVE_REV_SEQ: int = 1
 _LAST_LIVE_DOMAINS: dict[str, str] = {}
 
 
-def _compute_db_domain_revisions() -> dict[str, str]:
+def _compute_db_domain_revisions(conn: sqlite3.Connection | None = None) -> dict[str, str]:
     fps: dict[str, str] = {}
-    with hub.get_db() as db:
-        def _q(sql: str) -> str:
+    owns_conn = conn is None
+    db = conn or sqlite3.connect(str(hub.DB_PATH), timeout=10, isolation_level=None, check_same_thread=False)
+    try:
+        def _qcrc(sql: str) -> str:
             try:
                 r = db.execute(sql).fetchone()
                 if not r:
-                    return "0:"
-                return ":".join("" if v is None else str(v) for v in r)
+                    return "0:00000000"
+                cnt = r[0] or 0
+                raw = "|".join("" if v is None else str(v) for v in r[1:])
+                return f"{cnt}:{zlib.crc32(raw.encode('utf-8', 'replace')):08x}"
             except Exception:
-                return "0:"
+                return "0:00000000"
 
         fps["posts"] = "|".join([
-            _q("SELECT COUNT(*), MAX(updated_at), MAX(COALESCE(metrics_updated_at,'')), SUM(CASE WHEN COALESCE(deleted_at,'')!='' THEN 1 ELSE 0 END) FROM posts"),
-            _q("SELECT COUNT(*), MAX(created_at) FROM post_comments"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM channel_metrics_daily"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM ai_strategy_digests"),
-            _q("SELECT COUNT(*), MAX(created_at), SUM(is_read) FROM agent_messages"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(status,'') || ':' || COALESCE(deleted_at,'') || ':' || COALESCE(scheduled_date,'') || ':' || COALESCE(scheduled_time,'') || ':' || SUBSTR(COALESCE(title,''),1,64) || ':' || SUBSTR(COALESCE(caption,''),1,48) || ':' || COALESCE(metrics_updated_at,'') || ':' || COALESCE(metrics_views,0) || ':' || COALESCE(next_actor,''), '|') FROM posts"),
+            _qcrc("SELECT COUNT(*), MAX(created_at) FROM post_comments"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(views,0), '|') FROM channel_metrics_daily"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,''), '|') FROM ai_strategy_digests"),
+            _qcrc("SELECT COUNT(*), MAX(created_at), SUM(is_read) FROM agent_messages"),
         ])
         fps["profiles"] = "|".join([
-            _q("SELECT COUNT(*), MAX(updated_at), SUM(LENGTH(COALESCE(channels_json,''))), SUM(LENGTH(COALESCE(owner_user_ids_json,''))) FROM profiles"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM social_assets_pool"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM meta_bm_connections"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM account_quotas"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM knowledge_items"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM knowledge_categories"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM platform_skills"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || LENGTH(COALESCE(channels_json,'')) || ':' || LENGTH(COALESCE(owner_user_ids_json,'')) || ':' || COALESCE(name,'') || ':' || COALESCE(brand_voice,''), '|') FROM profiles"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(asset_key || ':' || COALESCE(updated_at,'') || ':' || COALESCE(assigned_profile_id,''), '|') FROM social_assets_pool"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,''), '|') FROM meta_bm_connections"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(account_key || ':' || COALESCE(updated_at,''), '|') FROM account_quotas"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,''), '|') FROM knowledge_items"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,''), '|') FROM knowledge_categories"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,''), '|') FROM platform_skills"),
         ])
-        fps["users"] = _q("SELECT COUNT(*), MAX(updated_at), SUM(is_active) FROM users")
+        fps["users"] = _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(role,'') || ':' || COALESCE(is_active,1) || ':' || COALESCE(allowed_profiles_json,'') || ':' || COALESCE(allowed_tabs_json,''), '|') FROM users")
         fps["operation"] = "|".join([
-            _q("SELECT COUNT(*), MAX(updated_at), MAX(COALESCE(synced_at,'')) FROM ops_products"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM ops_campaigns"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_master_products"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_insights"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_returns"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_inventory"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_replacements"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM remote_kv_config"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(status,'') || ':' || COALESCE(synced_at,''), '|') FROM ops_products"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(status,''), '|') FROM ops_campaigns"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,''), '|') FROM shopee_master_products"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(status_post,''), '|') FROM shopee_insights"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(order_sn || ':' || COALESCE(updated_at,'') || ':' || COALESCE(handle_status,''), '|') FROM shopee_returns"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(stock,0), '|') FROM shopee_inventory"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(status,''), '|') FROM shopee_replacements"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(key || ':' || COALESCE(updated_at,'') || ':' || LENGTH(COALESCE(value_json,'')), '|') FROM remote_kv_config"),
         ])
         fps["dev"] = "|".join([
-            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_tasks"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_repos"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_projects"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_project_comments"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_project_updates"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_databases"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_servers"),
-            _q("SELECT COUNT(*), MAX(COALESCE(last_synced_at,'')), MAX(created_at) FROM git_connections"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(status,''), '|') FROM dev_tasks"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(deployed_commit_sha,''), '|') FROM dev_repos"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,''), '|') FROM dev_projects"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,''), '|') FROM dev_project_comments"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,''), '|') FROM dev_project_updates"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(status,''), '|') FROM dev_databases"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(status,''), '|') FROM dev_servers"),
+            _qcrc("SELECT COUNT(*), MAX(COALESCE(last_synced_at,'')), MAX(created_at) FROM git_connections"),
         ])
-        fps["notes"] = _q("SELECT COUNT(*), MAX(updated_at) FROM workspace_notes")
+        fps["notes"] = _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(title,'') || ':' || LENGTH(COALESCE(content,'')), '|') FROM workspace_notes")
         fps["inbox"] = "|".join([
-            _q("SELECT COUNT(*), MAX(updated_at) FROM social_comments_inbox"),
-            _q("SELECT COUNT(*), MAX(COALESCE(updated_time,'')), MAX(COALESCE(synced_at,'')), SUM(COALESCE(unread_count,0)) FROM fb_conversations_inbox"),
-            _q("SELECT COUNT(*), MAX(created_at), SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END) FROM hub_notifications"),
-            _q("SELECT COUNT(*), MAX(COALESCE(scraped_at,'')), MAX(COALESCE(replied_at,'')) FROM threads_hot_feed"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(id || ':' || COALESCE(updated_at,'') || ':' || COALESCE(status,''), '|') FROM social_comments_inbox"),
+            _qcrc("SELECT COUNT(*), GROUP_CONCAT(conversation_id || ':' || COALESCE(updated_time,'') || ':' || COALESCE(synced_at,'') || ':' || COALESCE(unread_count,0), '|') FROM fb_conversations_inbox"),
+            _qcrc("SELECT COUNT(*), MAX(created_at), SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END) FROM hub_notifications"),
+            _qcrc("SELECT COUNT(*), MAX(COALESCE(scraped_at,'')), MAX(COALESCE(replied_at,'')) FROM threads_hot_feed"),
         ])
+    finally:
+        if owns_conn:
+            try:
+                db.close()
+            except Exception:
+                pass
     return fps
 
 
 async def _db_live_revision_loop() -> None:
     global _LIVE_REV_SEQ, _LAST_LIVE_DOMAINS
+    watch_conn: sqlite3.Connection | None = None
+    last_dv: int | None = None
+
+    def _open_and_init() -> tuple[sqlite3.Connection, int, dict[str, str]]:
+        c = sqlite3.connect(str(hub.DB_PATH), timeout=10, isolation_level=None, check_same_thread=False)
+        dv_val = int(c.execute("PRAGMA data_version").fetchone()[0])
+        doms = _compute_db_domain_revisions(c)
+        return c, dv_val, doms
+
     try:
-        _LAST_LIVE_DOMAINS = await asyncio.to_thread(_compute_db_domain_revisions)
+        watch_conn, last_dv, _LAST_LIVE_DOMAINS = await asyncio.to_thread(_open_and_init)
     except Exception:
+        watch_conn = None
+        last_dv = None
         _LAST_LIVE_DOMAINS = {}
+
     domain_to_event = {
         "posts": "posts_updated",
         "profiles": "profiles_updated",
@@ -237,31 +262,58 @@ async def _db_live_revision_loop() -> None:
         "notes": "notes_updated",
         "inbox": "fb_comments_updated",
     }
-    while True:
-        await asyncio.sleep(1.5)
-        try:
-            cur = await asyncio.to_thread(_compute_db_domain_revisions)
-            if not _LAST_LIVE_DOMAINS:
-                _LAST_LIVE_DOMAINS = cur
-                continue
-            changed = [k for k, v in cur.items() if _LAST_LIVE_DOMAINS.get(k) != v]
-            if changed:
-                _LAST_LIVE_DOMAINS = cur
-                _LIVE_REV_SEQ += 1
-                _push_sse_threadsafe("live_rev", {
-                    "rev": _LIVE_REV_SEQ,
-                    "changed": changed,
-                    "domains": cur,
-                    "ui_build": UI_BUILD_VERSION,
-                })
-                for dom in changed:
-                    ev_name = domain_to_event.get(dom)
-                    if ev_name:
-                        _push_sse_threadsafe(ev_name, {"source": "db_watcher", "rev": _LIVE_REV_SEQ})
-        except asyncio.CancelledError:
-            break
-        except Exception:
-            pass
+
+    def _poll_tick(c: sqlite3.Connection | None, prev_dv: int | None) -> tuple[sqlite3.Connection, int, dict[str, str] | None]:
+        if c is None:
+            c = sqlite3.connect(str(hub.DB_PATH), timeout=10, isolation_level=None, check_same_thread=False)
+            prev_dv = None
+        cur_dv = int(c.execute("PRAGMA data_version").fetchone()[0])
+        if prev_dv is not None and cur_dv == prev_dv:
+            return c, cur_dv, None
+        return c, cur_dv, _compute_db_domain_revisions(c)
+
+    try:
+        while True:
+            await asyncio.sleep(1.0)
+            try:
+                watch_conn, last_dv, cur = await asyncio.to_thread(_poll_tick, watch_conn, last_dv)
+                if cur is None:
+                    continue
+                if not _LAST_LIVE_DOMAINS:
+                    _LAST_LIVE_DOMAINS = cur
+                    continue
+                changed = [k for k, v in cur.items() if _LAST_LIVE_DOMAINS.get(k) != v]
+                if changed:
+                    _LAST_LIVE_DOMAINS = cur
+                    _LIVE_REV_SEQ += 1
+                    _push_sse_threadsafe("live_rev", {
+                        "rev": _LIVE_REV_SEQ,
+                        "changed": changed,
+                        "domains": cur,
+                        "ui_build": UI_BUILD_VERSION,
+                    })
+                    for dom in changed:
+                        ev_name = domain_to_event.get(dom)
+                        if ev_name:
+                            _push_sse_threadsafe(ev_name, {"source": "db_watcher", "rev": _LIVE_REV_SEQ})
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                if watch_conn is not None:
+                    try:
+                        watch_conn.close()
+                    except Exception:
+                        pass
+                    watch_conn = None
+                last_dv = None
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if watch_conn is not None:
+            try:
+                watch_conn.close()
+            except Exception:
+                pass
 
 
 # ---------------------------------------------------------------------------
