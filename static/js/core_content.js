@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '20.3';
+    const HUB_CLIENT_UI_BUILD = '20.4';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -105,9 +105,11 @@ const $ = id => document.getElementById(id);
       platform: '',
       pillar: '',
       status: '',
-      groupBy: ''
+      groupBy: '',
+      month: '__auto__'
     };
-    let TABLE_SORT = { key: 'scheduled_date', dir: 'asc' };
+    let TABLE_SORT = { key: 'scheduled_date', dir: 'desc' };
+    const TABLE_COLLAPSED_MONTHS = new Set();
 
     const PILLAR_MAP = {
       knowledge: 'Chuyên môn',
@@ -3962,6 +3964,10 @@ const $ = id => document.getElementById(id);
       search: '',
       activePeerId: '', // non-empty when embedded WebClient stage is open ('__blank__' for ad-hoc session)
       editingPeer: null,
+      theaterMode: false,
+      viewStyle: 'adaptive', // 'adaptive' | 'stretch' | 'original'
+      codecPref: 'vp8', // 'vp8' (fastest WASM) | 'vp9' | 'h264' | 'h265' | 'auto'
+      qualityPref: 'balanced', // 'low' | 'balanced' | 'best'
     };
 
     function findRustDeskPeerForFleetMachine(machineName) {
@@ -4310,40 +4316,67 @@ const $ = id => document.getElementById(id);
         ? `${dev.display_name} · ${dev.formatted_id}`
         : (cleanId ? `Máy ${cleanId}` : 'RustDesk WebClient Trực Tuyến');
 
+      const isTheater = Boolean(RUSTDESK_UI_STATE.theaterMode);
+      const cardStyle = isTheater
+        ? 'position:fixed;inset:0;z-index:9990;margin:0;border-radius:0;padding:8px 12px;gap:6px;background:#07090e;border:none;display:flex;flex-direction:column;'
+        : 'padding:10px 12px;gap:8px;background:#0d1018;border:1.5px solid rgba(56,189,248,0.5);';
+      const frameHeight = isTheater ? 'calc(100vh - 54px)' : 'calc(100vh - 185px)';
+
       stageMount.innerHTML = `
-        <div id="rustdeskStageCard" class="brand-voice-card" style="padding:10px 12px;gap:8px;background:#0d1018;border:1.5px solid rgba(56,189,248,0.5);">
+        <div id="rustdeskStageCard" class="brand-voice-card" style="${cardStyle}">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span style="display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:13.5px;color:#bae6fd;">
+            <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+              <span style="display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:13px;color:#bae6fd;">
                 <span style="width:8px;height:8px;border-radius:50%;background:#38bdf8;box-shadow:0 0 8px #38bdf8;"></span>
                 🖥️ ${esc(titleTxt)}
               </span>
-              <select id="rustdeskStagePeerSelect" class="filter-select" style="padding:4px 8px;font-size:11.5px;min-width:220px;" onchange="openRustDeskLiveSession(this.value)"></select>
-              ${cleanId ? `
-                <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;color:#7dd3fc;" onclick="navigator.clipboard?.writeText('${esc(cleanId)}');toast('📋 Đã copy ID ${esc(cleanId)}');">
-                  Copy ID
-                </button>
-              ` : ''}
+              <select id="rustdeskStagePeerSelect" class="filter-select" style="padding:3px 8px;font-size:11.5px;min-width:205px;" onchange="openRustDeskLiveSession(this.value)"></select>
             </div>
 
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              <span style="font-size:11px;color:var(--text-dim);">Đã tự đăng nhập Sổ địa chỉ · Bấm nút mũi tên ➔ bên cạnh ID trong khung dưới để vào máy</span>
+            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+              <select class="filter-select" style="padding:3px 7px;font-size:11px;color:#bae6fd;border-color:rgba(56,189,248,0.35);" onchange="sendRustDeskStageCmd('set_view_style', this.value)" title="Tỷ lệ khung hình hiển thị">
+                <option value="adaptive" ${RUSTDESK_UI_STATE.viewStyle === 'adaptive' ? 'selected' : ''}>📐 Vừa khung (Adaptive)</option>
+                <option value="stretch" ${RUSTDESK_UI_STATE.viewStyle === 'stretch' ? 'selected' : ''}>↔️ Kéo tràn chữ nhật (16:9)</option>
+                <option value="original" ${RUSTDESK_UI_STATE.viewStyle === 'original' ? 'selected' : ''}>🔍 Gốc 1:1 (Có thanh cuộn)</option>
+              </select>
+
+              <select class="filter-select" style="padding:3px 7px;font-size:11px;color:#6ee7b7;border-color:rgba(16,185,129,0.35);" onchange="sendRustDeskStageCmd('set_codec', this.value)" title="Bộ giải mã hình ảnh trên Web (VP8 nhẹ và mượt nhất trên trình duyệt)">
+                <option value="vp8" ${RUSTDESK_UI_STATE.codecPref === 'vp8' ? 'selected' : ''}>🚀 Mượt Web (VP8 nhanh)</option>
+                <option value="h264" ${RUSTDESK_UI_STATE.codecPref === 'h264' ? 'selected' : ''}>⚡ H.264</option>
+                <option value="vp9" ${RUSTDESK_UI_STATE.codecPref === 'vp9' ? 'selected' : ''}>🎯 Nét (VP9)</option>
+                <option value="auto" ${RUSTDESK_UI_STATE.codecPref === 'auto' ? 'selected' : ''}>Tự động (Auto)</option>
+              </select>
+
+              <select class="filter-select" style="padding:3px 7px;font-size:11px;" onchange="sendRustDeskStageCmd('set_resolution', this.value)" title="Đổi nhanh độ phân giải màn hình máy Mac/Win từ xa để khớp màn chữ nhật & tăng gấp đôi độ mượt">
+                <option value="">🖥️ Đổi cỡ màn từ xa...</option>
+                <option value="1600x900">1600×900 (16:9 Chữ nhật · Siêu mượt)</option>
+                <option value="1920x1080">1920×1080 (Full HD 16:9 Chữ nhật)</option>
+                <option value="1440x900">1440×900 (Chuẩn MacBook 16:10 · Mượt)</option>
+                <option value="1280x800">1280×800 (Nhẹ nhất khi mạng yếu)</option>
+              </select>
+
+              <select class="filter-select" style="padding:3px 7px;font-size:11px;" onchange="sendRustDeskStageCmd('set_quality', this.value)" title="Chất lượng truyền hình ảnh">
+                <option value="low" ${RUSTDESK_UI_STATE.qualityPref === 'low' ? 'selected' : ''}>Tốc độ cao (Nhẹ)</option>
+                <option value="balanced" ${RUSTDESK_UI_STATE.qualityPref === 'balanced' ? 'selected' : ''}>Cân bằng</option>
+                <option value="best" ${RUSTDESK_UI_STATE.qualityPref === 'best' ? 'selected' : ''}>Rõ nét nhất</option>
+              </select>
+
+              <button type="button" class="btn-notion ${isTheater ? 'primary' : ''}" style="padding:4px 9px;font-size:11px;" onclick="toggleRustDeskTheaterMode()" title="Mở rộng kịch khung toàn cửa sổ Hub (ẩn menu trái & thanh trên để màn Mac rộng tối đa)">
+                <i data-lucide="${isTheater ? 'minimize-2' : 'expand'}" style="width:12px;height:12px;"></i> ${isTheater ? 'Thu gọn' : 'Rộng kịch khung'}
+              </button>
+              <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;" onclick="fullscreenRustDeskStage()" title="Phóng toàn màn hình (F11)">
+                <i data-lucide="maximize-2" style="width:12px;height:12px;"></i> Full
+              </button>
               ${cleanId ? `
-                <a href="rustdesk://connection/new/${encodeURIComponent(cleanId)}" class="btn-notion" style="padding:4px 9px;font-size:11px;text-decoration:none;color:#6ee7b7;">
-                  ⚡ Mở bằng App 60fps
+                <a href="rustdesk://connection/new/${encodeURIComponent(cleanId)}" class="btn-notion" style="padding:4px 9px;font-size:11px;text-decoration:none;color:#6ee7b7;border-color:rgba(16,185,129,0.4);" title="Mở bằng App RustDesk cài trên máy để giải mã bằng Card đồ họa GPU 60fps + tự khớp tỷ lệ">
+                  ⚡ App 60fps
                 </a>
               ` : ''}
-              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="reloadRustDeskIframe()" title="Tải lại khung điều khiển">
-                <i data-lucide="rotate-cw" style="width:12px;height:12px;"></i> Tải lại
+              <button type="button" class="btn-notion" style="padding:4px 7px;font-size:11px;" onclick="reloadRustDeskIframe()" title="Tải lại khung WebClient">
+                <i data-lucide="rotate-cw" style="width:12px;height:12px;"></i>
               </button>
-              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="fullscreenRustDeskStage()" title="Phóng toàn màn hình khung điều khiển">
-                <i data-lucide="maximize-2" style="width:12px;height:12px;"></i> Toàn màn hình
-              </button>
-              <a href="${esc(iframeUrl)}" target="_blank" class="btn-notion" style="padding:4px 9px;font-size:11px;text-decoration:none;" title="Mở sang 1 tab trình duyệt riêng">
-                Tab riêng ↗
-              </a>
-              <button type="button" class="btn-notion danger" style="padding:4px 9px;font-size:11px;" onclick="closeRustDeskLiveSession()">
-                Đóng ✕
+              <button type="button" class="btn-notion danger" style="padding:4px 8px;font-size:11px;" onclick="closeRustDeskLiveSession()">
+                ✕
               </button>
             </div>
           </div>
@@ -4352,11 +4385,23 @@ const $ = id => document.getElementById(id);
             id="rustdeskWebClientFrame"
             src="${esc(iframeUrl)}"
             allow="clipboard-read; clipboard-write; fullscreen; autoplay"
-            style="width:100%;height:calc(100vh - 215px);min-height:600px;border:1px solid var(--border);border-radius:8px;background:#090b10;"
+            style="width:100%;height:${frameHeight};min-height:${isTheater ? '300px' : '640px'};flex:1;border:1px solid var(--border);border-radius:${isTheater ? '6px' : '8px'};background:#090b10;"
           ></iframe>
         </div>
       `;
       _syncRustDeskStageHeader();
+      const mountedFrame = $('rustdeskWebClientFrame');
+      if (mountedFrame) {
+        mountedFrame.addEventListener('load', () => {
+          try {
+            const cw = mountedFrame.contentWindow;
+            if (!cw) return;
+            cw.postMessage({ src: 'kh_rustdesk_hub', cmd: 'set_view_style', value: RUSTDESK_UI_STATE.viewStyle || 'adaptive' }, '*');
+            cw.postMessage({ src: 'kh_rustdesk_hub', cmd: 'set_codec', value: RUSTDESK_UI_STATE.codecPref || 'vp8' }, '*');
+            cw.postMessage({ src: 'kh_rustdesk_hub', cmd: 'set_quality', value: RUSTDESK_UI_STATE.qualityPref || 'balanced' }, '*');
+          } catch (_) {}
+        });
+      }
       refreshIcons();
       if (scrollIntoView) {
         $('rustdeskStageCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -4372,9 +4417,57 @@ const $ = id => document.getElementById(id);
 
     window.closeRustDeskLiveSession = () => {
       RUSTDESK_UI_STATE.activePeerId = '';
+      RUSTDESK_UI_STATE.theaterMode = false;
       const stageMount = $('rustdeskLiveStageMount');
       if (stageMount) stageMount.innerHTML = '';
       _renderRustDeskCardsOnly();
+    };
+
+    window.toggleRustDeskTheaterMode = () => {
+      RUSTDESK_UI_STATE.theaterMode = !RUSTDESK_UI_STATE.theaterMode;
+      const card = $('rustdeskStageCard');
+      const frame = $('rustdeskWebClientFrame');
+      if (!card || !frame) return;
+      if (RUSTDESK_UI_STATE.theaterMode) {
+        card.style.cssText = 'position:fixed;inset:0;z-index:9990;margin:0;border-radius:0;padding:8px 12px;gap:6px;background:#07090e;border:none;display:flex;flex-direction:column;';
+        frame.style.height = 'calc(100vh - 54px)';
+        frame.style.minHeight = '300px';
+      } else {
+        card.style.cssText = 'padding:10px 12px;gap:8px;background:#0d1018;border:1.5px solid rgba(56,189,248,0.5);';
+        frame.style.height = 'calc(100vh - 185px)';
+        frame.style.minHeight = '640px';
+      }
+      // Update button text without reloading the live iframe!
+      const btn = card.querySelector('button[onclick="toggleRustDeskTheaterMode()"]');
+      if (btn) {
+        btn.classList.toggle('primary', RUSTDESK_UI_STATE.theaterMode);
+        btn.innerHTML = `<i data-lucide="${RUSTDESK_UI_STATE.theaterMode ? 'minimize-2' : 'expand'}" style="width:12px;height:12px;"></i> ${RUSTDESK_UI_STATE.theaterMode ? 'Thu gọn' : 'Rộng kịch khung'}`;
+        refreshIcons();
+      }
+    };
+
+    window.sendRustDeskStageCmd = (cmd, val) => {
+      const frame = $('rustdeskWebClientFrame');
+      if (!frame || !frame.contentWindow) return;
+      if (cmd === 'set_view_style') {
+        RUSTDESK_UI_STATE.viewStyle = val;
+        frame.contentWindow.postMessage({ src: 'kh_rustdesk_hub', cmd: 'set_view_style', value: val }, '*');
+        toast(`📐 Đã chuyển chế độ khung hình: ${val} (nếu đang mở phiên, có thể chỉnh thêm ở biểu tượng Màn hình trên thanh công cụ trong khung)`);
+      } else if (cmd === 'set_codec') {
+        RUSTDESK_UI_STATE.codecPref = val;
+        frame.contentWindow.postMessage({ src: 'kh_rustdesk_hub', cmd: 'set_codec', value: val }, '*');
+        toast(`🚀 Đã đổi bộ giải mã Web sang ${val.toUpperCase()}!`);
+      } else if (cmd === 'set_quality') {
+        RUSTDESK_UI_STATE.qualityPref = val;
+        frame.contentWindow.postMessage({ src: 'kh_rustdesk_hub', cmd: 'set_quality', value: val }, '*');
+        toast(`✨ Đã chỉnh chất lượng truyền hình ảnh: ${val}`);
+      } else if (cmd === 'set_resolution' && val) {
+        const [w, h] = String(val).split('x').map(Number);
+        if (w && h) {
+          frame.contentWindow.postMessage({ src: 'kh_rustdesk_hub', cmd: 'set_resolution', width: w, height: h }, '*');
+          toast(`🖥️ Đã gửi lệnh đổi độ phân giải máy từ xa sang ${w}×${h}!`);
+        }
+      }
     };
 
     window.reloadRustDeskIframe = () => {
@@ -4965,6 +5058,60 @@ const $ = id => document.getElementById(id);
       return `Tháng ${mm}/${yy}`;
     }
 
+    function _matchPostSmartTokens(p, searchTokens, shop = null, chName = '') {
+      if (!searchTokens || !searchTokens.length) return true;
+      const pm = p?.platform_meta || {};
+      const prof = shop || (STATE.profiles || []).find(x => x.id === p?.profile_id) || null;
+      const resolvedCh = chName || ((prof?.channels || []).find(c => c.id === p?.channel_id) || {}).name || '';
+      const refTxt = typeof _formatPostRef === 'function' ? _formatPostRef(p, prof) : (p?.ref_code || '');
+      const thParts = Array.isArray(pm.thread_parts) ? pm.thread_parts.join(' ') : '';
+      const hay = _normSmartVn([
+        refTxt, p?.ref_code, p?.title, p?.caption, resolvedCh, prof?.name, p?.scheduled_date,
+        pm.first_comment, pm.photo_brief, pm.video_script, pm.topic_tag, thParts,
+        p?.cluster_id, p?.cluster_topic, p?.angle_note, p?.handoff_note, p?.owner_agent, p?.platform,
+      ].filter(Boolean).join(' '));
+      return searchTokens.every(tk => hay.includes(tk));
+    }
+
+    function _resolveSmartMonthFilter(posts, curFilter, hasActiveSearch, autoThreshold = 24) {
+      const monthCountsMap = {};
+      (posts || []).forEach(p => {
+        const mk = _fbPostMonthKey(p);
+        monthCountsMap[mk] = (monthCountsMap[mk] || 0) + 1;
+      });
+      const sortedMonthKeys = Object.keys(monthCountsMap).sort((a, b) => {
+        if (a === 'unscheduled') return -1;
+        if (b === 'unscheduled') return 1;
+        return b.localeCompare(a);
+      });
+      const nowYm = new Date().toISOString().slice(0, 7);
+      let effMonthFilter = curFilter || '__auto__';
+      if (hasActiveSearch && effMonthFilter === '__auto__') {
+        effMonthFilter = 'all';
+      } else if (effMonthFilter === '__auto__') {
+        if ((posts || []).length <= autoThreshold) {
+          effMonthFilter = 'all';
+        } else if (monthCountsMap[nowYm]) {
+          effMonthFilter = nowYm;
+        } else {
+          const firstDated = sortedMonthKeys.find(k => k !== 'unscheduled');
+          effMonthFilter = firstDated || 'all';
+        }
+      } else if (effMonthFilter !== 'all' && !monthCountsMap[effMonthFilter] && (posts || []).length > 0) {
+        effMonthFilter = hasActiveSearch ? 'all' : (monthCountsMap[nowYm] ? nowYm : (sortedMonthKeys[0] || 'all'));
+      }
+      const filteredByMonth = effMonthFilter === 'all'
+        ? (posts || [])
+        : (posts || []).filter(p => _fbPostMonthKey(p) === effMonthFilter);
+      return { monthCountsMap, sortedMonthKeys, effMonthFilter, nowYm, filteredByMonth };
+    }
+
+    window.hubNormSmartVn = _normSmartVn;
+    window.hubPostMonthKey = _fbPostMonthKey;
+    window.hubFmtMonthGroupTitle = _fmtMonthGroupTitle;
+    window.hubMatchPostSmartTokens = _matchPostSmartTokens;
+    window.hubResolveMonthFilter = _resolveSmartMonthFilter;
+
     window.onFbSmartSearchInput = val => {
       FB_MOD_SEARCH = String(val || '');
       FB_MOD_PAGE_LIMIT = 45;
@@ -5016,7 +5163,78 @@ const $ = id => document.getElementById(id);
       renderFacebookModuleView();
     };
     let TK_MOD_CHANNEL_FILTER = '';
+    let TK_MOD_STATUS_FILTER = '';
+    let TK_MOD_SEARCH = '';
+    let TK_MOD_MONTH_FILTER = '__auto__';
     let TK_MOD_VIEW = 'list'; // 'list' | 'calendar'
+    const TK_COLLAPSED_MONTHS = new Set();
+    let _TK_SEARCH_TIMER = 0;
+
+    let TH_MOD_CHANNEL_FILTER = '';
+    let TH_MOD_STATUS_FILTER = '';
+    let TH_MOD_SEARCH = '';
+    let TH_MOD_MONTH_FILTER = '__auto__';
+    const TH_COLLAPSED_MONTHS = new Set();
+    let _TH_SEARCH_TIMER = 0;
+
+    window.onTkSmartSearchInput = val => {
+      TK_MOD_SEARCH = String(val || '');
+      clearTimeout(_TK_SEARCH_TIMER);
+      _TK_SEARCH_TIMER = setTimeout(() => {
+        renderTiktokModuleView();
+        const inp = $('tkSmartSearchInp');
+        if (inp) {
+          inp.focus();
+          const len = inp.value.length;
+          try { inp.setSelectionRange(len, len); } catch (_) {}
+        }
+      }, 110);
+    };
+    window.clearTkSmartSearch = () => {
+      TK_MOD_SEARCH = '';
+      renderTiktokModuleView();
+      $('tkSmartSearchInp')?.focus();
+    };
+    window.setTkMonthFilter = ym => {
+      TK_MOD_MONTH_FILTER = ym || 'all';
+      if (ym && ym !== 'all' && ym !== '__auto__') TK_COLLAPSED_MONTHS.delete(ym);
+      renderTiktokModuleView();
+    };
+    window.toggleTkMonthGroupCollapse = ym => {
+      if (TK_COLLAPSED_MONTHS.has(ym)) TK_COLLAPSED_MONTHS.delete(ym);
+      else TK_COLLAPSED_MONTHS.add(ym);
+      renderTiktokModuleView();
+    };
+
+    window.onThSmartSearchInput = val => {
+      TH_MOD_SEARCH = String(val || '');
+      clearTimeout(_TH_SEARCH_TIMER);
+      _TH_SEARCH_TIMER = setTimeout(() => {
+        renderThreadsModuleView();
+        const inp = $('thSmartSearchInp');
+        if (inp) {
+          inp.focus();
+          const len = inp.value.length;
+          try { inp.setSelectionRange(len, len); } catch (_) {}
+        }
+      }, 110);
+    };
+    window.clearThSmartSearch = () => {
+      TH_MOD_SEARCH = '';
+      renderThreadsModuleView();
+      $('thSmartSearchInp')?.focus();
+    };
+    window.setThMonthFilter = ym => {
+      TH_MOD_MONTH_FILTER = ym || 'all';
+      if (ym && ym !== 'all' && ym !== '__auto__') TH_COLLAPSED_MONTHS.delete(ym);
+      renderThreadsModuleView();
+    };
+    window.toggleThMonthGroupCollapse = ym => {
+      if (TH_COLLAPSED_MONTHS.has(ym)) TH_COLLAPSED_MONTHS.delete(ym);
+      else TH_COLLAPSED_MONTHS.add(ym);
+      renderThreadsModuleView();
+    };
+
     let THREADS_COMMENTS_CACHE = [];
     let THREADS_COMMENT_FILTER = 'pending'; // 'pending' | 'replied' | 'all'
     let THREADS_LOADING_PID = '';
@@ -6690,11 +6908,43 @@ const $ = id => document.getElementById(id);
       if (!shop) return;
       const mount = $('dbViewMount');
       const thChannels = (shop.channels || []).filter(c => c.platform === 'threads' && c.active !== false);
-      const primaryTh = thChannels[0] || null;
-      const thPosts = (STATE.all_posts || STATE.posts || [])
-        .filter(p => p.profile_id === shop.id && p.platform === 'threads');
+      if (TH_MOD_CHANNEL_FILTER && !thChannels.some(c => c.id === TH_MOD_CHANNEL_FILTER)) {
+        TH_MOD_CHANNEL_FILTER = '';
+      }
+      const primaryTh = thChannels.find(c => c.id === TH_MOD_CHANNEL_FILTER) || thChannels[0] || null;
+      const allThPosts = (STATE.all_posts || STATE.posts || [])
+        .filter(p => p.profile_id === shop.id && p.platform === 'threads')
+        .filter(p => !TH_MOD_CHANNEL_FILTER || p.channel_id === TH_MOD_CHANNEL_FILTER || (thChannels.length <= 1 && !p.channel_id));
 
-      const postsListHtml = thPosts.map(p => {
+      const thStCounts = {
+        all: allThPosts.length,
+        draft: allThPosts.filter(p => p.status === 'draft' || p.status === 'idea').length,
+        review: allThPosts.filter(p => p.status === 'review').length,
+        approved: allThPosts.filter(p => p.status === 'approved' || p.status === 'filled').length,
+        posted: allThPosts.filter(p => p.status === 'posted').length,
+      };
+
+      const thRawSearch = TH_MOD_SEARCH.trim();
+      const thSearchTokens = _normSmartVn(thRawSearch.replace(/^#/, '')).split(' ').filter(Boolean);
+      const thStatusAndSearch = allThPosts.filter(p => {
+        if (TH_MOD_STATUS_FILTER) {
+          if (TH_MOD_STATUS_FILTER === 'draft' && !(p.status === 'draft' || p.status === 'idea')) return false;
+          else if (TH_MOD_STATUS_FILTER === 'approved' && !(p.status === 'approved' || p.status === 'filled')) return false;
+          else if (!['draft', 'approved'].includes(TH_MOD_STATUS_FILTER) && p.status !== TH_MOD_STATUS_FILTER) return false;
+        }
+        if (thSearchTokens.length) {
+          const ch = thChannels.find(c => c.id === p.channel_id) || primaryTh;
+          if (!_matchPostSmartTokens(p, thSearchTokens, shop, ch ? ch.name : '')) return false;
+        }
+        return true;
+      });
+
+      const thMonthRes = _resolveSmartMonthFilter(thStatusAndSearch, TH_MOD_MONTH_FILTER, thSearchTokens.length > 0, 18);
+      const thPosts = thMonthRes.filteredByMonth.slice().sort((a, b) =>
+        `${b.scheduled_date || ''} ${b.scheduled_time || ''}`.localeCompare(`${a.scheduled_date || ''} ${a.scheduled_time || ''}`)
+      );
+
+      const renderOneThreadCard = p => {
         const refTxt = _formatPostRef(p, shop);
         const pm = p.platform_meta || {};
         const parts = Array.isArray(pm.thread_parts) ? pm.thread_parts.filter(Boolean) : [];
@@ -6726,7 +6976,69 @@ const $ = id => document.getElementById(id);
             </div>
           </div>
         `;
-      }).join('') || `<div style="padding:28px 16px;text-align:center;color:var(--text-dim);font-size:12.5px;border:1px dashed var(--border);border-radius:var(--radius-md);">Chưa có bài Threads nào. Bấm <b>+ Tạo chuỗi Thread</b> để bắt đầu kéo reach tự nhiên!</div>`;
+      };
+
+      const thMonthGroups = [];
+      const thGMap = {};
+      thPosts.forEach(p => {
+        const mk = _fbPostMonthKey(p);
+        if (!thGMap[mk]) {
+          thGMap[mk] = { key: mk, items: [] };
+          thMonthGroups.push(thGMap[mk]);
+        }
+        thGMap[mk].items.push(p);
+      });
+
+      const postsListHtml = thMonthGroups.length ? thMonthGroups.map(grp => {
+        const isCol = TH_COLLAPSED_MONTHS.has(grp.key);
+        const totalInM = thMonthRes.monthCountsMap[grp.key] || grp.items.length;
+        const postedInM = grp.items.filter(x => x.status === 'posted').length;
+        return `
+          <div onclick="toggleThMonthGroupCollapse('${esc(grp.key)}')" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 11px;border-radius:9px;background:rgba(16,26,52,0.9);border:1px solid rgba(148,192,255,0.2);cursor:pointer;user-select:none;">
+            <div style="display:flex;align-items:center;gap:7px;">
+              <i data-lucide="${isCol ? 'chevron-right' : 'chevron-down'}" style="width:14px;height:14px;color:#60a5fa;"></i>
+              <strong style="font-size:12.5px;color:#eef6ff;">${esc(_fmtMonthGroupTitle(grp.key))}</strong>
+              <span class="pill" style="font-size:10.5px;padding:1px 7px;background:rgba(56,156,255,0.22);color:#dbeafe;font-weight:700;">${totalInM} chuỗi</span>
+              ${grp.key === thMonthRes.nowYm ? `<span class="pill" style="font-size:10px;padding:1px 6px;background:rgba(16,185,129,0.18);color:#6ee7b7;">Tháng này</span>` : ''}
+            </div>
+            <span style="font-size:11px;color:#94a3b8;font-variant-numeric:tabular-nums;">${postedInM} đã đăng · <span style="color:#60a5fa;">${isCol ? 'Mở' : 'Thu gọn'}</span></span>
+          </div>
+          ${isCol ? '' : grp.items.map(renderOneThreadCard).join('')}
+        `;
+      }).join('') : `<div style="padding:28px 16px;text-align:center;color:var(--text-dim);font-size:12.5px;border:1px dashed var(--border);border-radius:var(--radius-md);">${thSearchTokens.length ? `Không tìm thấy chuỗi Thread khớp "<b>${esc(thRawSearch)}</b>". <button type="button" class="btn-notion" style="margin-left:6px;padding:2px 8px;font-size:11px;" onclick="clearThSmartSearch()">Xóa tìm kiếm</button>` : 'Chưa có bài Threads nào. Bấm <b>+ Tạo chuỗi Thread</b> để bắt đầu kéo reach tự nhiên!'}</div>`;
+
+      const thFilterBarHtml = `
+        <div class="fb-filter-bar" style="padding:9px 11px;gap:8px;">
+          <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">
+            ${thChannels.length > 1 ? `
+              <button type="button" class="fb-filter-chip ${!TH_MOD_CHANNEL_FILTER ? 'active' : ''}" style="padding:3px 8px;font-size:11px;" onclick="TH_MOD_CHANNEL_FILTER='';renderThreadsModuleView()">Mọi kênh <span class="cnt">${thChannels.length}</span></button>
+              ${thChannels.map(ch => `<button type="button" class="fb-filter-chip ${TH_MOD_CHANNEL_FILTER === ch.id ? 'active' : ''}" style="padding:3px 8px;font-size:11px;" onclick="TH_MOD_CHANNEL_FILTER=(TH_MOD_CHANNEL_FILTER==='${esc(ch.id)}'?'':'${esc(ch.id)}');renderThreadsModuleView()">${esc(ch.name)}</button>`).join('')}
+              <span class="bar-v-sep"></span>
+            ` : ''}
+            <button type="button" class="fb-filter-chip ${!TH_MOD_STATUS_FILTER ? 'active' : ''}" style="padding:3px 8px;font-size:11px;" onclick="TH_MOD_STATUS_FILTER='';renderThreadsModuleView()">Tất cả <span class="cnt">${thStCounts.all}</span></button>
+            <button type="button" class="fb-filter-chip ${TH_MOD_STATUS_FILTER === 'draft' ? 'active' : ''}" style="padding:3px 8px;font-size:11px;" onclick="TH_MOD_STATUS_FILTER='draft';renderThreadsModuleView()">Nháp <span class="cnt">${thStCounts.draft}</span></button>
+            <button type="button" class="fb-filter-chip ${TH_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" style="padding:3px 8px;font-size:11px;" onclick="TH_MOD_STATUS_FILTER='review';renderThreadsModuleView()">Chờ duyệt <span class="cnt">${thStCounts.review}</span></button>
+            <button type="button" class="fb-filter-chip ${TH_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" style="padding:3px 8px;font-size:11px;" onclick="TH_MOD_STATUS_FILTER='approved';renderThreadsModuleView()">Đã duyệt <span class="cnt">${thStCounts.approved}</span></button>
+            <button type="button" class="fb-filter-chip ${TH_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" style="padding:3px 8px;font-size:11px;" onclick="TH_MOD_STATUS_FILTER='posted';renderThreadsModuleView()">Đã đăng <span class="cnt">${thStCounts.posted}</span></button>
+          </div>
+          <div class="fb-smart-subbar" style="padding-top:7px;">
+            <div class="fb-smart-search-box" style="max-width:100%;">
+              <i data-lucide="search" style="width:13.5px;height:13.5px;color:#7dd3fc;flex-shrink:0;"></i>
+              <input id="thSmartSearchInp" class="fb-smart-search-inp" placeholder="Tìm nhanh chuỗi Thread, tầng 2-4, chủ đề, #KH (không dấu)..." value="${esc(TH_MOD_SEARCH)}" oninput="onThSmartSearchInput(this.value)">
+              ${TH_MOD_SEARCH ? `<button type="button" onclick="clearThSmartSearch()" style="background:none;border:none;color:#94a3b8;cursor:pointer;padding:2px 4px;font-size:12px;">✕</button>` : ''}
+            </div>
+            <div class="fb-month-rail">
+              <span style="font-size:11px;color:#8da0c2;font-weight:600;">Tháng:</span>
+              ${thMonthRes.sortedMonthKeys.map(mk => {
+                const isAct = thMonthRes.effMonthFilter === mk;
+                const lbl = mk === 'unscheduled' ? 'Chưa lịch' : `Thg ${Number(mk.split('-')[1])}/${mk.split('-')[0]}`;
+                return `<button type="button" class="fb-filter-chip ${isAct ? 'active' : ''}" style="padding:3px 8px;font-size:11px;" onclick="setThMonthFilter('${esc(mk)}')">${esc(lbl)} <span class="cnt">${thMonthRes.monthCountsMap[mk]}</span></button>`;
+              }).join('')}
+              <button type="button" class="fb-filter-chip ${thMonthRes.effMonthFilter === 'all' ? 'active' : ''}" style="padding:3px 8px;font-size:11px;" onclick="setThMonthFilter('all')">Tất cả <span class="cnt">${thStatusAndSearch.length}</span></button>
+            </div>
+          </div>
+        </div>
+      `;
 
       const modeControlsHtml = thChannels.map(ch => {
         const isAuto = ch.reply_mode === 'autopilot';
@@ -6751,13 +7063,14 @@ const $ = id => document.getElementById(id);
           <div class="brand-voice-card" style="gap:11px;padding:14px 16px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;border-bottom:1px solid var(--border);padding-bottom:10px;">
               <div>
-                <strong style="font-size:14.5px;color:var(--text);">🧵 Chuỗi Bài Threads &amp; Chủ Đề (${thPosts.length} bài)</strong>
+                <strong style="font-size:14.5px;color:var(--text);">🧵 Chuỗi Bài Threads &amp; Chủ Đề (${allThPosts.length} bài)</strong>
                 <div style="font-size:11.5px;color:var(--text-muted);margin-top:2px;">Tối ưu chuỗi 2–4 tầng (≤ 500 kt/tầng) + gắn 1 Chủ đề (Topic Tag) để ăn đề xuất người lạ.</div>
               </div>
               <button type="button" class="btn-notion primary" onclick="createNewPostForShop('${esc(shop.id)}', 'threads', '${esc(primaryTh ? primaryTh.id : '')}')">
                 + Tạo chuỗi Thread
               </button>
             </div>
+            ${thFilterBarHtml}
             <div style="display:flex;flex-direction:column;gap:9px;">
               ${postsListHtml}
             </div>
@@ -6962,28 +7275,84 @@ const $ = id => document.getElementById(id);
         TK_MOD_CHANNEL_FILTER = '';
       }
       const primaryTk = tkChannels.find(c => c.id === TK_MOD_CHANNEL_FILTER) || tkChannels[0] || null;
-      const tkPosts = (STATE.all_posts || STATE.posts || [])
+      const chFilteredTkPosts = (STATE.all_posts || STATE.posts || [])
         .filter(p => p.profile_id === shop.id && p.platform === 'tiktok')
         .filter(p => !TK_MOD_CHANNEL_FILTER || p.channel_id === TK_MOD_CHANNEL_FILTER || (tkChannels.length <= 1 && !p.channel_id));
 
-      const chBarHtml = tkChannels.length ? `
+      const tkStCounts = {
+        all: chFilteredTkPosts.length,
+        draft: chFilteredTkPosts.filter(p => p.status === 'draft' || p.status === 'idea').length,
+        review: chFilteredTkPosts.filter(p => p.status === 'review').length,
+        approved: chFilteredTkPosts.filter(p => p.status === 'approved' || p.status === 'filled').length,
+        posted: chFilteredTkPosts.filter(p => p.status === 'posted').length,
+      };
+
+      const tkRawSearch = TK_MOD_SEARCH.trim();
+      const tkSearchTokens = _normSmartVn(tkRawSearch.replace(/^#/, '')).split(' ').filter(Boolean);
+      const tkStatusAndSearch = chFilteredTkPosts.filter(p => {
+        if (TK_MOD_STATUS_FILTER) {
+          if (TK_MOD_STATUS_FILTER === 'draft' && !(p.status === 'draft' || p.status === 'idea')) return false;
+          else if (TK_MOD_STATUS_FILTER === 'approved' && !(p.status === 'approved' || p.status === 'filled')) return false;
+          else if (!['draft', 'approved'].includes(TK_MOD_STATUS_FILTER) && p.status !== TK_MOD_STATUS_FILTER) return false;
+        }
+        if (tkSearchTokens.length) {
+          const ch = tkChannels.find(c => c.id === p.channel_id) || primaryTk;
+          if (!_matchPostSmartTokens(p, tkSearchTokens, shop, ch ? ch.name : '')) return false;
+        }
+        return true;
+      });
+
+      const tkMonthRes = _resolveSmartMonthFilter(tkStatusAndSearch, TK_MOD_MONTH_FILTER, tkSearchTokens.length > 0, 20);
+      const tkPosts = tkMonthRes.filteredByMonth.slice().sort((a, b) =>
+        `${b.scheduled_date || ''} ${b.scheduled_time || ''}`.localeCompare(`${a.scheduled_date || ''} ${a.scheduled_time || ''}`)
+      );
+
+      const chBarHtml = `
         <div class="fb-filter-bar">
-          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-            <button type="button" class="fb-filter-chip ${!TK_MOD_CHANNEL_FILTER ? 'active' : ''}" onclick="TK_MOD_CHANNEL_FILTER='';renderTiktokModuleView()">Tất cả kênh TikTok <span class="cnt">${tkChannels.length}</span></button>
-            ${tkChannels.map(ch => `
-              <button type="button" class="fb-filter-chip ${TK_MOD_CHANNEL_FILTER === ch.id ? 'active' : ''}" data-tip="${esc(ch.name)}" onclick="TK_MOD_CHANNEL_FILTER=(TK_MOD_CHANNEL_FILTER==='${esc(ch.id)}'?'':'${esc(ch.id)}');renderTiktokModuleView()">
-                ${_mpPlatBadgeHtml('tiktok')} <span>${esc(ch.name)}</span>
-              </button>
-            `).join('')}
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${tkChannels.length ? `
+              <button type="button" class="fb-filter-chip ${!TK_MOD_CHANNEL_FILTER ? 'active' : ''}" onclick="TK_MOD_CHANNEL_FILTER='';renderTiktokModuleView()">Tất cả kênh <span class="cnt">${tkChannels.length}</span></button>
+              ${tkChannels.map(ch => `
+                <button type="button" class="fb-filter-chip ${TK_MOD_CHANNEL_FILTER === ch.id ? 'active' : ''}" data-tip="${esc(ch.name)}" onclick="TK_MOD_CHANNEL_FILTER=(TK_MOD_CHANNEL_FILTER==='${esc(ch.id)}'?'':'${esc(ch.id)}');renderTiktokModuleView()">
+                  ${_mpPlatBadgeHtml('tiktok')} <span>${esc(ch.name)}</span>
+                </button>
+              `).join('')}
+              <span class="bar-v-sep"></span>
+            ` : ''}
+            <div class="fb-status-seg">
+              <button type="button" class="fb-filter-chip ${!TK_MOD_STATUS_FILTER ? 'active' : ''}" onclick="TK_MOD_STATUS_FILTER='';renderTiktokModuleView()">Tất cả <span class="cnt">${tkStCounts.all}</span></button>
+              <button type="button" class="fb-filter-chip ${TK_MOD_STATUS_FILTER === 'draft' ? 'active' : ''}" onclick="TK_MOD_STATUS_FILTER='draft';renderTiktokModuleView()">Nháp <span class="cnt">${tkStCounts.draft}</span></button>
+              <button type="button" class="fb-filter-chip ${TK_MOD_STATUS_FILTER === 'review' ? 'active' : ''}" onclick="TK_MOD_STATUS_FILTER='review';renderTiktokModuleView()">Chờ duyệt <span class="cnt">${tkStCounts.review}</span></button>
+              <button type="button" class="fb-filter-chip ${TK_MOD_STATUS_FILTER === 'approved' ? 'active' : ''}" onclick="TK_MOD_STATUS_FILTER='approved';renderTiktokModuleView()">Đã duyệt <span class="cnt">${tkStCounts.approved}</span></button>
+              <button type="button" class="fb-filter-chip ${TK_MOD_STATUS_FILTER === 'posted' ? 'active' : ''}" onclick="TK_MOD_STATUS_FILTER='posted';renderTiktokModuleView()">Đã đăng <span class="cnt">${tkStCounts.posted}</span></button>
+            </div>
           </div>
           <div class="mp-seg">
             <button type="button" class="mp-seg-btn ${TK_MOD_VIEW === 'list' ? 'active' : ''}" onclick="TK_MOD_VIEW='list';renderTiktokModuleView()"><i data-lucide="film" style="width:13px;height:13px;"></i> Danh sách clip</button>
             <button type="button" class="mp-seg-btn ${TK_MOD_VIEW === 'calendar' ? 'active' : ''}" onclick="TK_MOD_VIEW='calendar';renderTiktokModuleView()"><i data-lucide="calendar-days" style="width:13px;height:13px;"></i> Lịch đăng</button>
           </div>
+          ${TK_MOD_VIEW === 'list' ? `
+            <div class="fb-smart-subbar">
+              <div class="fb-smart-search-box">
+                <i data-lucide="search" style="width:14px;height:14px;color:#7dd3fc;flex-shrink:0;"></i>
+                <input id="tkSmartSearchInp" class="fb-smart-search-inp" placeholder="Tìm nhanh clip theo #KH, tiêu đề, kịch bản 0-3s, caption SEO, kênh (không dấu)..." value="${esc(TK_MOD_SEARCH)}" oninput="onTkSmartSearchInput(this.value)">
+                ${TK_MOD_SEARCH ? `<button type="button" onclick="clearTkSmartSearch()" style="background:none;border:none;color:#94a3b8;cursor:pointer;padding:2px 4px;font-size:12px;">✕</button>` : ''}
+              </div>
+              <div class="fb-month-rail">
+                <span style="font-size:11.5px;color:#8da0c2;font-weight:600;margin-right:2px;"><i data-lucide="calendar" style="width:12px;height:12px;vertical-align:-1px;"></i> Tháng:</span>
+                ${tkMonthRes.sortedMonthKeys.map(mk => {
+                  const isAct = tkMonthRes.effMonthFilter === mk;
+                  const lbl = mk === 'unscheduled' ? 'Chưa đặt lịch' : `Thg ${Number(mk.split('-')[1])}/${mk.split('-')[0]}`;
+                  return `<button type="button" class="fb-filter-chip ${isAct ? 'active' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setTkMonthFilter('${esc(mk)}')">${esc(lbl)} <span class="cnt">${tkMonthRes.monthCountsMap[mk]}</span></button>`;
+                }).join('')}
+                <button type="button" class="fb-filter-chip ${tkMonthRes.effMonthFilter === 'all' ? 'active' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setTkMonthFilter('all')">Tất cả tháng <span class="cnt">${tkStatusAndSearch.length}</span></button>
+              </div>
+            </div>
+          ` : ''}
         </div>
-      ` : '';
+      `;
 
-      const cardsHtml = tkPosts.map(p => {
+      const renderOneTkCard = p => {
         const refTxt = _formatPostRef(p, shop);
         const firstM = (p.media && p.media[0]) || null;
         const thumbSrc = _resolveMediaThumbSrc(firstM) || (p.image_path ? `/api/image?path=${encodeURIComponent(p.image_path)}` : '');
@@ -7028,9 +7397,44 @@ const $ = id => document.getElementById(id);
             </div>
           </div>
         `;
-      }).join('') || `
+      };
+
+      const tkMonthGroups = [];
+      const tkGMap = {};
+      tkPosts.forEach(p => {
+        const mk = _fbPostMonthKey(p);
+        if (!tkGMap[mk]) {
+          tkGMap[mk] = { key: mk, items: [] };
+          tkMonthGroups.push(tkGMap[mk]);
+        }
+        tkGMap[mk].items.push(p);
+      });
+
+      const cardsHtml = tkMonthGroups.length ? tkMonthGroups.map(grp => {
+        const isCol = TK_COLLAPSED_MONTHS.has(grp.key);
+        const totalInM = tkMonthRes.monthCountsMap[grp.key] || grp.items.length;
+        const postedInM = grp.items.filter(x => x.status === 'posted').length;
+        const pendingInM = grp.items.length - postedInM;
+        return `
+          <div onclick="toggleTkMonthGroupCollapse('${esc(grp.key)}')" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:9px 14px;border-radius:11px;background:rgba(16,26,52,0.9);border:1px solid rgba(148,192,255,0.2);cursor:pointer;user-select:none;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <i data-lucide="${isCol ? 'chevron-right' : 'chevron-down'}" style="width:15px;height:15px;color:#60a5fa;"></i>
+              <strong style="font-size:13px;color:#eef6ff;">${esc(_fmtMonthGroupTitle(grp.key))}</strong>
+              <span class="pill" style="font-size:11px;padding:1px 8px;background:rgba(56,156,255,0.22);color:#dbeafe;font-weight:700;">${totalInM} clip</span>
+              ${grp.key === tkMonthRes.nowYm ? `<span class="pill" style="font-size:10.5px;padding:1px 7px;background:rgba(16,185,129,0.18);color:#6ee7b7;">Tháng hiện tại</span>` : ''}
+            </div>
+            <div style="font-size:11.5px;color:#94a3b8;font-variant-numeric:tabular-nums;">
+              ${pendingInM > 0 ? `<span style="color:#fde68a;">${pendingInM} chờ/lên lịch</span> · ` : ''}<span>${postedInM} đã đăng</span>
+              <span style="margin-left:8px;color:#60a5fa;">${isCol ? 'Bấm để mở' : 'Thu gọn'}</span>
+            </div>
+          </div>
+          ${isCol ? '' : grp.items.map(renderOneTkCard).join('')}
+        `;
+      }).join('') : `
         <div class="brand-voice-card" style="padding:36px;text-align:center;color:var(--text-muted);">
-          Chưa có bài TikTok / Short Video nào cho kênh này. Bấm <b>+ Bài mới</b> rồi gắn file từ <b>Kho Eagle</b>!
+          ${tkSearchTokens.length
+            ? `Không tìm thấy clip TikTok nào khớp "<b>${esc(tkRawSearch)}</b>". <button type="button" class="btn-notion" style="margin-left:8px;padding:3px 9px;font-size:11.5px;" onclick="clearTkSmartSearch()">Xóa tìm kiếm</button>`
+            : 'Chưa có bài TikTok / Short Video nào cho kênh này. Bấm <b>+ Bài mới</b> rồi gắn file từ <b>Kho Eagle</b>!'}
         </div>
       `;
 
@@ -7038,7 +7442,7 @@ const $ = id => document.getElementById(id);
         <div style="display:flex;flex-direction:column;gap:14px;">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:var(--bg-surface);border:1px solid var(--border);border-radius:var(--radius-lg);padding:12px 16px;">
             <div>
-              <strong style="font-size:14.5px;color:var(--text);display:inline-flex;align-items:center;gap:8px;">${_mpPlatBadgeHtml('tiktok')} Module TikTok &amp; Short Video (${tkPosts.length} clip · Eagle Local-First)</strong>
+              <strong style="font-size:14.5px;color:var(--text);display:inline-flex;align-items:center;gap:8px;">${_mpPlatBadgeHtml('tiktok')} Module TikTok &amp; Short Video (${chFilteredTkPosts.length} clip · Eagle Local-First)</strong>
               <div style="font-size:12px;color:var(--text-muted);margin-top:2px;">
                 File <code>.mp4</code> nặng giữ nguyên tại ổ cứng Eagle máy Content (<code>127.0.0.1:8897</code>). Duyệt kịch bản xong 1 chạm đổ lên TikTok Studio.
               </div>
@@ -7052,7 +7456,7 @@ const $ = id => document.getElementById(id);
         </div>
       `;
       if (TK_MOD_VIEW === 'calendar' && $('tkCalendarMount')) {
-        renderCalendarView($('tkCalendarMount'), tkPosts, { [shop.id]: shop });
+        renderCalendarView($('tkCalendarMount'), tkStatusAndSearch, { [shop.id]: shop });
       }
       refreshIcons();
     }
@@ -9491,30 +9895,40 @@ const $ = id => document.getElementById(id);
       $('filterPillar').value = '';
       $('filterStatus').value = '';
       if ($('filterGroupBy')) $('filterGroupBy').value = '';
-      FILTERS = { search: '', platform: '', pillar: '', status: '', groupBy: '' };
+      FILTERS = { search: '', platform: '', pillar: '', status: '', groupBy: '', month: '__auto__' };
+      renderCurrentPage();
+    };
+
+    window.setTableMonthFilter = ym => {
+      FILTERS.month = ym || 'all';
+      if (ym && ym !== 'all' && ym !== '__auto__') TABLE_COLLAPSED_MONTHS.delete(ym);
+      renderCurrentPage();
+    };
+
+    window.toggleTableMonthGroupCollapse = ym => {
+      if (TABLE_COLLAPSED_MONTHS.has(ym)) TABLE_COLLAPSED_MONTHS.delete(ym);
+      else TABLE_COLLAPSED_MONTHS.add(ym);
       renderCurrentPage();
     };
 
     function applyFiltersAndRender(posts) {
-      const hasFilter = Boolean(FILTERS.search || FILTERS.platform || FILTERS.pillar || FILTERS.status);
+      const hasFilter = Boolean(FILTERS.search || FILTERS.platform || FILTERS.pillar || FILTERS.status || (FILTERS.month && FILTERS.month !== '__auto__' && FILTERS.month !== 'all'));
       $('btnClearFilters').style.display = hasFilter ? 'inline-flex' : 'none';
 
+      const searchTokens = _normSmartVn((FILTERS.search || '').replace(/^#/, '')).split(' ').filter(Boolean);
+      const pMap = Object.fromEntries((STATE.profiles || []).map(p => [p.id, p]));
       let filtered = posts.filter(p => {
         if (FILTERS.platform && p.platform !== FILTERS.platform) return false;
         if (FILTERS.pillar && p.pillar !== FILTERS.pillar) return false;
         if (FILTERS.status && p.status !== FILTERS.status) return false;
-        if (FILTERS.search) {
-          const q = FILTERS.search.toLowerCase().replace(/^#/, '');
-          const matchRef = (p.ref_code || '').toLowerCase().includes(q);
-          const matchCluster = (p.cluster_id || '').toLowerCase().includes(q) || (p.cluster_topic || '').toLowerCase().includes(q);
-          const matchTitle = (p.title || '').toLowerCase().includes(q);
-          const matchCap = (p.caption || '').toLowerCase().includes(q);
-          if (!matchRef && !matchCluster && !matchTitle && !matchCap) return false;
+        if (searchTokens.length) {
+          const prof = pMap[p.profile_id] || null;
+          if (!_matchPostSmartTokens(p, searchTokens, prof, '')) return false;
         }
         return true;
       });
 
-      $('filterCountBadge').textContent = hasFilter
+      $('filterCountBadge').textContent = (FILTERS.search || FILTERS.platform || FILTERS.pillar || FILTERS.status)
         ? `Hiển thị ${filtered.length}/${posts.length} bài`
         : `${posts.length} bài`;
 
@@ -9635,7 +10049,11 @@ const $ = id => document.getElementById(id);
 
     function renderTableView(mount, posts, pMap) {
       const uMap = Object.fromEntries((STATE.users || []).map(u => [u.id, u.display_name]));
-      const sorted = [...posts].sort((a, b) => {
+      const hasSearch = Boolean((FILTERS.search || '').trim());
+      const monthRes = _resolveSmartMonthFilter(posts, FILTERS.month, hasSearch, 28);
+      const monthScopedPosts = monthRes.filteredByMonth;
+
+      const sorted = [...monthScopedPosts].sort((a, b) => {
         const k = TABLE_SORT.key;
         const va = String(k === 'scheduled_date' ? `${a.scheduled_date || ''} ${a.scheduled_time || ''}` : (a[k] || '')).toLowerCase();
         const vb = String(k === 'scheduled_date' ? `${b.scheduled_date || ''} ${b.scheduled_time || ''}` : (b[k] || '')).toLowerCase();
@@ -9647,7 +10065,7 @@ const $ = id => document.getElementById(id);
 
       if (!sorted.length) {
         bodyRowsHtml = '<tr><td colspan="8" style="text-align:center;padding:32px;color:var(--text-muted);">Không tìm thấy bài viết phù hợp bộ lọc.</td></tr>';
-      } else if (FILTERS.groupBy) {
+      } else if (FILTERS.groupBy && FILTERS.groupBy !== 'month') {
         const groups = {};
         sorted.forEach(p => {
           const gKey = p[FILTERS.groupBy] || 'other';
@@ -9682,10 +10100,60 @@ const $ = id => document.getElementById(id);
           `;
         }).join('');
       } else {
-        bodyRowsHtml = sorted.map(p => _renderTableRow(p, pMap, uMap)).join('');
+        const groupedByMonth = [];
+        const gMap = {};
+        sorted.forEach(p => {
+          const mk = _fbPostMonthKey(p);
+          if (!gMap[mk]) {
+            gMap[mk] = { key: mk, items: [] };
+            groupedByMonth.push(gMap[mk]);
+          }
+          gMap[mk].items.push(p);
+        });
+        bodyRowsHtml = groupedByMonth.map(grp => {
+          const isCollapsed = TABLE_COLLAPSED_MONTHS.has(grp.key);
+          const totalInMonth = monthRes.monthCountsMap[grp.key] || grp.items.length;
+          const postedInMonth = grp.items.filter(x => x.status === 'posted').length;
+          const pendingInMonth = grp.items.length - postedInMonth;
+          const hdrHtml = `
+            <tr class="fb-month-group-row" onclick="toggleTableMonthGroupCollapse('${esc(grp.key)}')">
+              <td colspan="8">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <i data-lucide="${isCollapsed ? 'chevron-right' : 'chevron-down'}" style="width:15px;height:15px;color:#60a5fa;"></i>
+                    <strong style="font-size:13px;color:#eef6ff;">${esc(_fmtMonthGroupTitle(grp.key))}</strong>
+                    <span class="pill" style="font-size:11px;padding:1px 8px;background:rgba(56,156,255,0.22);color:#dbeafe;font-weight:700;">${totalInMonth} bài</span>
+                    ${grp.key === monthRes.nowYm ? `<span class="pill" style="font-size:10.5px;padding:1px 7px;background:rgba(16,185,129,0.18);color:#6ee7b7;">Tháng hiện tại</span>` : ''}
+                  </div>
+                  <div style="font-size:11.5px;color:#94a3b8;font-variant-numeric:tabular-nums;">
+                    ${pendingInMonth > 0 ? `<span style="color:#fde68a;">${pendingInMonth} chờ/lên lịch</span> · ` : ''}<span>${postedInMonth} đã đăng</span>
+                    <span style="margin-left:8px;color:#60a5fa;">${isCollapsed ? 'Bấm để mở' : 'Thu gọn'}</span>
+                  </div>
+                </div>
+              </td>
+            </tr>
+          `;
+          return hdrHtml + (isCollapsed ? '' : grp.items.map(p => _renderTableRow(p, pMap, uMap)).join(''));
+        }).join('');
       }
 
+      const monthRailBarHtml = posts.length > 0 ? `
+        <div class="fb-filter-bar" style="margin-bottom:10px;padding:8px 12px;">
+          <div class="fb-month-rail">
+            <span style="font-size:11.5px;color:#8da0c2;font-weight:600;margin-right:2px;"><i data-lucide="calendar" style="width:12px;height:12px;vertical-align:-1px;"></i> Lọc theo tháng:</span>
+            ${monthRes.sortedMonthKeys.map(mk => {
+              const isAct = monthRes.effMonthFilter === mk;
+              const lbl = mk === 'unscheduled' ? 'Chưa đặt lịch' : `Thg ${Number(mk.split('-')[1])}/${mk.split('-')[0]}`;
+              return `<button type="button" class="fb-filter-chip ${isAct ? 'active' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setTableMonthFilter('${esc(mk)}')">${esc(lbl)} <span class="cnt">${monthRes.monthCountsMap[mk]}</span></button>`;
+            }).join('')}
+            <button type="button" class="fb-filter-chip ${monthRes.effMonthFilter === 'all' ? 'active' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setTableMonthFilter('all')">Tất cả tháng <span class="cnt">${posts.length}</span></button>
+          </div>
+          <span style="font-size:11.5px;color:var(--text-dim);font-variant-numeric:tabular-nums;">Đang hiện ${sorted.length}/${posts.length} bài</span>
+        </div>
+      ` : '';
+
       mount.innerHTML = `
+        ${monthRailBarHtml}
         <div class="notion-table-wrap">
           <table class="notion-table">
             <thead>
