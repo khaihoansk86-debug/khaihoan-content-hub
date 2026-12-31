@@ -4304,8 +4304,8 @@ const $ = id => document.getElementById(id);
       const cleanId = peerId === '__blank__' ? '' : String(peerId).replace(/\s+/g, '');
       const dev = (RUSTDESK_HUB_CACHE.devices || []).find(x => x.id === cleanId);
       const iframeUrl = cleanId
-        ? `/ext-tool/rustdesk/webclient/?peer_id=${encodeURIComponent(cleanId)}&_t=${Date.now()}#/?id=${encodeURIComponent(cleanId)}`
-        : `/ext-tool/rustdesk/webclient/?_t=${Date.now()}`;
+        ? `/ext-tool/rustdesk/webclient2/?peer_id=${encodeURIComponent(cleanId)}&_t=${Date.now()}#/${encodeURIComponent(cleanId)}`
+        : `/ext-tool/rustdesk/webclient2/?_t=${Date.now()}`;
       const titleTxt = dev
         ? `${dev.display_name} · ${dev.formatted_id}`
         : (cleanId ? `Máy ${cleanId}` : 'RustDesk WebClient Trực Tuyến');

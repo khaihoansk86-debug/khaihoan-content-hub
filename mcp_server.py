@@ -3205,7 +3205,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "20.1"
+UI_BUILD_VERSION = "20.2"
 
 
 async def api_auth_login(request):
@@ -9832,9 +9832,21 @@ _RUSTDESK_DEFAULT_KEY = "HwZCtj5tqZMeAoVN0G3yezcIS8MLOoOMdttXRwNQueo="
 
 
 def _require_rustdesk_admin(request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
-    user, err = _require_user(request)
-    if err:
-        return None, err
+    # WebClient inside the iframe sends its own `Authorization: Bearer <rustdesk_32hex_token>` alongside
+    # the Hub Admin session cookie (`ch_session`), so check cookie / Hub token explicitly if Bearer is upstream's.
+    user = _get_current_user(request)
+    if not user:
+        cookie_tok = request.cookies.get(auth.COOKIE_NAME, "").strip()
+        if cookie_tok:
+            with hub.get_db() as db:
+                user = auth.get_user_by_session(db, cookie_tok)
+    if not user:
+        if not AUTH_REQUIRED:
+            with hub.get_db() as db:
+                users = auth.list_users(db)
+                user = users[0] if users else None
+        if not user:
+            return None, JSONResponse({"error": "Vui lòng đăng nhập tài khoản Admin trên Ops Hub."}, status_code=401)
     if (user or {}).get("role") != "admin":
         return None, JSONResponse({"error": "Chỉ tài khoản Admin mới có quyền quản lý và điều khiển từ xa RustDesk."}, status_code=403)
     return user, None
@@ -10159,7 +10171,7 @@ def _collect_rustdesk_overview_sync() -> dict[str, Any]:
         item["matched_fleet_machine"] = matched_machine
         item["fleet_profiles_total"] = len(f_list)
         item["fleet_profiles_online"] = fleet_online
-        item["webclient_url"] = f"/ext-tool/rustdesk/webclient/?peer_id={urllib.parse.quote(pid)}#/?id={urllib.parse.quote(pid)}"
+        item["webclient_url"] = f"/ext-tool/rustdesk/webclient2/?peer_id={urllib.parse.quote(pid)}#/{urllib.parse.quote(pid)}"
         item["app_url"] = f"rustdesk://connection/new/{urllib.parse.quote(pid)}"
         devices_out.append(item)
 
@@ -10173,7 +10185,7 @@ def _collect_rustdesk_overview_sync() -> dict[str, Any]:
             "api_server": api_server_public,
             "key": key,
             "import_config_string": import_str,
-            "webclient_root_url": "/ext-tool/rustdesk/webclient/",
+            "webclient_root_url": "/ext-tool/rustdesk/webclient2/",
             "health": {
                 "api_21114": {"ok": api_ok, "latency_ms": api_ms},
                 "hbbs_21116": {"ok": hbbs_ok, "latency_ms": hbbs_ms},
@@ -10333,31 +10345,35 @@ async def api_rustdesk_peer_delete(request):
 
 
 def _build_rustdesk_webclient_bridge_script(preset_peer_id: str = "") -> str:
-    """Intercept WebClient WebSockets (:21118/:21119 -> same-origin /ext-tool/rustdesk-ws/id|relay) & /api/* calls."""
+    """Intercept WebClient V1/V2 WebSockets (:21118/:21119 -> same-origin /ext-tool/rustdesk-ws/ws/id|relay) & /api/* calls."""
     safe_peer = re.sub(r"[^0-9]", "", str(preset_peer_id or ""))
     return (
         "<script>(function(){"
         "var P='/ext-tool/rustdesk';"
         "var apiOrigin=location.origin+P;"
+        "var wsProto=location.protocol==='https:'?'wss://':'ws://';"
+        "var wsBase=wsProto+location.host+'/ext-tool/rustdesk-ws';"
+        "window.ws_host=wsBase;"
         "localStorage.setItem('api-server',apiOrigin);"
         "localStorage.setItem('wc-api-server',apiOrigin);"
-        + (f"localStorage.setItem('remote-id','{safe_peer}');localStorage.setItem('wc-remote-id','{safe_peer}');" if safe_peer else "")
+        + (
+            f"localStorage.setItem('remote-id','{safe_peer}');"
+            f"localStorage.setItem('wc-remote-id','{safe_peer}');"
+            f"localStorage.setItem('wc-option:local:last_remote_id','{safe_peer}');"
+            if safe_peer else ""
+        )
         + "function rwHttp(u){"
         "if(typeof u!=='string')return u;"
         "if(u.startsWith('/api/'))return P+u;"
-        "if(u.startsWith('http://')&&location.protocol==='https:'&&u.indexOf(':21114/api/')>0){"
-        "return apiOrigin+u.substring(u.indexOf('/api/'));"
-        "}"
+        "if(u.indexOf(':21114/api/')>0)return apiOrigin+u.substring(u.indexOf('/api/'));"
         "return u;"
         "}"
-        "var wsProto=location.protocol==='https:'?'wss://':'ws://';"
-        "var wsBase=wsProto+location.host+'/ext-tool/rustdesk-ws';"
         "function rwWs(u){"
         "var s=String(u||'');"
         "if(s.indexOf('/ext-tool/rustdesk-ws/')>=0)return s;"
         "if(s.indexOf('.rustdesk.com')>=0)return s;"
-        "if(/:21118(\\/|$|\\?)/.test(s)||/:21128(\\/|$|\\?)/.test(s))return wsBase+'/id';"
-        "if(/:21119(\\/|$|\\?)/.test(s))return wsBase+'/relay';"
+        "if(s.indexOf('/ws/relay')>=0||/:21119(\\/|$|\\?)/.test(s))return wsBase+'/ws/relay';"
+        "if(s.indexOf('/ws/id')>=0||/:21118(\\/|$|\\?)/.test(s)||/:21128(\\/|$|\\?)/.test(s))return wsBase+'/ws/id';"
         "return s;"
         "}"
         "var OrigWS=window.WebSocket;"
@@ -10387,18 +10403,18 @@ def _build_rustdesk_webclient_bridge_script(preset_peer_id: str = "") -> str:
 
 
 async def api_proxy_rustdesk_tool(request):
-    """Admin-only HTTPS-safe reverse proxy for Xeon RustDesk API & Flutter WebClient (:21114)."""
+    """Admin-only HTTPS-safe reverse proxy for Xeon RustDesk API & Flutter WebClient V2 (:21114)."""
     _, err = _require_rustdesk_admin(request)
     if err:
         return err
 
     raw_path = str(request.url.path or "")
     subpath = str(request.path_params.get("subpath") or "").lstrip("/")
-    if subpath == "webclient" and not raw_path.endswith("/"):
+    if subpath in ("webclient", "webclient2") and not raw_path.endswith("/"):
         qs = f"?{request.url.query}" if request.url.query else ""
-        return RedirectResponse(url=f"/ext-tool/rustdesk/webclient/{qs}", status_code=302)
+        return RedirectResponse(url=f"/ext-tool/rustdesk/{subpath}/{qs}", status_code=302)
 
-    # Dynamic auto-authenticated /webclient-config/index.js so Admin never has to type RustDesk login manually
+    # Dynamic auto-authenticated /webclient-config/index.js for BOTH WebClient V1 & V2 (v1.4.2 H264/H265/VP8/VP9/AV1)
     if subpath == "webclient-config/index.js":
         def _build_dynamic_wc_config() -> str:
             _, tok = _rustdesk_api_get_session(force_refresh=False)
@@ -10412,6 +10428,9 @@ async def api_proxy_rustdesk_tool(request):
             u_info = json.dumps({"name": "admin", "email": "", "note": "", "is_admin": True, "status": 1})
             return (
                 "var _hubApi = window.location.origin + '/ext-tool/rustdesk';\n"
+                "var _wsProto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';\n"
+                "window.ws_host = _wsProto + window.location.host + '/ext-tool/rustdesk-ws';\n"
+                "window.webclient_magic_queryonline = 1;\n"
                 "localStorage.setItem('api-server', _hubApi);\n"
                 "localStorage.setItem('wc-api-server', _hubApi);\n"
                 f"localStorage.setItem('custom-rendezvous-server', {json.dumps(id_srv)});\n"
@@ -10422,9 +10441,9 @@ async def api_proxy_rustdesk_tool(request):
                 f"localStorage.setItem('wc-key', {json.dumps(key)});\n"
                 f"localStorage.setItem('access_token', {json.dumps(tok)});\n"
                 f"localStorage.setItem('wc-access_token', {json.dumps(tok)});\n"
+                f"localStorage.setItem('wc-option:local:access_token', {json.dumps(tok)});\n"
                 f"localStorage.setItem('user_info', {json.dumps(u_info)});\n"
-                "window.webclient_magic_queryonline = 0;\n"
-                "window.ws_host = '';\n"
+                f"localStorage.setItem('wc-option:local:user_info', {json.dumps(u_info)});\n"
             )
 
         try:
@@ -10432,6 +10451,8 @@ async def api_proxy_rustdesk_tool(request):
         except Exception:
             js_cfg = (
                 "var _hubApi = window.location.origin + '/ext-tool/rustdesk';\n"
+                "var _wsProto = window.location.protocol === 'https:' ? 'wss://' : 'ws://';\n"
+                "window.ws_host = _wsProto + window.location.host + '/ext-tool/rustdesk-ws';\n"
                 "localStorage.setItem('api-server', _hubApi);\n"
                 "localStorage.setItem('wc-api-server', _hubApi);\n"
             )
@@ -10441,7 +10462,7 @@ async def api_proxy_rustdesk_tool(request):
     if raw_path.endswith("/") and subpath and not subpath.endswith("/"):
         suffix = f"/{subpath}/"
     else:
-        suffix = f"/{subpath}" if subpath else "/webclient/"
+        suffix = f"/{subpath}" if subpath else "/webclient2/"
     if qs:
         suffix = f"{suffix}?{qs}"
 
@@ -10449,10 +10470,20 @@ async def api_proxy_rustdesk_tool(request):
     req_body = await request.body() if method in ("POST", "PUT", "PATCH") else None
     req_ct = request.headers.get("content-type", "")
     fwd_headers = _extract_proxy_forward_headers(request, req_ct)
+    # Never leak Hub cookie to upstream Go server, and ensure /api/* calls carry a valid RustDesk API Bearer token
+    fwd_headers.pop("cookie", None)
+    is_rd_api_call = subpath.startswith("api/")
 
     def _forward():
         import urllib.error
         import urllib.request
+
+        hdrs_local = dict(fwd_headers)
+        if is_rd_api_call:
+            cur_auth = hdrs_local.get("authorization", "").strip()
+            if not cur_auth or cur_auth.lower().startswith("bearer ch_"):
+                _, rd_tok = _rustdesk_api_get_session(force_refresh=False)
+                hdrs_local["authorization"] = f"Bearer {rd_tok}"
 
         last_err = None
         for base in _get_rustdesk_api_bases():
@@ -10463,7 +10494,7 @@ async def api_proxy_rustdesk_tool(request):
             if not ok:
                 continue
             url = f"{base}{suffix}"
-            r = urllib.request.Request(url, data=req_body, headers=fwd_headers, method=method)
+            r = urllib.request.Request(url, data=req_body, headers=hdrs_local, method=method)
             try:
                 with urllib.request.urlopen(r, timeout=20) as resp:
                     raw = resp.read()
@@ -10471,6 +10502,16 @@ async def api_proxy_rustdesk_tool(request):
                     cd = resp.headers.get("Content-Disposition", "")
                     return resp.status, raw, ct, cd
             except urllib.error.HTTPError as he:
+                # If browser had an expired RustDesk token cached in localStorage, auto-refresh once transparently
+                if he.code == 401 and is_rd_api_call:
+                    try:
+                        _, fresh_tok = _rustdesk_api_get_session(force_refresh=True)
+                        hdrs_retry = {**hdrs_local, "authorization": f"Bearer {fresh_tok}"}
+                        r2 = urllib.request.Request(url, data=req_body, headers=hdrs_retry, method=method)
+                        with urllib.request.urlopen(r2, timeout=20) as resp2:
+                            return resp2.status, resp2.read(), resp2.headers.get("Content-Type", "application/octet-stream"), resp2.headers.get("Content-Disposition", "")
+                    except urllib.error.HTTPError as he2:
+                        return he2.code, he2.read(), he2.headers.get("Content-Type", "text/plain"), ""
                 return he.code, he.read(), he.headers.get("Content-Type", "text/plain"), ""
             except Exception as exc:
                 last_err = exc
@@ -10485,9 +10526,10 @@ async def api_proxy_rustdesk_tool(request):
             status_code=502,
         )
 
-    is_static_wc_asset = subpath.startswith("webclient/") and any(
-        subpath.endswith(ext) for ext in (".js", ".wasm", ".png", ".svg", ".ttf", ".otf", ".woff2", ".json")
-    ) and not subpath.endswith("index.html")
+    clean_sub = subpath.split("?", 1)[0]
+    is_static_wc_asset = (clean_sub.startswith("webclient/") or clean_sub.startswith("webclient2/")) and any(
+        clean_sub.endswith(ext) for ext in (".js", ".wasm", ".png", ".svg", ".ttf", ".otf", ".woff2", ".json")
+    ) and not clean_sub.endswith("index.html")
     out_headers = {"Cache-Control": "private, max-age=3600" if is_static_wc_asset else "no-store"}
     if cd:
         out_headers["Content-Disposition"] = cd
@@ -10495,17 +10537,20 @@ async def api_proxy_rustdesk_tool(request):
     if "text/html" in ct.lower():
         txt = raw_bytes.decode("utf-8", errors="replace")
         preset_peer = request.query_params.get("peer_id", "").strip()
-        txt = txt.replace('<base href="/webclient/">', '<base href="/ext-tool/rustdesk/webclient/">')
+        txt = re.sub(r'<base\s+href="/webclient2/"\s*/?>', '<base href="/ext-tool/rustdesk/webclient2/" />', txt)
+        txt = re.sub(r'<base\s+href="/webclient/"\s*/?>', '<base href="/ext-tool/rustdesk/webclient/" />', txt)
         txt = txt.replace('src="/webclient-config/index.js"', 'src="/ext-tool/rustdesk/webclient-config/index.js"')
         # Bypass PWA ServiceWorker inside Hub iframe so paths never get hijacked by stale SW cache
         txt = txt.replace("if ('serviceWorker' in navigator)", "if (false && 'serviceWorker' in navigator)")
+        txt = txt.replace('if ("serviceWorker" in navigator)', 'if (false && "serviceWorker" in navigator)')
         bridge_js = _build_rustdesk_webclient_bridge_script(preset_peer)
         if "<head>" in txt.lower():
             idx_open = txt.lower().find("<head>") + len("<head>")
             txt = txt[:idx_open] + "\n" + bridge_js + "\n" + txt[idx_open:]
         return HTMLResponse(txt, status_code=status_code, headers={"Cache-Control": "no-store"})
 
-    return Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
+    media_out = "application/wasm" if clean_sub.endswith(".wasm") else ct.split(";")[0]
+    return Response(raw_bytes, status_code=status_code, media_type=media_out, headers=out_headers)
 
 
 def _ws_mask_payload(data: bytes, mask: bytes) -> bytes:
@@ -11693,7 +11738,10 @@ class NoCacheDynamicMiddleware:
             await self.app(scope, receive, send)
             return
         path = str(scope.get("path") or "")
-        if path.startswith("/api/media/") or (path.startswith("/ext-tool/rustdesk/webclient/") and any(path.endswith(ext) for ext in (".js", ".wasm", ".png", ".svg", ".ttf", ".otf", ".woff2", ".json"))):
+        if path.startswith("/api/media/") or (
+            (path.startswith("/ext-tool/rustdesk/webclient/") or path.startswith("/ext-tool/rustdesk/webclient2/"))
+            and any(path.endswith(ext) for ext in (".js", ".wasm", ".png", ".svg", ".ttf", ".otf", ".woff2", ".json"))
+        ):
             await self.app(scope, receive, send)
             return
 
