@@ -17,6 +17,9 @@ const CAT_QUEUE_STATE = {
   profileId: '',
   channelId: '',
   pageSearch: '',
+  postSearch: '',
+  monthFilter: '__auto__',
+  collapsedMonths: new Set(),
   selectedDate: '',
   onlyAnti: false,
   threadsReplyFilter: 'all', // 'all' | 'replied' | 'drip_queued' | 'batch_ready' | 'error'
@@ -51,6 +54,46 @@ window.catSelectMode = async newMode => {
     return;
   }
   renderCategoryQueueWorkspace(newMode, _catQueuePostsForMode(newMode));
+};
+
+let _CAT_SEARCH_TIMER = 0;
+
+window.onCatPostSearchInput = val => {
+  CAT_QUEUE_STATE.postSearch = String(val || '');
+  clearTimeout(_CAT_SEARCH_TIMER);
+  _CAT_SEARCH_TIMER = setTimeout(() => {
+    renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
+    const inp = $('catPostSearchInp');
+    if (inp) {
+      inp.focus();
+      const len = inp.value.length;
+      try { inp.setSelectionRange(len, len); } catch (_) {}
+    }
+  }, 110);
+};
+
+window.clearCatPostSearch = () => {
+  CAT_QUEUE_STATE.postSearch = '';
+  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
+  $('catPostSearchInp')?.focus();
+};
+
+window.setCatMonthFilter = ym => {
+  CAT_QUEUE_STATE.monthFilter = ym || 'all';
+  CAT_QUEUE_STATE.selectedDate = '';
+  if (ym && ym !== 'all' && ym !== '__auto__') CAT_QUEUE_STATE.collapsedMonths.delete(ym);
+  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
+};
+
+window.toggleCatMonthGroupCollapse = ym => {
+  if (CAT_QUEUE_STATE.collapsedMonths.has(ym)) CAT_QUEUE_STATE.collapsedMonths.delete(ym);
+  else CAT_QUEUE_STATE.collapsedMonths.add(ym);
+  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
+};
+
+window.catClearSelectedDate = () => {
+  CAT_QUEUE_STATE.selectedDate = '';
+  renderCategoryQueueWorkspace(CAT_QUEUE_STATE.mode, _catQueuePostsForMode(CAT_QUEUE_STATE.mode));
 };
 
 window.catToggleOnlyAnti = () => {
@@ -519,10 +562,11 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
     chCountMap[key] = (chCountMap[key] || 0) + 1;
   });
 
-  const q = (CAT_QUEUE_STATE.pageSearch || '').toLowerCase();
+  const normFn = window.hubNormSmartVn || (s => String(s || '').toLowerCase().trim());
+  const q = normFn(CAT_QUEUE_STATE.pageSearch || '');
   const pageEntries = Object.entries(chCountMap)
     .map(([cid, count]) => ({ cid, count, ...chMetaMap[cid] }))
-    .filter(e => !q || e.name.toLowerCase().includes(q) || e.profName.toLowerCase().includes(q))
+    .filter(e => !q || normFn(`${e.name} ${e.profName}`).includes(q))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
 
   if (CAT_QUEUE_STATE.channelId && !chCountMap.hasOwnProperty(CAT_QUEUE_STATE.channelId)) {
@@ -538,10 +582,41 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
     ? pagePostsRaw.filter(p => p.next_actor === 'anti')
     : pagePostsRaw;
 
-  const tablePosts = (CAT_QUEUE_STATE.selectedDate
-    ? pagePosts.filter(p => p.scheduled_date === CAT_QUEUE_STATE.selectedDate)
-    : pagePosts
-  ).slice().sort((a, b) => `${a.scheduled_date || ''} ${a.scheduled_time || ''}`.localeCompare(`${b.scheduled_date || ''} ${b.scheduled_time || ''}`));
+  const rawPostSearch = (CAT_QUEUE_STATE.postSearch || '').trim();
+  const postSearchTokens = normFn(rawPostSearch.replace(/^#/, '')).split(' ').filter(Boolean);
+  const dateAndSearchPosts = pagePosts.filter(p => {
+    if (CAT_QUEUE_STATE.selectedDate && p.scheduled_date !== CAT_QUEUE_STATE.selectedDate) return false;
+    if (postSearchTokens.length) {
+      const chMeta = chMetaMap[p.channel_id || p.profile_id] || null;
+      const prof = pMap[p.profile_id] || null;
+      if (typeof window.hubMatchPostSmartTokens === 'function') {
+        if (!window.hubMatchPostSmartTokens(p, postSearchTokens, prof, chMeta ? chMeta.name : '')) return false;
+      } else {
+        const hay = normFn(`${p.ref_code || ''} ${p.title || ''} ${p.caption || ''} ${chMeta?.name || ''} ${prof?.name || ''} ${p.scheduled_date || ''}`);
+        if (!postSearchTokens.every(tk => hay.includes(tk))) return false;
+      }
+    }
+    return true;
+  });
+
+  const monthKeyFn = window.hubPostMonthKey || (p => (/^\d{4}-\d{2}/.test(String(p?.scheduled_date || '')) ? String(p.scheduled_date).slice(0, 7) : 'unscheduled'));
+  const fmtMonthTitleFn = window.hubFmtMonthGroupTitle || (ym => (ym === 'unscheduled' ? 'Chưa đặt ngày đăng' : ym));
+  const monthRes = (typeof window.hubResolveMonthFilter === 'function' && !CAT_QUEUE_STATE.selectedDate)
+    ? window.hubResolveMonthFilter(dateAndSearchPosts, CAT_QUEUE_STATE.monthFilter, postSearchTokens.length > 0, 24)
+    : {
+        monthCountsMap: dateAndSearchPosts.reduce((acc, p) => { const k = monthKeyFn(p); acc[k] = (acc[k] || 0) + 1; return acc; }, {}),
+        sortedMonthKeys: [],
+        effMonthFilter: 'all',
+        nowYm: new Date().toISOString().slice(0, 7),
+        filteredByMonth: dateAndSearchPosts,
+      };
+
+  const sortDesc = mode === 'posted';
+  const tablePosts = monthRes.filteredByMonth.slice().sort((a, b) => {
+    const ka = `${a.scheduled_date || ''} ${a.scheduled_time || ''}`;
+    const kb = `${b.scheduled_date || ''} ${b.scheduled_time || ''}`;
+    return sortDesc ? kb.localeCompare(ka) : ka.localeCompare(kb);
+  });
 
   const visibleIds = tablePosts.map(p => p.id);
   const selectedInVisible = visibleIds.filter(id => CAT_QUEUE_STATE.selectedIds.has(id));
@@ -580,11 +655,13 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
     `).join('')}
   ` : `<div style="font-size:12px;color:var(--text-dim);padding:12px 4px;text-align:center;">Không có Page nào ở nền tảng này.</div>`;
 
-  // Render Level 3: Table rows
-  const tableRowsHtml = tablePosts.map(p => {
+  // Render Level 3: Table rows grouped by Month with collapsible headers
+  const renderOneCatRow = p => {
     const prof = pMap[p.profile_id] || { name: p.profile_id };
+    const chMeta = chMetaMap[p.channel_id || p.profile_id] || null;
+    const refTxt = typeof _formatPostRef === 'function' ? _formatPostRef(p, prof) : (p.ref_code || '');
     const checked = CAT_QUEUE_STATE.selectedIds.has(p.id);
-    const snippet = (p.caption || '').replace(/\s+/g, ' ').slice(0, 90);
+    const snippet = (p.caption || '').replace(/\s+/g, ' ').slice(0, 96);
     const audit = typeof wbAuditPost === 'function' ? wbAuditPost(p) : null;
     const ownerTag = p.owner_agent === 'gpt' ? '💬 GPT' : (p.owner_agent === 'gemini' ? '✨ Gemini' : (p.owner_agent === 'anti' ? '🤖 Anti' : (p.owner_agent === 'mcp_agent' ? '🤖 Agent' : '👤')));
     return `
@@ -594,15 +671,16 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
         </td>
         <td>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${refTxt ? `<span class="ref-code-pill" style="font-size:10.5px;padding:1px 6px;" onclick="copyRefCode('${esc(refTxt)}','${esc(refTxt)}',event)">${esc(refTxt)}</span>` : ''}
             <span style="font-weight:600;color:var(--text);font-size:12.5px;">${esc(p.title || 'Chưa có tiêu đề')}</span>
             <span style="font-size:10px;color:var(--text-dim);">${ownerTag}</span>
             ${audit ? `<span class="lint-pill ${audit.scoreCls}" style="padding:1px 6px;font-size:10px;">${audit.scoreLabel}</span>` : ''}
           </div>
-          ${snippet ? `<div style="font-size:11px;color:var(--text-dim);margin-top:2px;max-width:380px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(snippet)}</div>` : ''}
+          ${snippet ? `<div style="font-size:11px;color:var(--text-dim);margin-top:2px;max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(snippet)}</div>` : ''}
         </td>
         <td>
           <span class="pill ${p.platform}" style="font-size:10px;padding:1px 6px;">${p.platform.toUpperCase()}</span>
-          ${!CAT_QUEUE_STATE.profileId ? `<div style="font-size:10.5px;color:var(--text-dim);margin-top:2px;">${esc(prof.name)}</div>` : ''}
+          ${!CAT_QUEUE_STATE.channelId ? `<div style="font-size:10.5px;color:var(--text-dim);margin-top:2px;max-width:170px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(chMeta ? chMeta.name : prof.name)}">${esc(chMeta ? chMeta.name : prof.name)}</div>` : ''}
         </td>
         <td onclick="event.stopPropagation()" style="font-size:12px;white-space:nowrap;">
           ${typeof renderInteractiveScheduleChipHtml === 'function'
@@ -623,7 +701,45 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
         </td>
       </tr>
     `;
-  }).join('') || `<tr><td colspan="5" style="text-align:center;color:var(--text-dim);padding:20px;">Không có bài viết nào trong lựa chọn hiện tại.</td></tr>`;
+  };
+
+  const catMonthGroups = [];
+  const catGMap = {};
+  tablePosts.forEach(p => {
+    const mk = monthKeyFn(p);
+    if (!catGMap[mk]) {
+      catGMap[mk] = { key: mk, items: [] };
+      catMonthGroups.push(catGMap[mk]);
+    }
+    catGMap[mk].items.push(p);
+  });
+  // Sort month groups so 'unscheduled' is first, then newest month descending
+  catMonthGroups.sort((a, b) => {
+    if (a.key === 'unscheduled') return -1;
+    if (b.key === 'unscheduled') return 1;
+    return b.key.localeCompare(a.key);
+  });
+
+  const tableRowsHtml = catMonthGroups.length ? catMonthGroups.map(grp => {
+    const isCollapsed = CAT_QUEUE_STATE.collapsedMonths.has(grp.key);
+    const totalInM = monthRes.monthCountsMap[grp.key] || grp.items.length;
+    const hdrHtml = `
+      <tr class="fb-month-group-row" onclick="toggleCatMonthGroupCollapse('${esc(grp.key)}')">
+        <td colspan="5">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <i data-lucide="${isCollapsed ? 'chevron-right' : 'chevron-down'}" style="width:15px;height:15px;color:#60a5fa;"></i>
+              <strong style="font-size:12.8px;color:#eef6ff;">${esc(fmtMonthTitleFn(grp.key))}</strong>
+              <span class="pill" style="font-size:10.5px;padding:1px 8px;background:rgba(56,156,255,0.22);color:#dbeafe;font-weight:700;">${totalInM} bài</span>
+              ${grp.key === monthRes.nowYm ? `<span class="pill" style="font-size:10px;padding:1px 7px;background:rgba(16,185,129,0.18);color:#6ee7b7;">Tháng hiện tại</span>` : ''}
+            </div>
+            <span style="font-size:11.5px;color:#60a5fa;font-variant-numeric:tabular-nums;">${isCollapsed ? 'Bấm để mở' : 'Thu gọn'}</span>
+          </div>
+        </td>
+      </tr>
+    `;
+    return hdrHtml + (isCollapsed ? '' : grp.items.map(renderOneCatRow).join(''));
+  }).join('') : `<tr><td colspan="5" style="text-align:center;color:var(--text-dim);padding:24px;">${postSearchTokens.length ? `Không tìm thấy bài nào khớp "<b>${esc(rawPostSearch)}</b>". <button type="button" class="btn-notion" style="margin-left:8px;padding:2px 8px;font-size:11px;" onclick="clearCatPostSearch()">Xóa tìm kiếm</button>` : 'Không có bài viết nào trong lựa chọn hiện tại.'}</td></tr>`;
 
   const visibleIdsJson = JSON.stringify(visibleIds).replace(/"/g, "'");
   const selectedIdsJson = JSON.stringify(selectedInVisible).replace(/"/g, "'");
@@ -695,9 +811,27 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
 
           <!-- BLOCK B: CONTENT TABLE OF SELECTED PAGE -->
           <div class="home-panel" style="padding:12px;">
-            <div class="home-panel-head" style="margin-bottom:8px;">
-              <strong style="font-size:13px;">📋 Bảng Content ${activeEntry ? `— ${esc(activeEntry.name)}` : ''} (${tablePosts.length} bài)</strong>
-              ${CAT_QUEUE_STATE.selectedDate ? `<span style="font-size:11.5px;color:#93c5fd;">Đang xem ngày ${esc(CAT_QUEUE_STATE.selectedDate)}</span>` : ''}
+            <div class="home-panel-head" style="margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+              <strong style="font-size:13px;">📋 Bảng Content ${activeEntry ? `— ${esc(activeEntry.name)}` : ''} (${tablePosts.length}/${pagePosts.length} bài)</strong>
+              ${CAT_QUEUE_STATE.selectedDate ? `<button type="button" class="fb-filter-chip active" style="padding:3px 9px;font-size:11px;" onclick="catClearSelectedDate()">📅 Ngày ${esc(CAT_QUEUE_STATE.selectedDate)} ✕</button>` : ''}
+            </div>
+            <div class="fb-smart-subbar" style="margin-bottom:10px;padding-top:0;border-top:none;">
+              <div class="fb-smart-search-box">
+                <i data-lucide="search" style="width:14px;height:14px;color:#7dd3fc;flex-shrink:0;"></i>
+                <input id="catPostSearchInp" class="fb-smart-search-inp" placeholder="Tìm nhanh bài theo mã #KH, tiêu đề, nội dung, tên Page, ngày (hỗ trợ gõ không dấu)..." value="${esc(CAT_QUEUE_STATE.postSearch || '')}" oninput="onCatPostSearchInput(this.value)">
+                ${CAT_QUEUE_STATE.postSearch ? `<button type="button" onclick="clearCatPostSearch()" style="background:none;border:none;color:#94a3b8;cursor:pointer;padding:2px 4px;font-size:12px;" title="Xóa tìm kiếm">✕</button>` : ''}
+              </div>
+              ${!CAT_QUEUE_STATE.selectedDate ? `
+                <div class="fb-month-rail">
+                  <span style="font-size:11.5px;color:#8da0c2;font-weight:600;margin-right:2px;"><i data-lucide="calendar" style="width:12px;height:12px;vertical-align:-1px;"></i> Tháng:</span>
+                  ${monthRes.sortedMonthKeys.map(mk => {
+                    const isAct = monthRes.effMonthFilter === mk;
+                    const lbl = mk === 'unscheduled' ? 'Chưa đặt lịch' : `Thg ${Number(mk.split('-')[1])}/${mk.split('-')[0]}`;
+                    return `<button type="button" class="fb-filter-chip ${isAct ? 'active' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setCatMonthFilter('${esc(mk)}')">${esc(lbl)} <span class="cnt">${monthRes.monthCountsMap[mk]}</span></button>`;
+                  }).join('')}
+                  <button type="button" class="fb-filter-chip ${monthRes.effMonthFilter === 'all' ? 'active' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setCatMonthFilter('all')">Tất cả tháng <span class="cnt">${dateAndSearchPosts.length}</span></button>
+                </div>
+              ` : ''}
             </div>
             <div class="notion-table-wrap">
               <table class="notion-table ov-compact-table">
