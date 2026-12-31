@@ -20,6 +20,7 @@ to enter and operate directly inside any user's authorized Khải Hoàn Hub Proj
 from __future__ import annotations
 
 import base64
+import time
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,33 @@ def get_gemini_oauth_credentials(conn) -> dict[str, str]:
     return {
         "client_id": "khaihoan_gemini_mcp",
         "client_secret": secret,
+    }
+
+
+def get_user_gemini_connection_status(conn, user_id: str) -> dict[str, Any]:
+    """Check whether this user already has an active persistent Gemini OAuth connection on Hub."""
+    uid = str(user_id or "").strip()
+    if not uid:
+        return {"connected": False, "active_tokens": 0, "last_used_at": "", "created_at": ""}
+    now_ts = int(time.time())
+    rows = conn.execute(
+        """
+        SELECT client_id, last_used_at, created_at
+        FROM oauth_tokens
+        WHERE user_id = ? AND revoked = 0 AND expires_at > ?
+        ORDER BY COALESCE(NULLIF(last_used_at, ''), created_at) DESC
+        """,
+        (uid, now_ts),
+    ).fetchall()
+    if not rows:
+        return {"connected": False, "active_tokens": 0, "last_used_at": "", "created_at": ""}
+    top = rows[0]
+    return {
+        "connected": True,
+        "active_tokens": len(rows),
+        "last_used_at": str(top["last_used_at"] or ""),
+        "created_at": str(top["created_at"] or ""),
+        "client_id": str(top["client_id"] or ""),
     }
 
 

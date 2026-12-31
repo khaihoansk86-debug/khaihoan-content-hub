@@ -48,7 +48,7 @@ DEFAULT_TABS_BY_ROLE = {
     "ads": ["operation", "content", "private_notes"],
 }
 
-SESSION_TTL_DAYS = 14
+SESSION_TTL_DAYS = 90
 COOKIE_NAME = "ch_session"
 
 
@@ -743,7 +743,7 @@ def check_api_token_request(user: dict[str, Any], method: str, path: str) -> tup
 # Required for Gemini Web (Settings > Connected Apps > Custom MCP)
 # ---------------------------------------------------------------------------
 
-OAUTH_ACCESS_TOKEN_TTL = 30 * 86400  # 30 days
+OAUTH_ACCESS_TOKEN_TTL = 365 * 86400  # 365 days persistent Notion-like connection
 OAUTH_CODE_TTL = 600  # 10 minutes
 
 
@@ -1068,15 +1068,26 @@ def refresh_oauth_access_token(
     if client and client.get("client_secret_hash") and client.get("token_endpoint_auth_method") in ("client_secret_post", "client_secret_basic"):
         if not client_secret or not hmac.compare_digest(_hash_api_token(client_secret.strip()), client["client_secret_hash"]):
             raise ValueError("invalid_client: Sai client_secret.")
-    # Rotate old token pair per OAuth 2.1 refresh token rotation best practice
-    conn.execute("UPDATE oauth_tokens SET revoked = 1 WHERE id = ?", (row["id"],))
-    return _issue_oauth_token_pair(
-        conn,
-        client_id=stored_cid,
-        user_id=row["user_id"],
-        scope=row["scope"] or "mcp",
-        resource=row["resource"] or "",
+    # Durable reusable refresh_token (prevents Gemini Web from dropping connection on concurrent or retried refreshes)
+    new_access_token = "ch_oat_" + secrets.token_urlsafe(32)
+    new_expires_at = int(time.time()) + OAUTH_ACCESS_TOKEN_TTL
+    clean_scope = (row["scope"] or "mcp").strip() or "mcp"
+    now = _now()
+    conn.execute(
+        """
+        UPDATE oauth_tokens
+        SET access_token_hash = ?, expires_at = ?, last_used_at = ?
+        WHERE id = ?
+        """,
+        (_hash_api_token(new_access_token), new_expires_at, now, row["id"]),
     )
+    return {
+        "access_token": new_access_token,
+        "token_type": "Bearer",
+        "expires_in": OAUTH_ACCESS_TOKEN_TTL,
+        "refresh_token": clean_rt,
+        "scope": clean_scope,
+    }
 
 
 def verify_oauth_access_token(conn: sqlite3.Connection, raw_token: str) -> dict[str, Any] | None:

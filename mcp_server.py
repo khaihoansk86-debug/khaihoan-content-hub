@@ -1758,6 +1758,8 @@ TOOLS: list[types.Tool] = [
 _READ_ONLY_MCP_TOOLS = {
     "hub_get_project_frame",
     "hub_get_unified_strategy_brief",
+    "agent_read_messages",
+    "hub_get_media_job",
     "hub_discover_chrome_profiles",
     "hub_list_profiles",
     "hub_morning_brief",
@@ -3101,17 +3103,21 @@ async def call_tool(context, params):
 
 server = Server(
     "content-hub-mac",
-    version="3.2.0",
+    version="3.3.0",
     instructions=(
-        "Content Hub — Kế hoạch & Kho Tri Thức Chung cho Con người, Antigravity (anti) và Gemini/ChatGPT. "
-        "QUY TẮC TỐI THƯỢNG GIẢM POPUP XÁC NHẬN TRÊN GEMINI WEB: "
+        "Content Hub — Không gian Dự án & Kế hoạch chung cho Con người, Gemini, ChatGPT và Antigravity (anti). "
+        "QUY TẮC TỰ ĐỘNG LÀM VIỆC THẲNG KIỂU NOTION (KHÔNG HỎI LẠI, KHÔNG CẦN FILE .MD, KHÔNG CẦN GEM RIÊNG): "
+        "(0) NGAY ĐẦU MỌI PHIÊN CHAT trên Gemini Web / ChatGPT: hễ người dùng nhắc tới dự án, Page, lịch bài, bài viết #KH-xxx, sản phẩm hoặc hỏi hôm nay làm gì, "
+        "TỰ ĐỘNG gọi ngay 1 lệnh Read-Only `hub_get_project_frame()` (0 popup xác nhận!) để nắm toàn bộ Dự án & Page thuộc quyền tài khoản đang đăng nhập — "
+        "TUYỆT ĐỐI KHÔNG hỏi ngược 'bạn muốn làm dự án nào / hãy gửi file hướng dẫn' khi tài khoản đã có sẵn dự án trong `hub_get_project_frame`. "
+        "Khi tạo 1 bài mới, sửa bài #KH-xxx hoặc đẩy cả lịch bài tuần, luôn gom gọn vào 1 lệnh `hub_gemini_save_project_work` duy nhất để người dùng chỉ bấm xác nhận 1 lần. "
         "(1) Các tool đọc (readOnlyHint=true) chạy tự động không cần xin phép — hãy đọc Skill/Profile/Hot Threads gọn trong 1 lượt. "
         "(2) Khi tạo bài Threads, dùng `hub_one_shot_threads_post` với `publish_now=false, status='review', photo_brief='...'` làm MẶC ĐỊNH để bàn giao Anti máy Mac chọn ảnh Eagle thật (hoặc gọi `hub_call_anti` để BEEP Anti làm việc chung ngay trong phiên chat). CHỈ đặt `publish_now=true, post_format='text_only'` khi người dùng nói rõ đăng chỉ chữ không cần ảnh! "
         "TUYỆT ĐỐI KHÔNG BAO GIỜ chia nhỏ thành chuỗi `switch_channel` -> `inspect_dom` -> `click_or_type` để tự gõ từng ô trên trình duyệt! "
         "(3) Khi soạn nhiều câu trả lời Hot Threads, LUÔN dùng `hub_batch_save_hot_thread_replies` để lưu toàn bộ 3–4 câu trong 1 lệnh duy nhất. "
-        "(4) Với Facebook quy mô nhiều Fanpage (10–100 Page): gọi `hub_get_fb_production_queue` trước để lấy đúng Fanpage thiếu lịch + Persona + Hook tránh trùng; "
-        "sau đó gọi 1 lần `hub_batch_create_posts` (tối đa ~15 bài/mẻ) kèm `first_comment` chứa Link, `photo_brief` mô tả ảnh thật cần lấy, và `next_actor='anti'` để Anti máy Mac tự soi Eagle gắn ảnh rồi chuyển Content duyệt. "
-        "(5) Khi lên kế hoạch hoặc viết bài dược mỹ phẩm cho Khải Hoàn Derma / Skincare: gọi `hub_search_web_products` và `hub_get_web_product_detail` để đọc kho 225+ sản phẩm thật trong `Operation -> Sản phẩm lên Web -> Web KhaiHoanDerma` (đúng hoạt chất, giá niêm yết, tồn kho thật), rồi dùng `hub_spawn_social_post_from_product` để tự kéo ảnh sản phẩm sạch metadata + gắn link mua hàng xuống First Comment."
+        "(4) Với Facebook quy mô nhiều Fanpage (10–100 Page): gọi `hub_get_project_frame` hoặc `hub_get_fb_production_queue` trước để lấy đúng Fanpage thiếu lịch + Persona + Hook tránh trùng; "
+        "sau đó gọi 1 lần `hub_gemini_save_project_work` hoặc `hub_batch_create_posts` (tối đa ~15 bài/mẻ) kèm `first_comment` chứa Link, `photo_brief` mô tả ảnh thật cần lấy, và `next_actor='anti'` để Anti máy Mac tự soi Eagle gắn ảnh rồi chuyển Content duyệt. "
+        "(5) Khi lên kế hoạch hoặc viết bài dược mỹ phẩm cho Khải Hoàn Derma / Skincare: gọi `hub_search_web_products` và `hub_get_web_product_detail` để đọc kho 225+ sản phẩm thật trong `Operation -> Sản phẩm lên Web -> Web KhaiHoanDerma` (đúng hoạt chất, giá niêm yết, tồn kho thật), rồi truyền `product_ref` vào `hub_gemini_save_project_work` (hoặc `hub_spawn_social_post_from_product`) để tự kéo ảnh sản phẩm sạch metadata + gắn link mua hàng xuống First Comment."
     ),
     on_list_tools=list_tools,
     on_call_tool=call_tool,
@@ -3264,8 +3270,46 @@ async def api_auth_my_anti_kit(request):
             created_by=user.get("display_name") or user.get("username"),
         )
         gem_oauth = gemini_project_bridge.get_gemini_oauth_credentials(db)
+        gem_status = gemini_project_bridge.get_user_gemini_connection_status(db, uid)
     hub.log_activity(user["display_name"], "self_issue_anti_kit", "api_token", res["id"], f"Xuất Kit Connect Anti/GPT/Gemini cho @{user['username']}", user_id=uid)
-    return JSONResponse({"ok": True, "token": res["token"], "user": user, "gemini_oauth": gem_oauth})
+    resp = JSONResponse({"ok": True, "token": res["token"], "user": user, "gemini_oauth": gem_oauth, "gemini_status": gem_status})
+    resp.set_cookie(
+        key="ch_gemini_autoconnect",
+        value=uid,
+        max_age=900,
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return resp
+
+
+async def api_auth_prepare_gemini_connect(request):
+    """Arm 15-minute 0-click Notion-style OAuth fast-approve cookie for the currently logged-in Hub user."""
+    user, err = _require_user(request)
+    if err:
+        return err
+    uid = str(user.get("id") or "").strip()
+    base_url = _resolve_public_base_url(request)
+    with hub.get_db() as db:
+        gem_status = gemini_project_bridge.get_user_gemini_connection_status(db, uid)
+    resp = JSONResponse({
+        "ok": True,
+        "mcp_url": f"{base_url}/mcp",
+        "gemini_connectors_url": "https://gemini.google.com/customize/connectors",
+        "gemini_app_url": "https://gemini.google.com/app",
+        "gemini_status": gem_status,
+    })
+    if uid:
+        resp.set_cookie(
+            key="ch_gemini_autoconnect",
+            value=uid,
+            max_age=900,
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
+    return resp
 
 
 async def api_auth_change_password(request):
@@ -7602,6 +7646,37 @@ async def oauth_authorize(request):
     cur_active_user = cur_user if (cur_user and not cur_user.get("is_api_token")) else None
 
     if request.method == "GET":
+        # Notion-style 0-click seamless OAuth handoff when user clicked "Kết nối Gemini" on Hub
+        # OR already authorized Gemini previously in this browser session!
+        if cur_active_user and src.get("switch_account") != "1":
+            fast_cookie_uid = (request.cookies.get("ch_gemini_autoconnect") or "").strip()
+            with hub.get_db() as db:
+                already_linked = gemini_project_bridge.get_user_gemini_connection_status(db, cur_active_user["id"]).get("connected", False)
+                if fast_cookie_uid == cur_active_user["id"] or already_linked:
+                    code = auth.create_oauth_authorization_code(
+                        db,
+                        client_id=oauth_params["client_id"],
+                        user_id=cur_active_user["id"],
+                        redirect_uri=eff_redirect,
+                        code_challenge=oauth_params["code_challenge"],
+                        code_challenge_method="S256" if oauth_params["code_challenge"] else "none",
+                        scope=oauth_params["scope"],
+                        resource=oauth_params["resource"],
+                    )
+                    hub.log_activity(
+                        cur_active_user["display_name"],
+                        "oauth_auto_authorize",
+                        "oauth_client",
+                        oauth_params["client_id"],
+                        f"Kết nối tự động 1-chạm Gemini MCP cho @{cur_active_user['username']}",
+                        user_id=cur_active_user["id"],
+                    )
+                    cb_params = {"code": code}
+                    if oauth_params["state"]:
+                        cb_params["state"] = oauth_params["state"]
+                    resp_auto = RedirectResponse(_append_query_params(eff_redirect, cb_params), status_code=302)
+                    resp_auto.delete_cookie("ch_gemini_autoconnect", path="/")
+                    return resp_auto
         return HTMLResponse(_render_oauth_authorize_html(client_info, oauth_params, current_admin=cur_active_user))
 
     decision = str(src.get("decision") or "approve").strip().lower()
@@ -10362,6 +10437,7 @@ routes = [
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/auth/me", api_auth_me, methods=["GET"]),
     Route("/api/auth/my-anti-kit", api_auth_my_anti_kit, methods=["POST"]),
+    Route("/api/auth/prepare-gemini-connect", api_auth_prepare_gemini_connect, methods=["POST"]),
     Route("/api/auth/change-password", api_auth_change_password, methods=["POST"]),
     Route("/api/users", api_users_list, methods=["GET"]),
     Route("/api/users", api_users_create, methods=["POST"]),
