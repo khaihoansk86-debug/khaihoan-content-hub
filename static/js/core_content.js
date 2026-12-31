@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '19.4';
+    const HUB_CLIENT_UI_BUILD = '19.5';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -473,7 +473,9 @@ const $ = id => document.getElementById(id);
       );
       const hasOpenModal = Boolean(
         opts.fromSse &&
-        document.querySelector('.eagle-modal-backdrop[style*="flex"], .eagle-modal-backdrop.open')
+        Array.from(document.querySelectorAll('.eagle-modal-backdrop')).some(
+          el => el.classList.contains('open') || el.style.display === 'flex' || el.style.display === 'block'
+        )
       );
 
       if (!isActivelyTyping && !isEditingOpenNoteDrawer && !hasOpenModal) {
