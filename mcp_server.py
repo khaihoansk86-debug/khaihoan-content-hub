@@ -10009,9 +10009,11 @@ def _rustdesk_api_json(path: str, method: str = "GET", payload: dict[str, Any] |
     return {}
 
 
-def _parse_rustdesk_peer_info_str(info_str: str) -> dict[str, str]:
-    """Parse lejianwen peer info format like '@{device_name=desktop-adnlma9; os=windows / ...; username=Admin}'."""
-    s = str(info_str or "").strip()
+def _parse_rustdesk_peer_info_str(info_val: Any) -> dict[str, str]:
+    """Parse lejianwen peer info dict or '@{device_name=...; os=...; username=...}' string."""
+    if isinstance(info_val, dict):
+        return {str(k).strip(): str(v).strip() for k, v in info_val.items() if v is not None}
+    s = str(info_val or "").strip()
     if s.startswith("@{") and s.endswith("}"):
         s = s[2:-1]
     out: dict[str, str] = {}
@@ -10101,7 +10103,7 @@ def _collect_rustdesk_overview_sync() -> dict[str, Any]:
         pid = re.sub(r"\s+", "", str(rp.get("id") or "")).strip()
         if not pid:
             continue
-        pinfo = _parse_rustdesk_peer_info_str(str(rp.get("info") or ""))
+        pinfo = _parse_rustdesk_peer_info_str(rp.get("info"))
         is_online = int(rp.get("status") or 0) == 1
         meta = hub_meta.get(pid) or {}
         if pid in merged:
