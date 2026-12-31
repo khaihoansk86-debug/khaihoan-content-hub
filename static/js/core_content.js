@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '20.0';
+    const HUB_CLIENT_UI_BUILD = '20.1';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -13063,13 +13063,29 @@ QUY TRÌNH VẬN HÀNH TRONG KHUNG CHAT NÀY:
       toast(`📥 Đã tải file ${filename}!`);
     };
 
+    window.copyGeminiHubLinkInline = async (btnEl) => {
+      const url = (window.__LAST_ANTI_MD && window.__LAST_ANTI_MD.mcpEndpoint) || `${window.location.origin}/mcp`;
+      try {
+        await navigator.clipboard.writeText(url);
+        if (btnEl) {
+          const old = btnEl.textContent;
+          btnEl.textContent = 'Đã copy ✓';
+          setTimeout(() => { btnEl.textContent = old; }, 2000);
+        }
+        toast('Đã copy link: ' + url);
+      } catch (e) {
+        toast(e.message || 'Không thể copy');
+      }
+    };
+
     window.launchNotionStyleGeminiConnect = async () => {
       try {
         const prep = await req('/api/auth/prepare-gemini-connect', { method: 'POST', body: '{}' });
         const mcpUrl = prep.mcp_url || `${window.location.origin}/mcp`;
         await navigator.clipboard.writeText(mcpUrl).catch(() => {});
-        toast('Đã tự copy link kết nối & kích hoạt đăng nhập tự động — bấm "+ Custom" trên Gemini rồi dán (Ctrl+V)!');
-        window.open(prep.gemini_connectors_url || 'https://gemini.google.com/customize/connectors', '_blank', 'noopener');
+        toast('Đã copy sẵn link Content Hub — hãy chọn đúng tài khoản Gemini muốn dùng rồi bấm "+ Tuỳ chỉnh" dán vào!');
+        const targetUrl = prep.gemini_connectors_url || 'https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fgemini.google.com%2Fcustomize%2Fconnectors';
+        window.open(targetUrl, '_blank', 'noopener');
       } catch (e) {
         toast(e.message);
       }
@@ -13117,32 +13133,37 @@ QUY TRÌNH VẬN HÀNH TRONG KHUNG CHAT NÀY:
           `
             <div style="display:flex;flex-direction:column;gap:10px;">
               <!-- 1. GEMINI -->
-              <div style="background:#0f1722;border:1px solid ${gemStatus.connected ? 'rgba(16,185,129,0.45)' : 'var(--border)'};border-radius:10px;padding:13px 15px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
-                <div>
+              <div style="background:#0f1722;border:1px solid ${gemStatus.connected ? 'rgba(16,185,129,0.45)' : 'var(--border)'};border-radius:10px;padding:14px 15px;display:flex;flex-direction:column;gap:10px;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                   <div style="display:flex;align-items:center;gap:8px;">
-                    <strong style="font-size:14.5px;color:#f8fafc;">Gemini</strong>
+                    <strong style="font-size:15px;color:#f8fafc;">Gemini</strong>
                     ${gemStatus.connected
                       ? `<span class="pill status-approved" style="font-size:11px;padding:2px 8px;">Đã kết nối</span>`
                       : `<span class="pill" style="font-size:11px;padding:2px 8px;background:rgba(255,255,255,0.06);color:#94a3b8;">Chưa nối</span>`
                     }
                   </div>
-                  <div style="font-size:12px;color:#94a3b8;margin-top:3px;">
+                  <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                    <button type="button" class="btn-notion primary" style="padding:7px 14px;font-size:12.5px;font-weight:700;background:#059669;border-color:#10b981;" onclick="launchNotionStyleGeminiConnect()">
+                      ${gemStatus.connected ? 'Nối tài khoản Gemini khác ↗' : 'Chọn tài khoản & Kết nối Gemini ↗'}
+                    </button>
                     ${gemStatus.connected
-                      ? 'Đã thông dự án — mở lên chat thẳng luôn.'
-                      : 'Bấm Kết nối → chọn "+ Custom" → Dán (Ctrl+V) → Connect.'
+                      ? `<a href="https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fgemini.google.com%2Fapp" target="_blank" rel="noopener" class="btn-notion" style="padding:7px 12px;font-size:12.5px;text-decoration:none;color:#6ee7b7;border-color:rgba(16,185,129,0.38);">Mở Chat Gemini ↗</a>`
+                      : ''
                     }
                   </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px;">
-                  ${gemStatus.connected
-                    ? `
-                      <a href="https://gemini.google.com/app" target="_blank" rel="noopener" class="btn-notion primary" style="padding:8px 16px;font-size:13px;font-weight:700;background:#059669;border-color:#10b981;text-decoration:none;">Mở Gemini ↗</a>
-                      <button type="button" class="btn-notion" style="padding:7px 10px;font-size:11.5px;color:#94a3b8;" onclick="launchNotionStyleGeminiConnect()">Nối lại</button>
-                    `
-                    : `
-                      <button type="button" class="btn-notion primary" style="padding:8px 16px;font-size:13px;font-weight:700;background:#059669;border-color:#10b981;" onclick="launchNotionStyleGeminiConnect()">Kết nối Gemini ↗</button>
-                    `
-                  }
+
+                <!-- VISIBLE LINK BOX TO COPY & PASTE -->
+                <div style="display:flex;align-items:center;gap:7px;background:#090d14;border:1px solid var(--border);border-radius:8px;padding:6px 8px;">
+                  <span style="font-size:11.5px;color:#94a3b8;white-space:nowrap;">Link dán vào Gemini:</span>
+                  <input readonly value="${esc(mcpEndpoint)}" onclick="this.select()" style="flex:1;min-width:0;background:transparent;border:none;outline:none;color:#6ee7b7;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;font-weight:600;">
+                  <button type="button" class="btn-notion" style="padding:5px 11px;font-size:12px;font-weight:600;flex-shrink:0;" onclick="copyGeminiHubLinkInline(this)">Copy link</button>
+                </div>
+
+                <!-- SHORT 2-STEP & ACCOUNT WARNING -->
+                <div style="font-size:12px;color:#cbd5e1;line-height:1.55;">
+                  <div><b>1.</b> Bấm nút xanh ở trên → <b>chọn đúng tài khoản Gmail/Gemini muốn dùng</b> <span style="color:#fcd34d;">(lưu ý kiểm tra avatar góc phải trên để không nối nhầm Gemini khác trên máy)</span>.</div>
+                  <div><b>2.</b> Bấm <b>+ Tuỳ chỉnh</b> (góc trên phải) → dán link ở ô trên vào → bấm <b>Kết nối</b>.</div>
                 </div>
               </div>
 

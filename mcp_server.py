@@ -3205,7 +3205,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "20.0"
+UI_BUILD_VERSION = "20.1"
 
 
 async def api_auth_login(request):
@@ -3299,8 +3299,8 @@ async def api_auth_prepare_gemini_connect(request):
     resp = JSONResponse({
         "ok": True,
         "mcp_url": f"{base_url}/mcp",
-        "gemini_connectors_url": "https://gemini.google.com/customize/connectors",
-        "gemini_app_url": "https://gemini.google.com/app",
+        "gemini_connectors_url": "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fgemini.google.com%2Fcustomize%2Fconnectors",
+        "gemini_app_url": "https://accounts.google.com/AccountChooser?continue=https%3A%2F%2Fgemini.google.com%2Fapp",
         "gemini_status": gem_status,
     })
     if uid:
