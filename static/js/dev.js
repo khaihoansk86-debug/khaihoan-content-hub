@@ -1115,9 +1115,9 @@ function _buildItSingleProjectWorkspaceHtml(rootProj, allProjects, repos, databa
           ${_buildItOwnerSelectHtml(rootProj.id, rootProj.owner_name || '', roster)}
           ${rootProj.primary_server ? `
             <span class="pod-dot-sep"></span>
-            <span style="font-size:11.5px;color:#cbd5e1;display:inline-flex;align-items:center;gap:5px;padding:0 4px;">
+            <span style="font-size:11.4px;color:#cbd5e1;display:inline-flex;align-items:center;gap:5px;padding:0 4px;white-space:nowrap;" title="${esc(rootProj.primary_server)}">
               <i data-lucide="server" style="width:12px;height:12px;color:#34d399;"></i>
-              <span>${esc(rootProj.primary_server)}</span>
+              <span>${esc(_shortItServerLabel(rootProj.primary_server))}</span>
             </span>
           ` : ''}
         </div>
@@ -1156,13 +1156,13 @@ function _buildItSingleProjectWorkspaceHtml(rootProj, allProjects, repos, databa
           </span>
         `).join('') || `<span style="font-size:11.5px;color:var(--text-dim);">Repo phân bổ theo từng module bên dưới</span>`}
 
-        ${treeDbs.map(d => {
+        ${(rootDbs.length ? rootDbs : treeDbs.slice(0, 2)).map(d => {
           const dot = d.status === 'online' ? '#34d399' : '#f87171';
           return `
             <span class="it-module-chip" onclick="openDevDatabaseModal('${esc(d.id)}')" title="${esc(d.name)} · ${esc(d.machine_name)} (${esc(d.engine)})">
               <span style="width:6px;height:6px;border-radius:50%;background:${dot};flex-shrink:0;"></span>
               <span class="mod-code">#${esc(d.ref_code)}</span>
-              <span class="mod-lbl">${esc(d.name)}</span>
+              <span class="mod-lbl">${esc(d.engine.split(' ')[0])}</span>
             </span>
           `;
         }).join('')}
