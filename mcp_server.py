@@ -155,6 +155,101 @@ async def broadcast_event(event_type: str, data: dict[str, Any] | None = None) -
 
 
 # ---------------------------------------------------------------------------
+# Universal SQLite Live Revision Watcher (catches ALL API, MCP, Worker & Direct DB changes)
+# ---------------------------------------------------------------------------
+_LIVE_REV_TASK: asyncio.Task[Any] | None = None
+_LIVE_REV_SEQ: int = 1
+_LAST_LIVE_DOMAINS: dict[str, str] = {}
+
+
+def _compute_db_domain_revisions() -> dict[str, str]:
+    fps: dict[str, str] = {}
+    with hub.get_db() as db:
+        def _q(sql: str) -> str:
+            try:
+                r = db.execute(sql).fetchone()
+                if not r:
+                    return "0:"
+                return ":".join("" if v is None else str(v) for v in r)
+            except Exception:
+                return "0:"
+
+        fps["posts"] = _q("SELECT COUNT(*), MAX(updated_at), SUM(CASE WHEN is_deleted=1 THEN 1 ELSE 0 END) FROM posts")
+        fps["profiles"] = "|".join([
+            _q("SELECT COUNT(*), MAX(updated_at), SUM(LENGTH(COALESCE(channels_json,''))), SUM(LENGTH(COALESCE(owner_user_ids_json,''))) FROM profiles"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM social_assets_pool"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM meta_bm_connections"),
+        ])
+        fps["users"] = _q("SELECT COUNT(*), MAX(updated_at) FROM users")
+        fps["operation"] = "|".join([
+            _q("SELECT COUNT(*), MAX(updated_at) FROM ops_products"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM ops_campaigns"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_master_products"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_insights"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_returns"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_inventory"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_replacements"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM remote_kv_config"),
+        ])
+        fps["dev"] = "|".join([
+            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_tasks"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_repos"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_projects"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_project_comments"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_project_updates"),
+        ])
+        fps["notes"] = _q("SELECT COUNT(*), MAX(updated_at) FROM workspace_notes")
+        fps["inbox"] = "|".join([
+            _q("SELECT COUNT(*), MAX(updated_at) FROM social_comments_inbox"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM fb_conversations_inbox"),
+            _q("SELECT COUNT(*), MAX(created_at), SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END) FROM hub_notifications"),
+        ])
+    return fps
+
+
+async def _db_live_revision_loop() -> None:
+    global _LIVE_REV_SEQ, _LAST_LIVE_DOMAINS
+    try:
+        _LAST_LIVE_DOMAINS = await asyncio.to_thread(_compute_db_domain_revisions)
+    except Exception:
+        _LAST_LIVE_DOMAINS = {}
+    domain_to_event = {
+        "posts": "posts_updated",
+        "profiles": "profiles_updated",
+        "users": "users_updated",
+        "operation": "operation_updated",
+        "dev": "dev_updated",
+        "notes": "notes_updated",
+        "inbox": "fb_comments_updated",
+    }
+    while True:
+        await asyncio.sleep(1.5)
+        try:
+            cur = await asyncio.to_thread(_compute_db_domain_revisions)
+            if not _LAST_LIVE_DOMAINS:
+                _LAST_LIVE_DOMAINS = cur
+                continue
+            changed = [k for k, v in cur.items() if _LAST_LIVE_DOMAINS.get(k) != v]
+            if changed:
+                _LAST_LIVE_DOMAINS = cur
+                _LIVE_REV_SEQ += 1
+                _push_sse_threadsafe("live_rev", {
+                    "rev": _LIVE_REV_SEQ,
+                    "changed": changed,
+                    "domains": cur,
+                    "ui_build": UI_BUILD_VERSION,
+                })
+                for dom in changed:
+                    ev_name = domain_to_event.get(dom)
+                    if ev_name:
+                        _push_sse_threadsafe(ev_name, {"source": "db_watcher", "rev": _LIVE_REV_SEQ})
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # MCP Server Tools (Anti & GPT desktop interoperability)
 # ---------------------------------------------------------------------------
 
@@ -2918,7 +3013,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "19.1"
+UI_BUILD_VERSION = "19.2"
 
 
 async def api_auth_login(request):
@@ -3042,6 +3137,8 @@ async def api_users_create(request):
                 zalo_phone=body.get("zalo_phone", ""),
             )
         hub.log_activity(user["display_name"], "create_user", "user", created["id"], f"Tạo tài khoản {created['username']} ({created['role']}) · tabs={created['allowed_tabs']}", user_id=user["id"])
+        await broadcast_event("users_updated", {"user_id": created["id"]})
+        await broadcast_event("profiles_updated", {"user_id": created["id"]})
         return JSONResponse(created)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -3059,6 +3156,8 @@ async def api_users_patch(request):
         with hub.get_db() as db:
             updated = auth.update_user(db, uid, body)
         hub.log_activity(user["display_name"], "update_user", "user", uid, f"Cập nhật quyền/thông tin {updated['username']} ({updated['role']})", user_id=user["id"])
+        await broadcast_event("users_updated", {"user_id": uid})
+        await broadcast_event("profiles_updated", {"user_id": uid})
         return JSONResponse(updated)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -3075,29 +3174,68 @@ async def api_users_delete(request):
         with hub.get_db() as db:
             res = auth.delete_user(db, uid, actor_id=user["id"])
         hub.log_activity(user["display_name"], "delete_user", "user", uid, "Xóa tài khoản nhân viên", user_id=user["id"])
+        await broadcast_event("users_updated", {"user_id": uid})
+        await broadcast_event("profiles_updated", {"user_id": uid})
         return JSONResponse(res)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
+async def api_live_rev(request):
+    global _LAST_LIVE_DOMAINS
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not _LAST_LIVE_DOMAINS:
+        try:
+            _LAST_LIVE_DOMAINS = await asyncio.to_thread(_compute_db_domain_revisions)
+        except Exception:
+            _LAST_LIVE_DOMAINS = {}
+    return JSONResponse({
+        "ok": True,
+        "rev": _LIVE_REV_SEQ,
+        "domains": _LAST_LIVE_DOMAINS,
+        "ui_build": UI_BUILD_VERSION,
+    })
+
+
 async def api_events(request) -> StreamingResponse:
     """Server-Sent Events endpoint pushing realtime state updates to Dashboard & SidePanel."""
-    global _MAIN_EVENT_LOOP
+    global _MAIN_EVENT_LOOP, _LAST_LIVE_DOMAINS
     _MAIN_EVENT_LOOP = asyncio.get_running_loop()
     q: asyncio.Queue[str] = asyncio.Queue()
     _SSE_CLIENTS.add(q)
+    if not _LAST_LIVE_DOMAINS:
+        try:
+            _LAST_LIVE_DOMAINS = await asyncio.to_thread(_compute_db_domain_revisions)
+        except Exception:
+            _LAST_LIVE_DOMAINS = {}
 
     async def event_generator() -> AsyncGenerator[str, None]:
         try:
-            init_data = json.dumps({"status": "connected", "time": hub._now()})
-            yield f"event: ready\ndata: {init_data}\n\n"
+            # 2KB comment pad forces Cloudflare Tunnel / HTTP reverse proxies to flush SSE headers immediately
+            pad = ":" + (" " * 2048) + "\n"
+            init_data = json.dumps({
+                "status": "connected",
+                "time": hub._now(),
+                "rev": _LIVE_REV_SEQ,
+                "domains": _LAST_LIVE_DOMAINS,
+                "ui_build": UI_BUILD_VERSION,
+            }, ensure_ascii=False)
+            yield f"{pad}event: ready\ndata: {init_data}\n\n"
             while True:
                 try:
-                    msg = await asyncio.wait_for(q.get(), timeout=18.0)
+                    msg = await asyncio.wait_for(q.get(), timeout=15.0)
                     yield msg
                 except asyncio.TimeoutError:
-                    # 18s SSE heartbeat keeps Cloudflare Tunnel (<100s timeout) & Chrome MV3 Service Worker (<30s idle) alive 24/7!
-                    yield ": ping\n\n"
+                    # Named `ping` event carries current revision so JS EventSource verifies liveness & catches any missed delta
+                    ping_data = json.dumps({
+                        "rev": _LIVE_REV_SEQ,
+                        "domains": _LAST_LIVE_DOMAINS,
+                        "ui_build": UI_BUILD_VERSION,
+                        "ts": hub._now(),
+                    }, ensure_ascii=False)
+                    yield f"event: ping\ndata: {ping_data}\n\n"
         except (asyncio.CancelledError, GeneratorExit):
             pass
         finally:
@@ -3107,7 +3245,7 @@ async def api_events(request) -> StreamingResponse:
         event_generator(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-store, no-cache, no-transform, must-revalidate, max-age=0",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
             "Access-Control-Allow-Origin": "*",
@@ -8027,6 +8165,7 @@ async def api_operation_ads_board_save(request):
                 "INSERT INTO remote_kv_config(key, value_json, updated_at) VALUES('ads_fb_board', ?, ?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at",
                 (json.dumps(clean, ensure_ascii=False), now),
             )
+        await broadcast_event("operation_updated", {"ads_board_updated": True})
         return JSONResponse({"ok": True, "board": clean, "updated_at": now})
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -9925,6 +10064,7 @@ routes = [
     Route("/api/users/{uid}", api_users_patch, methods=["PATCH"]),
     Route("/api/users/{uid}", api_users_delete, methods=["DELETE"]),
     Route("/api/events", api_events, methods=["GET"]),
+    Route("/api/live-rev", api_live_rev, methods=["GET"]),
     Route("/api/state", api_state, methods=["GET"]),
     Route("/api/profiles", api_profiles, methods=["POST"]),
     Route("/api/profiles/{pid}/owners", api_profile_owners_set, methods=["PATCH", "POST"]),
@@ -10168,27 +10308,32 @@ class MCPAuthMiddleware:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        global _MAIN_EVENT_LOOP, _AUTO_SCHEDULER_TASK
+        global _MAIN_EVENT_LOOP, _AUTO_SCHEDULER_TASK, _LIVE_REV_TASK
         if scope["type"] == "lifespan":
             _MAIN_EVENT_LOOP = asyncio.get_running_loop()
 
             async def _wrapped_receive():
-                global _AUTO_SCHEDULER_TASK
+                global _AUTO_SCHEDULER_TASK, _LIVE_REV_TASK
                 msg = await receive()
-                if msg.get("type") == "lifespan.shutdown" and _AUTO_SCHEDULER_TASK is not None:
-                    _AUTO_SCHEDULER_TASK.cancel()
-                    try:
-                        await _AUTO_SCHEDULER_TASK
-                    except (asyncio.CancelledError, Exception):
-                        pass
+                if msg.get("type") == "lifespan.shutdown":
+                    for tsk in (_AUTO_SCHEDULER_TASK, _LIVE_REV_TASK):
+                        if tsk is not None:
+                            tsk.cancel()
+                            try:
+                                await tsk
+                            except (asyncio.CancelledError, Exception):
+                                pass
                     _AUTO_SCHEDULER_TASK = None
+                    _LIVE_REV_TASK = None
                 return msg
 
             async def _wrapped_send(msg):
-                global _AUTO_SCHEDULER_TASK
-                if msg.get("type") == "lifespan.startup.complete" and AUTO_SCHEDULER_ENABLED:
-                    if _AUTO_SCHEDULER_TASK is None or _AUTO_SCHEDULER_TASK.done():
+                global _AUTO_SCHEDULER_TASK, _LIVE_REV_TASK
+                if msg.get("type") == "lifespan.startup.complete":
+                    if AUTO_SCHEDULER_ENABLED and (_AUTO_SCHEDULER_TASK is None or _AUTO_SCHEDULER_TASK.done()):
                         _AUTO_SCHEDULER_TASK = asyncio.create_task(_auto_scheduler_loop())
+                    if _LIVE_REV_TASK is None or _LIVE_REV_TASK.done():
+                        _LIVE_REV_TASK = asyncio.create_task(_db_live_revision_loop())
                 await send(msg)
 
             await self.app(scope, _wrapped_receive, _wrapped_send)
@@ -10297,7 +10442,7 @@ class NoCacheDynamicMiddleware:
                     if k.lower() not in (b"cache-control", b"pragma", b"cdn-cache-control", b"cloudflare-cdn-cache-control")
                 ]
                 headers.extend([
-                    (b"cache-control", b"no-store, no-cache, must-revalidate, max-age=0"),
+                    (b"cache-control", b"no-store, no-cache, no-transform, must-revalidate, max-age=0"),
                     (b"pragma", b"no-cache"),
                     (b"cdn-cache-control", b"no-store"),
                     (b"cloudflare-cdn-cache-control", b"no-store"),

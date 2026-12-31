@@ -212,13 +212,14 @@ window.switchOpsSubTab = sub => {
 
 window.invalidateOpsCache = () => {
   _OPS_CACHE_TS = 0;
+  ADS_BOARD_CACHE = null;
 };
 
 async function renderOperationHubView(skipFetch = false) {
   const mount = $('dbViewMount');
   if (!mount) return;
   const mySeq = ++_OPS_REQ_SEQ;
-  const cacheFresh = _OPS_CACHE_LOADED && (skipFetch || (Date.now() - _OPS_CACHE_TS < 180000));
+  const cacheFresh = _OPS_CACHE_LOADED && _OPS_CACHE_TS > 0 && (skipFetch || (Date.now() - _OPS_CACHE_TS < 45000));
   try {
     if (!cacheFresh) {
       if (!_OPS_CACHE_LOADED) {
@@ -277,6 +278,14 @@ window.applyOpsCanvasLayout = (isToolEmbed = false) => {
     const isFullWidthTab = OPS_SUBTAB === 'keyword_tool'
       || (OPS_SUBTAB === 'ads_fb' && ADS_FB_VIEW_MODE === 'tool')
       || (OPS_SUBTAB === 'shopee' && typeof SHOPEE_TAB !== 'undefined' && SHOPEE_TAB === 'keyword_tool');
+    const embedKey = isFullWidthTab
+      ? `${OPS_SUBTAB}:${OPS_SUBTAB === 'ads_fb' ? ADS_FB_VIEW_MODE : (OPS_SUBTAB === 'shopee' ? SHOPEE_TAB : '1')}`
+      : '';
+    if (embedKey && mount.dataset.activeEmbedKey === embedKey && mount.querySelector('iframe')) {
+      window.applyOpsCanvasLayout(true);
+      return;
+    }
+    mount.dataset.activeEmbedKey = embedKey;
     window.applyOpsCanvasLayout(isFullWidthTab);
     const syncInfo = OPS_FILTERS.channel === 'web_pharma'
       ? (OPS_CACHE.web_pharma_sync || {})

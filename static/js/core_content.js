@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '19.1';
+    const HUB_CLIENT_UI_BUILD = '19.2';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -370,22 +370,88 @@ const $ = id => document.getElementById(id);
     }
 
     let _LOAD_DATA_INFLIGHT = false;
+    let _LOAD_DATA_PENDING_SSE = false;
     let _SSE_RELOAD_TIMER = null;
-    window.scheduleSseReload = function(delayMs = 1200) {
+    let _DEFERRED_TYPING_RENDER_TIMER = null;
+    let _LAST_USER_TYPING_TS = 0;
+
+    // Track real active typing so idle focused inputs or background tabs NEVER block realtime SSE updates
+    (function _bindTypingActivityTracker() {
+      const markTyping = ev => {
+        const t = ev && ev.target;
+        if (!t || !t.tagName) return;
+        const tag = t.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t.isContentEditable) {
+          _LAST_USER_TYPING_TS = Date.now();
+        }
+      };
+      document.addEventListener('keydown', markTyping, { capture: true, passive: true });
+      document.addEventListener('input', markTyping, { capture: true, passive: true });
+      document.addEventListener('change', markTyping, { capture: true, passive: true });
+    })();
+
+    function _isActivelyTypingRightNow() {
+      if (typeof document.hasFocus === 'function' && !document.hasFocus()) return false;
+      const el = document.activeElement;
+      if (!el || !el.tagName) return false;
+      const tag = el.tagName;
+      if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !el.isContentEditable) return false;
+      return (Date.now() - _LAST_USER_TYPING_TS) < 3500;
+    }
+
+    function _refreshSecondaryActiveViewFromSse() {
+      if (!CURRENT_USER) return;
+      if (CURRENT_PAGE === 'admin_users' && typeof renderAdminUsersPage === 'function') {
+        renderAdminUsersPage(false);
+        return;
+      }
+      if (CURRENT_PAGE === 'routing_hub' && typeof renderRoutingHubView === 'function') {
+        renderRoutingHubView();
+        return;
+      }
+      if (CURRENT_PAGE === 'operation' && typeof renderOperationHubView === 'function') {
+        renderOperationHubView(true);
+        return;
+      }
+      if (CURRENT_PAGE === 'shopee' && typeof renderShopeeHubPanel === 'function') {
+        renderShopeeHubPanel(false);
+        return;
+      }
+      renderCurrentPage();
+      const isShop = (STATE.profiles || []).some(x => x.id === CURRENT_PAGE);
+      if (isShop && SHOP_SUBTAB === 'mod_threads' && typeof loadPhase1BThreadsData === 'function') {
+        loadPhase1BThreadsData(CURRENT_PAGE);
+      } else if (isShop && SHOP_SUBTAB === 'mod_fb' && typeof FB_MOD_VIEW !== 'undefined' && FB_MOD_VIEW === 'inbox') {
+        if (typeof FB_INBOX_STATE !== 'undefined' && FB_INBOX_STATE.subMode === 'messenger' && typeof loadFbMessengerList === 'function') {
+          loadFbMessengerList(CURRENT_PAGE, false);
+        } else if (typeof loadFbCommentsForShop === 'function') {
+          loadFbCommentsForShop(CURRENT_PAGE, true);
+        }
+      }
+    }
+
+    window.scheduleSseReload = function(delayMs = 380) {
       if (!CURRENT_USER) return;
       clearTimeout(_SSE_RELOAD_TIMER);
       _SSE_RELOAD_TIMER = setTimeout(() => {
         if (CURRENT_USER) loadData({ fromSse: true });
-      }, delayMs);
+      }, Math.max(80, delayMs));
     };
 
     async function loadData(opts = {}) {
-      if (opts.fromSse && _LOAD_DATA_INFLIGHT) return;
+      if (opts.fromSse && _LOAD_DATA_INFLIGHT) {
+        _LOAD_DATA_PENDING_SSE = true;
+        return;
+      }
       _LOAD_DATA_INFLIGHT = true;
       try {
         STATE = await req('/api/state?_t=' + Date.now());
       } catch (_) {
         _LOAD_DATA_INFLIGHT = false;
+        if (_LOAD_DATA_PENDING_SSE) {
+          _LOAD_DATA_PENDING_SSE = false;
+          scheduleSseReload(350);
+        }
         return;
       }
       _LOAD_DATA_INFLIGHT = false;
@@ -398,32 +464,56 @@ const $ = id => document.getElementById(id);
       applyRoleVisibility();
       renderSidebar();
       const activeEl = document.activeElement;
-      const isInteractingWithControl = Boolean(
+      const isActivelyTyping = Boolean(opts.fromSse && _isActivelyTypingRightNow());
+      const isEditingOpenNoteDrawer = Boolean(
         opts.fromSse &&
-        activeEl &&
-        ['SELECT', 'INPUT', 'TEXTAREA'].includes(activeEl.tagName)
+        typeof NOTE_PEEK_OPEN !== 'undefined' &&
+        NOTE_PEEK_OPEN &&
+        isActivelyTyping
       );
-      const isViewingNotes = Boolean(
-        opts.fromSse && (
-          CURRENT_PAGE === 'private_notes' ||
-          SHOP_SUBTAB === 'shop_notes' ||
-          (CURRENT_PAGE === 'operation' && typeof OPS_SUBTAB !== 'undefined' && OPS_SUBTAB === 'ads_fb') ||
-          (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN)
-        )
+      const hasOpenModal = Boolean(
+        opts.fromSse &&
+        document.querySelector('.eagle-modal-backdrop[style*="flex"], .eagle-modal-backdrop.open')
       );
-      if (!isInteractingWithControl && !isViewingNotes) {
-        renderCurrentPage();
+
+      if (!isActivelyTyping && !isEditingOpenNoteDrawer && !hasOpenModal) {
+        // Preserve unfocused search input value if present
+        const prevFocusId = activeEl && activeEl.id ? activeEl.id : '';
+        const prevSel = (activeEl && typeof activeEl.selectionStart === 'number') ? [activeEl.selectionStart, activeEl.selectionEnd] : null;
+        if (opts.fromSse) {
+          _refreshSecondaryActiveViewFromSse();
+        } else {
+          renderCurrentPage();
+        }
+        if (prevFocusId && $(prevFocusId) && document.hasFocus && document.hasFocus()) {
+          const restored = $(prevFocusId);
+          try {
+            restored.focus({ preventScroll: true });
+            if (prevSel && typeof restored.setSelectionRange === 'function') restored.setSelectionRange(prevSel[0], prevSel[1]);
+          } catch (_) {}
+        }
+      } else if (opts.fromSse && isActivelyTyping) {
+        // User is mid-keystroke: schedule non-disruptive catch-up render 2s after typing pauses
+        clearTimeout(_DEFERRED_TYPING_RENDER_TIMER);
+        _DEFERRED_TYPING_RENDER_TIMER = setTimeout(() => {
+          if (!_isActivelyTypingRightNow()) _refreshSecondaryActiveViewFromSse();
+        }, 2100);
       }
+
       renderProfilesDrawer();
       renderAiChatFeed();
       if (ACTIVE_DOC_ID) {
-        const isEditing = activeEl && ['docCaption', 'docTitle', 'docNotes', 'docPostUrl', 'docCommentInput', 'docAngleNote', 'docEagleLinkInput'].includes(activeEl.id);
-        if (!isEditing && !isInteractingWithControl) {
+        const isEditingDoc = activeEl && ['docCaption', 'docTitle', 'docNotes', 'docPostUrl', 'docCommentInput', 'docAngleNote', 'docEagleLinkInput'].includes(activeEl.id) && _isActivelyTypingRightNow();
+        if (!isEditingDoc) {
           const p = (STATE.all_posts || STATE.posts).find(x => x.id === ACTIVE_DOC_ID);
           if (p) populateSidePeek(p);
         }
       }
       refreshIcons();
+      if (_LOAD_DATA_PENDING_SSE) {
+        _LOAD_DATA_PENDING_SSE = false;
+        scheduleSseReload(220);
+      }
       if (!opts.fromSse && hasTab('operation') && typeof prefetchOperationHub === 'function') {
         setTimeout(() => {
           prefetchOperationHub();
@@ -498,37 +588,152 @@ const $ = id => document.getElementById(id);
       else if (curPillar === 'admin' && !canAdmin) CURRENT_PAGE = firstPermittedPage();
     }
 
-    function setupSSE() {
-      const es = window._HUB_SSE || new EventSource('/api/events');
+    // Self-Healing SSE + /api/live-rev Delta Reconciler (Zero-F5 Guarantee across Cloudflare, restarts & background tabs)
+    let _LAST_SSE_PACKET_TS = 0;
+    let _SSE_RECONNECT_TIMER = 0;
+    let _SSE_BACKOFF_MS = 1200;
+    let _CLIENT_LIVE_DOMAINS = null;
+    let _LIVE_REV_CHECKING = false;
+
+    function _applyDomainInvalidations(changedDomains) {
+      if (!Array.isArray(changedDomains) || !changedDomains.length) return;
+      if (changedDomains.includes('operation')) {
+        if (typeof invalidateOpsCache === 'function') invalidateOpsCache();
+        if (typeof invalidateShopeeCache === 'function') invalidateShopeeCache();
+      }
+      if (changedDomains.includes('notes') && CURRENT_USER && !(typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN && _isActivelyTypingRightNow())) {
+        if (SHOP_SUBTAB === 'shop_notes' && typeof renderNotesWorkspace === 'function') {
+          renderNotesWorkspace('shop', CURRENT_PAGE);
+        } else if (CURRENT_PAGE === 'private_notes' && typeof renderNotesWorkspace === 'function') {
+          renderNotesWorkspace('personal', '');
+        } else if (CURRENT_PAGE === 'operation' && typeof OPS_SUBTAB !== 'undefined' && OPS_SUBTAB === 'ads_fb' && typeof renderNotesWorkspace === 'function') {
+          renderNotesWorkspace('ops_ads', '');
+        }
+      }
+    }
+
+    function _reconcileLiveRevPayload(payload) {
+      if (!payload || typeof payload !== 'object') return;
+      if (payload.ui_build && _checkServerUiBuildHotReload(payload.ui_build)) return;
+      const incoming = payload.domains;
+      if (!incoming || typeof incoming !== 'object') return;
+      if (!_CLIENT_LIVE_DOMAINS) {
+        _CLIENT_LIVE_DOMAINS = { ...incoming };
+        return;
+      }
+      const changed = Object.keys(incoming).filter(k => _CLIENT_LIVE_DOMAINS[k] !== incoming[k]);
+      if (!changed.length) return;
+      _CLIENT_LIVE_DOMAINS = { ...incoming };
+      _applyDomainInvalidations(changed);
+      scheduleSseReload(140);
+    }
+
+    async function checkServerLiveRevNow() {
+      if (_LIVE_REV_CHECKING || !CURRENT_USER) return;
+      _LIVE_REV_CHECKING = true;
+      try {
+        const res = await req('/api/live-rev?_t=' + Date.now());
+        _reconcileLiveRevPayload(res);
+      } catch (_) {
+      } finally {
+        _LIVE_REV_CHECKING = false;
+      }
+    }
+
+    function _scheduleSseReconnect() {
+      clearTimeout(_SSE_RECONNECT_TIMER);
+      const wait = Math.min(8000, _SSE_BACKOFF_MS);
+      _SSE_BACKOFF_MS = Math.min(8000, Math.round(_SSE_BACKOFF_MS * 1.6));
+      _SSE_RECONNECT_TIMER = setTimeout(() => {
+        setupSSE(true);
+      }, wait);
+    }
+
+    function setupSSE(forceRecreate = false) {
+      if (!forceRecreate && window._HUB_SSE && window._HUB_SSE.readyState !== 2) {
+        if (window._HUB_SSE._coreBound) return;
+      }
+      if (window._HUB_SSE) {
+        try { window._HUB_SSE.close(); } catch (_) {}
+        window._HUB_SSE = null;
+      }
+      const es = new EventSource('/api/events?_t=' + Date.now());
+      es._coreBound = true;
       window._HUB_SSE = es;
-      es.addEventListener('posts_updated', () => scheduleSseReload(1000));
-      es.addEventListener('profiles_updated', () => scheduleSseReload(1200));
-      es.addEventListener('message_created', () => scheduleSseReload(1200));
+
+      const touch = () => {
+        _LAST_SSE_PACKET_TS = Date.now();
+        _SSE_BACKOFF_MS = 1200;
+      };
+
+      es.addEventListener('ready', ev => {
+        touch();
+        try {
+          const d = JSON.parse(ev.data || '{}');
+          if (_CLIENT_LIVE_DOMAINS) {
+            // Reconnected after server restart or network drop -> reconcile any missed changes immediately!
+            _reconcileLiveRevPayload(d);
+          } else if (d.domains) {
+            _CLIENT_LIVE_DOMAINS = { ...d.domains };
+          }
+        } catch (_) {}
+      });
+
+      es.addEventListener('ping', ev => {
+        touch();
+        try {
+          _reconcileLiveRevPayload(JSON.parse(ev.data || '{}'));
+        } catch (_) {}
+      });
+
+      es.addEventListener('live_rev', ev => {
+        touch();
+        try {
+          const wrapper = JSON.parse(ev.data || '{}');
+          _reconcileLiveRevPayload(wrapper.data || wrapper);
+        } catch (_) {}
+      });
+
+      es.onerror = () => {
+        if (es.readyState === 2) {
+          // EventSource permanently CLOSED (e.g. container restart / Cloudflare 502) -> auto-recreate!
+          _scheduleSseReconnect();
+        }
+      };
+
+      es.addEventListener('posts_updated', () => { touch(); scheduleSseReload(280); });
+      es.addEventListener('profiles_updated', () => { touch(); scheduleSseReload(320); });
+      es.addEventListener('users_updated', () => { touch(); scheduleSseReload(320); });
+      es.addEventListener('message_created', () => { touch(); scheduleSseReload(400); });
       es.addEventListener('dev_updated', () => {
+        touch();
         const peekOpen = ($('devPeekPanel') && $('devPeekPanel').classList.contains('open'))
           || ($('devUpdatePeekPanel') && $('devUpdatePeekPanel').classList.contains('open'))
           || ($('devProjectPeekPanel') && $('devProjectPeekPanel').classList.contains('open'));
-        if (peekOpen) return;
-        scheduleSseReload(900);
+        if (peekOpen && _isActivelyTypingRightNow()) return;
+        scheduleSseReload(300);
       });
       es.addEventListener('operation_updated', () => {
+        touch();
         if (typeof invalidateOpsCache === 'function') invalidateOpsCache();
-        if (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN) return;
+        if (typeof invalidateShopeeCache === 'function') invalidateShopeeCache();
+        if (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN && _isActivelyTypingRightNow()) return;
         if (CURRENT_USER && CURRENT_PAGE === 'operation') renderOperationHubView(false);
-        if (CURRENT_USER && CURRENT_PAGE === 'shopee' && typeof renderShopeeWorkspaceView === 'function') renderShopeeWorkspaceView();
+        else if (CURRENT_USER && CURRENT_PAGE === 'shopee' && typeof renderShopeeHubPanel === 'function') renderShopeeHubPanel(true);
+        else scheduleSseReload(450);
       });
       es.addEventListener('devices_updated', () => {
+        touch();
         if (!CURRENT_USER) return;
-        // Only re-render page on device heartbeats when viewing Fleet or Home; otherwise skip full DOM rebuild so open dropdowns/trees never flicker
         if (CURRENT_PAGE === 'fleet' || CURRENT_PAGE === 'home') {
-          scheduleSseReload(2000);
+          scheduleSseReload(1200);
         }
       });
-      es.addEventListener('skills_updated', () => scheduleSseReload(1500));
+      es.addEventListener('skills_updated', () => { touch(); scheduleSseReload(450); });
       es.addEventListener('notes_updated', () => {
+        touch();
         if (!CURRENT_USER) return;
-        // Never yank or overwrite notes while user has the note drawer open or is editing
-        if (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN) return;
+        if (typeof NOTE_PEEK_OPEN !== 'undefined' && NOTE_PEEK_OPEN && _isActivelyTypingRightNow()) return;
         if (SHOP_SUBTAB === 'shop_notes' && typeof renderNotesWorkspace === 'function') {
           renderNotesWorkspace('shop', CURRENT_PAGE);
         } else if (CURRENT_PAGE === 'private_notes' && typeof renderNotesWorkspace === 'function') {
@@ -538,6 +743,7 @@ const $ = id => document.getElementById(id);
         }
       });
       es.addEventListener('comment_created', ev => {
+        touch();
         if (!ACTIVE_DOC_ID) return;
         try {
           const payload = JSON.parse(ev.data);
@@ -545,6 +751,7 @@ const $ = id => document.getElementById(id);
         } catch (_) {}
       });
       es.addEventListener('threads_comment_alert', ev => {
+        touch();
         if (!CURRENT_USER) return;
         try {
           const payload = JSON.parse(ev.data || '{}');
@@ -553,20 +760,23 @@ const $ = id => document.getElementById(id);
         } catch (_) {
           toast('🔔 Có comment Threads mới vừa đổ về Radar!');
         }
-        scheduleSseReload(1200);
+        scheduleSseReload(350);
         if (SHOP_SUBTAB === 'mod_threads') loadThreadsCommentsForShop(CURRENT_PAGE);
       });
       es.addEventListener('threads_comments_updated', () => {
+        touch();
         if (!CURRENT_USER) return;
-        scheduleSseReload(1500);
+        scheduleSseReload(400);
         if (SHOP_SUBTAB === 'mod_threads') loadThreadsCommentsForShop(CURRENT_PAGE);
       });
       es.addEventListener('fb_comments_updated', () => {
+        touch();
         if (!CURRENT_USER) return;
-        scheduleSseReload(1500);
+        scheduleSseReload(400);
         if (SHOP_SUBTAB === 'mod_fb') loadFbCommentsForShop(CURRENT_PAGE, true);
       });
       es.addEventListener('fb_inbox_sla_updated', ev => {
+        touch();
         if (!CURRENT_USER) return;
         try {
           const d = JSON.parse(ev.data || '{}');
@@ -575,14 +785,44 @@ const $ = id => document.getElementById(id);
             STATE.fb_inbox_sla = snap;
           }
         } catch (_) {}
-        scheduleSseReload(1200);
+        scheduleSseReload(350);
       });
-      es.addEventListener('fb_messenger_updated', ev => {
+      es.addEventListener('fb_messenger_updated', () => {
+        touch();
         if (!CURRENT_USER) return;
         if (SHOP_SUBTAB === 'mod_fb' && FB_MOD_VIEW === 'inbox' && FB_INBOX_STATE.subMode === 'messenger') {
           loadFbMessengerList(CURRENT_PAGE, false);
         }
       });
+
+      if (typeof window.bindPhase1BSSE === 'function') {
+        window.bindPhase1BSSE(es);
+      }
+    }
+
+    // Watchdog & Instant Tab-Focus Sync: guarantees zero-F5 updates even across sleep, container restarts, or proxy drops
+    if (!window.__HUB_REALTIME_WATCHDOG) {
+      window.__HUB_REALTIME_WATCHDOG = true;
+      window.addEventListener('focus', () => {
+        if (!window._HUB_SSE || window._HUB_SSE.readyState === 2) setupSSE(true);
+        checkServerLiveRevNow();
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) {
+          if (!window._HUB_SSE || window._HUB_SSE.readyState === 2) setupSSE(true);
+          checkServerLiveRevNow();
+        }
+      });
+      setInterval(() => {
+        if (document.hidden) return;
+        const staleMs = Date.now() - (_LAST_SSE_PACKET_TS || 0);
+        if (!window._HUB_SSE || window._HUB_SSE.readyState === 2 || staleMs > 26000) {
+          setupSSE(true);
+        }
+        if (staleMs > 5500) {
+          checkServerLiveRevNow();
+        }
+      }, 5000);
     }
 
     // -----------------------------------------------------------------

@@ -98,6 +98,10 @@ window.openDrivePreviewModal = (url, title = 'Thư mục ảnh Google Drive') =>
 
 let _SHOPEE_INFLIGHT = null;
 
+window.invalidateShopeeCache = () => {
+  _SHOPEE_CACHE_TS = 0;
+};
+
 window.prefetchShopeeHub = () => {
   if (_SHOPEE_CACHE_LOADED && (Date.now() - _SHOPEE_CACHE_TS < 120000)) return _SHOPEE_INFLIGHT;
   if (_SHOPEE_INFLIGHT) return _SHOPEE_INFLIGHT;
@@ -121,7 +125,7 @@ async function renderShopeeHubPanel(forceNetwork = false) {
   const prevSelStart = wasFilterInput ? activeEl.selectionStart : null;
 
   try {
-    const cacheFresh = _SHOPEE_CACHE_LOADED && !forceNetwork && (Date.now() - _SHOPEE_CACHE_TS < 180000);
+    const cacheFresh = _SHOPEE_CACHE_LOADED && _SHOPEE_CACHE_TS > 0 && !forceNetwork && (Date.now() - _SHOPEE_CACHE_TS < 180000);
     if (!cacheFresh) {
       const fresh = await (_SHOPEE_INFLIGHT || req('/api/shopee/overview'));
       if (!fresh || mySeq !== _SHOPEE_REQ_SEQ) return;

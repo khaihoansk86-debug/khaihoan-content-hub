@@ -8,15 +8,15 @@
   <!-- Modern Typography & Preconnect Hints -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preload" href="/static/styles.css?v=19.1" as="style">
-  <link rel="preload" href="/static/vendor/lucide.min.js?v=19.1" as="script">
-  <link rel="preload" href="/static/js/core_content.js?v=19.1" as="script">
+  <link rel="preload" href="/static/styles.css?v=19.2" as="style">
+  <link rel="preload" href="/static/vendor/lucide.min.js?v=19.2" as="script">
+  <link rel="preload" href="/static/js/core_content.js?v=19.2" as="script">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="/static/styles.css?v=19.1">
+  <link rel="stylesheet" href="/static/styles.css?v=19.2">
 
   <!-- Local Immutable Lucide Vector Icons (0ms cache hit, zero blank-icon flash) -->
-  <script src="/static/vendor/lucide.min.js?v=19.1"></script>
+  <script src="/static/vendor/lucide.min.js?v=19.2"></script>
 </head>
 <body data-pillar="content">
 
@@ -3378,14 +3378,14 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=19.1"></script>
-  <script src="/static/js/studio.js?v=19.1"></script>
-  <script src="/static/js/review.js?v=19.1"></script>
-  <script src="/static/js/operation.js?v=19.1"></script>
-  <script src="/static/js/shopee_hub.js?v=19.1"></script>
-  <script src="/static/js/dev.js?v=19.1"></script>
-  <script src="/static/js/admin.js?v=19.1"></script>
-  <script src="/static/js/notes.js?v=19.1"></script>
+  <script src="/static/js/core_content.js?v=19.2"></script>
+  <script src="/static/js/studio.js?v=19.2"></script>
+  <script src="/static/js/review.js?v=19.2"></script>
+  <script src="/static/js/operation.js?v=19.2"></script>
+  <script src="/static/js/shopee_hub.js?v=19.2"></script>
+  <script src="/static/js/dev.js?v=19.2"></script>
+  <script src="/static/js/admin.js?v=19.2"></script>
+  <script src="/static/js/notes.js?v=19.2"></script>
   <script id="phase1bOpsScript">
     // =========================================================================
     // PHASE 1B: LIVE SSE NOTIFICATION CENTER + COMPACT 2-ZONE THREADS OPS UI
@@ -3605,11 +3605,15 @@
       setTimeout(() => { if (card.parentNode) card.remove(); }, 8500);
     }
 
-    function bindPhase1BSSE() {
-      if (P1B.sseBound) return;
+    window.bindPhase1BSSE = function bindPhase1BSSE(targetEs) {
+      const es = targetEs || window._HUB_SSE;
+      if (!es) {
+        if (typeof setupSSE === 'function') setupSSE();
+        return;
+      }
+      if (P1B.boundEs === es) return;
+      P1B.boundEs = es;
       P1B.sseBound = true;
-      const es = window._HUB_SSE || new EventSource('/api/events');
-      window._HUB_SSE = es;
       es.addEventListener('notification_created', (ev) => {
         if (!CURRENT_USER) return;
         try {
