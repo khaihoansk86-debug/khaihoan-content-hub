@@ -174,15 +174,25 @@ def _compute_db_domain_revisions() -> dict[str, str]:
             except Exception:
                 return "0:"
 
-        fps["posts"] = _q("SELECT COUNT(*), MAX(updated_at), SUM(CASE WHEN is_deleted=1 THEN 1 ELSE 0 END) FROM posts")
+        fps["posts"] = "|".join([
+            _q("SELECT COUNT(*), MAX(updated_at), MAX(COALESCE(metrics_updated_at,'')), SUM(CASE WHEN COALESCE(deleted_at,'')!='' THEN 1 ELSE 0 END) FROM posts"),
+            _q("SELECT COUNT(*), MAX(created_at) FROM post_comments"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM channel_metrics_daily"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM ai_strategy_digests"),
+            _q("SELECT COUNT(*), MAX(created_at), SUM(is_read) FROM agent_messages"),
+        ])
         fps["profiles"] = "|".join([
             _q("SELECT COUNT(*), MAX(updated_at), SUM(LENGTH(COALESCE(channels_json,''))), SUM(LENGTH(COALESCE(owner_user_ids_json,''))) FROM profiles"),
             _q("SELECT COUNT(*), MAX(updated_at) FROM social_assets_pool"),
             _q("SELECT COUNT(*), MAX(updated_at) FROM meta_bm_connections"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM account_quotas"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM knowledge_items"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM knowledge_categories"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM platform_skills"),
         ])
-        fps["users"] = _q("SELECT COUNT(*), MAX(updated_at) FROM users")
+        fps["users"] = _q("SELECT COUNT(*), MAX(updated_at), SUM(is_active) FROM users")
         fps["operation"] = "|".join([
-            _q("SELECT COUNT(*), MAX(updated_at) FROM ops_products"),
+            _q("SELECT COUNT(*), MAX(updated_at), MAX(COALESCE(synced_at,'')) FROM ops_products"),
             _q("SELECT COUNT(*), MAX(updated_at) FROM ops_campaigns"),
             _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_master_products"),
             _q("SELECT COUNT(*), MAX(updated_at) FROM shopee_insights"),
@@ -197,12 +207,16 @@ def _compute_db_domain_revisions() -> dict[str, str]:
             _q("SELECT COUNT(*), MAX(updated_at) FROM dev_projects"),
             _q("SELECT COUNT(*), MAX(updated_at) FROM dev_project_comments"),
             _q("SELECT COUNT(*), MAX(updated_at) FROM dev_project_updates"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_databases"),
+            _q("SELECT COUNT(*), MAX(updated_at) FROM dev_servers"),
+            _q("SELECT COUNT(*), MAX(COALESCE(last_synced_at,'')), MAX(created_at) FROM git_connections"),
         ])
         fps["notes"] = _q("SELECT COUNT(*), MAX(updated_at) FROM workspace_notes")
         fps["inbox"] = "|".join([
             _q("SELECT COUNT(*), MAX(updated_at) FROM social_comments_inbox"),
-            _q("SELECT COUNT(*), MAX(updated_at) FROM fb_conversations_inbox"),
+            _q("SELECT COUNT(*), MAX(COALESCE(updated_time,'')), MAX(COALESCE(synced_at,'')), SUM(COALESCE(unread_count,0)) FROM fb_conversations_inbox"),
             _q("SELECT COUNT(*), MAX(created_at), SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END) FROM hub_notifications"),
+            _q("SELECT COUNT(*), MAX(COALESCE(scraped_at,'')), MAX(COALESCE(replied_at,'')) FROM threads_hot_feed"),
         ])
     return fps
 
