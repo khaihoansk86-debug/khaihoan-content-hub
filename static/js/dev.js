@@ -706,18 +706,30 @@ function _shortItOwnerLabel(nm) {
 
 function _shortItServerLabel(srv) {
   const s = String(srv || '').trim();
-  if (!s) return 'Chưa gán Server';
-  if (s.includes('<->')) {
-    const parts = s.split('<->').map(x => x.replace(/\s*\([^)]*\)/g, '').trim());
-    const joined = parts.join(' ↔ ');
-    return joined.length > 34 ? joined.slice(0, 33) + '…' : joined;
+  if (!s) return 'Chưa gán';
+  const low = s.toLowerCase();
+  const ports = s.match(/:\d{2,5}/g);
+  if (low.includes('<->')) return 'Macbook ↔ Xeon';
+  if (low.includes('xeon')) {
+    return ports && ports.length ? `Xeon ${ports.slice(0, 2).join('/')}` : 'Server Xeon';
   }
-  return s.length > 34 ? s.slice(0, 33) + '…' : s;
+  if (low.includes('cloud') || low.includes('hosting')) return 'Cloud Hosting';
+  if (low.includes('shopeepc')) return 'shopeepc :8080';
+  if (low.includes('192.168.1.58') || low.includes('trạm dev')) return 'Máy Dev .1.58';
+  if (low.includes('mac mini') || low.includes('media')) return 'Mac Media :8898';
+  if (low.includes('zalo')) return 'Zalo :3000';
+  if (low.includes('quầy')) return 'Máy quầy POS';
+  const noParen = s.replace(/\s*\([^)]*\)/g, '').trim();
+  return noParen.length > 18 ? noParen.slice(0, 17) + '…' : noParen;
 }
 
 function _shortItModuleLabel(title) {
-  const clean = String(title || '').replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
-  return clean.length > 24 ? clean.slice(0, 23) + '…' : clean;
+  const clean = String(title || '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/^Dự Án\s+/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return clean.length > 16 ? clean.slice(0, 15) + '…' : clean;
 }
 
 function _syncItHeaderForContext(activeRoot) {
@@ -737,9 +749,9 @@ function _syncItHeaderForContext(activeRoot) {
 
 function _buildItOwnerSelectHtml(projectId, ownerVal, roster) {
   const opts = [
-    `<option value="" ${!ownerVal ? 'selected' : ''}>Phân công IT...</option>`,
+    `<option value="" ${!ownerVal ? 'selected' : ''}>Phân công...</option>`,
     ...roster.map(r => `<option value="${esc(r.name)}" ${ownerVal === r.name ? 'selected' : ''}>${esc(_shortItOwnerLabel(r.name))}</option>`),
-    `<option value="__custom__">+ Nhập tên IT khác...</option>`,
+    `<option value="__custom__">+ Nhập tên IT...</option>`,
   ].join('');
   return `
     <select class="it-card-owner-select ${ownerVal ? 'is-assigned' : ''}" title="${esc(ownerVal ? 'Đang phụ trách: ' + ownerVal : 'Chọn IT phụ trách')}" onchange="quickAssignProjectOwner('${esc(projectId)}', this)">
@@ -844,12 +856,12 @@ function _buildMultiDevFilterAndLiveBarHtml(rootProjects, allProjects, comments)
             <i data-lucide="table-2" style="width:12px;height:12px;"></i> Bảng
           </button>
         </div>
-        <input class="filter-select" style="width:175px;height:30px;padding:0 10px;font-size:12px;" placeholder="Tìm dự án, repo, server..." value="${esc(DEV_OV_PROJECT_SEARCH)}" oninput="DEV_OV_PROJECT_SEARCH=this.value;renderDevOverviewDashboard(false);">
-        <button type="button" class="btn-notion" style="height:30px;padding:0 10px;font-size:12px;" onclick="openMultiProjectAntiModal()" title="Gom kiến trúc & server liên thông của nhiều dự án để Anti đọc code tổng thể">
-          <i data-lucide="cpu" style="width:13px;height:13px;color:#7dd3fc;"></i> Phối hợp Anti
+        <input class="filter-select" style="width:146px;height:30px;padding:0 9px;font-size:12px;" placeholder="Tìm dự án, repo..." value="${esc(DEV_OV_PROJECT_SEARCH)}" oninput="DEV_OV_PROJECT_SEARCH=this.value;renderDevOverviewDashboard(false);">
+        <button type="button" class="btn-notion" style="height:30px;padding:0 9px;font-size:11.8px;" onclick="openMultiProjectAntiModal()" title="Gom kiến trúc & server liên thông của nhiều dự án để Anti đọc code tổng thể">
+          <i data-lucide="cpu" style="width:12.5px;height:12.5px;color:#7dd3fc;"></i> Đa dự án Anti
         </button>
-        <button type="button" class="btn-notion primary" style="height:30px;padding:0 12px;font-size:12px;" onclick="openEditItProjectModal('')">
-          <i data-lucide="plus" style="width:13.5px;height:13.5px;"></i> Tạo Dự án
+        <button type="button" class="btn-notion primary" style="height:30px;padding:0 11px;font-size:11.8px;" onclick="openEditItProjectModal('')">
+          <i data-lucide="plus" style="width:13px;height:13px;"></i> Tạo Dự án
         </button>
       </div>
     </div>
@@ -920,14 +932,14 @@ function _buildItCatalogueCardsGridHtml(rootProjects, allProjects, repos, databa
     const childOwners = [...new Set(kids.map(k => (k.owner_name || '').trim()).filter(nm => nm && nm !== (rt.owner_name || '').trim()))];
     const ownersHtml = rt.owner_name
       ? `<span class="owner-chip" title="${esc(rt.owner_name)}"><i data-lucide="user" style="width:11px;height:11px;"></i> ${esc(_shortItOwnerLabel(rt.owner_name))}</span>`
-      : `<span class="owner-chip unassigned"><i data-lucide="alert-circle" style="width:11px;height:11px;"></i> Chưa gán IT chính</span>`;
+      : `<span class="owner-chip unassigned"><i data-lucide="alert-circle" style="width:11px;height:11px;"></i> Chưa gán IT</span>`;
     const subOwnersBadge = childOwners.length
-      ? `<span class="owner-chip" style="background:rgba(16,185,129,0.13);border-color:rgba(16,185,129,0.3);color:#6ee7b7;" title="Nhánh con đã phân công: ${esc(childOwners.join(', '))}">+${childOwners.length} nhánh (${esc(_shortItOwnerLabel(childOwners[0]))})</span>`
+      ? `<span class="owner-chip" style="background:rgba(16,185,129,0.13);border-color:rgba(16,185,129,0.3);color:#6ee7b7;" title="Nhánh con đã phân công: ${esc(childOwners.join(', '))}">+${childOwners.length} nhánh</span>`
       : '';
 
     const dbHealthHtml = treeDbs.length
-      ? `<span style="font-size:11px;color:${onlineDbsCnt === treeDbs.length ? '#34d399' : '#fbbf24'};font-weight:600;white-space:nowrap;">● ${onlineDbsCnt}/${treeDbs.length} DB Online</span>`
-      : `<span style="font-size:11px;color:#34d399;font-weight:600;white-space:nowrap;">● Đang hoạt động</span>`;
+      ? `<span style="font-size:11px;color:${onlineDbsCnt === treeDbs.length ? '#34d399' : '#fbbf24'};font-weight:600;white-space:nowrap;">● ${onlineDbsCnt}/${treeDbs.length} DB</span>`
+      : `<span style="font-size:11px;color:#34d399;font-weight:600;white-space:nowrap;">● Online</span>`;
 
     let middleChipsHtml = '';
     if (kids.length > 0) {
@@ -1014,14 +1026,14 @@ function _buildItCatalogueCardsGridHtml(rootProjects, allProjects, repos, databa
         </div>
 
         <div class="project-card-foot">
-          <button type="button" class="btn-notion primary project-open-btn" onclick="filterItByRootProject('${esc(rt.id)}')">
-            <i data-lucide="folder-open" style="width:14px;height:14px;"></i> Mở Dự án${kids.length ? ` (${kids.length} module)` : ''}
+          <button type="button" class="btn-notion primary project-open-btn" style="white-space:nowrap;" onclick="filterItByRootProject('${esc(rt.id)}')">
+            <i data-lucide="folder-open" style="width:13.5px;height:13.5px;"></i> Mở Dự án
           </button>
-          <button type="button" class="btn-notion" style="height:34px;padding:0 10px;font-size:11.8px;flex-shrink:0;" title="Để lại Comment giao việc cho dự án này" onclick="openItProjectDrawer('${esc(rt.id)}', true)">
-            <i data-lucide="message-square-plus" style="width:13px;height:13px;"></i> Giao việc
+          <button type="button" class="btn-notion" style="height:34px;padding:0 9px;font-size:11.5px;flex-shrink:0;white-space:nowrap;" title="Để lại Comment giao việc cho dự án này" onclick="openItProjectDrawer('${esc(rt.id)}', true)">
+            <i data-lucide="message-square-plus" style="width:12.5px;height:12.5px;"></i> Việc
           </button>
-          <button type="button" class="it-anti-btn" style="height:34px;padding:0 10px;font-size:11.8px;flex-shrink:0;" title="Copy trọn bộ Repo + Server + Database của dự án này cho Anti" onclick="copyAntiContextNow('${esc(rt.id)}')">
-            <i data-lucide="cpu" style="width:13px;height:13px;"></i> Anti
+          <button type="button" class="it-anti-btn" style="height:34px;padding:0 9px;font-size:11.5px;flex-shrink:0;white-space:nowrap;" title="Copy trọn bộ Repo + Server + Database của dự án này cho Anti" onclick="copyAntiContextNow('${esc(rt.id)}')">
+            <i data-lucide="cpu" style="width:12.5px;height:12.5px;"></i> Anti
           </button>
         </div>
       </div>

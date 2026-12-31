@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '19.6';
+    const HUB_CLIENT_UI_BUILD = '19.7';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -1334,9 +1334,9 @@ const $ = id => document.getElementById(id);
             const kidCnt = rt.children_count || 0;
             return `
               <div class="sb-tree-item ${act ? 'active' : ''}" onclick="filterItByRootProject('${esc(rt.id)}')" title="${esc(rt.display_title)} (${kidCnt} dự án con)">
-                <span class="sb-tree-caret" style="font-family:ui-monospace,monospace;font-size:10px;color:#7dd3fc;">${esc(rt.code)}</span>
+                <span style="font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:10px;font-weight:700;color:#7dd3fc;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.24);border-radius:4px;padding:1px 5px;line-height:1.3;white-space:nowrap;flex-shrink:0;">${esc(rt.code)}</span>
                 <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(rt.display_title)}</span>
-                ${cmtCnt ? `<span class="sb-cnt-badge">${cmtCnt}</span>` : (kidCnt ? `<span style="font-size:10px;color:var(--text-dim);">+${kidCnt}</span>` : '')}
+                ${cmtCnt ? `<span class="sb-cnt-badge">${cmtCnt}</span>` : (kidCnt ? `<span style="font-size:10px;color:var(--text-dim);flex-shrink:0;">+${kidCnt}</span>` : '')}
               </div>
             `;
           }).join('');
