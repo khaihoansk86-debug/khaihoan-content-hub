@@ -8,15 +8,15 @@
   <!-- Modern Typography & Preconnect Hints -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preload" href="/static/styles.css?v=19.5" as="style">
-  <link rel="preload" href="/static/vendor/lucide.min.js?v=19.5" as="script">
-  <link rel="preload" href="/static/js/core_content.js?v=19.5" as="script">
+  <link rel="preload" href="/static/styles.css?v=19.6" as="style">
+  <link rel="preload" href="/static/vendor/lucide.min.js?v=19.6" as="script">
+  <link rel="preload" href="/static/js/core_content.js?v=19.6" as="script">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="/static/styles.css?v=19.5">
+  <link rel="stylesheet" href="/static/styles.css?v=19.6">
 
   <!-- Local Immutable Lucide Vector Icons (0ms cache hit, zero blank-icon flash) -->
-  <script src="/static/vendor/lucide.min.js?v=19.5"></script>
+  <script src="/static/vendor/lucide.min.js?v=19.6"></script>
 </head>
 <body data-pillar="content">
 
@@ -139,8 +139,8 @@
           <div class="sidebar-section-label"><span>ĐIỀU HÀNH IT &amp; PHẦN MỀM</span></div>
           <div style="display:flex;flex-direction:column;gap:2px;">
             <div class="nav-item" id="itNavOverview" onclick="if(typeof filterItByRootProject==='function'){filterItByRootProject('');}else{selectItNav('it_home');}">
-              <i data-lucide="folder-tree"></i>
-              <span>Bảng Dự án &amp; Repo</span>
+              <i data-lucide="layout-grid"></i>
+              <span>Catalogue Dự án IT</span>
               <span class="count" id="countDevComments" style="color:#fcd34d;">0</span>
             </div>
             <div class="nav-item" id="itNavInfra" onclick="selectItNav('infra', '')">
@@ -166,7 +166,12 @@
           </div>
         </div>
         <div>
-          <div class="sidebar-section-label"><span>NHÓM DỰ ÁN GỐC</span></div>
+          <div class="sidebar-section-label">
+            <span>DỰ ÁN IT</span>
+            <button type="button" onclick="event.stopPropagation(); if(typeof openEditItProjectModal==='function') openEditItProjectModal('');" class="cal-add-btn" style="opacity:1;" title="Tạo Dự án IT mới">
+              <i data-lucide="plus" style="width:14px;height:14px;"></i>
+            </button>
+          </div>
           <div id="sidebarItModulesList" style="display:flex;flex-direction:column;gap:2px;"></div>
         </div>
         <div>
@@ -3379,14 +3384,14 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=19.5"></script>
-  <script src="/static/js/studio.js?v=19.5"></script>
-  <script src="/static/js/review.js?v=19.5"></script>
-  <script src="/static/js/operation.js?v=19.5"></script>
-  <script src="/static/js/shopee_hub.js?v=19.5"></script>
-  <script src="/static/js/dev.js?v=19.5"></script>
-  <script src="/static/js/admin.js?v=19.5"></script>
-  <script src="/static/js/notes.js?v=19.5"></script>
+  <script src="/static/js/core_content.js?v=19.6"></script>
+  <script src="/static/js/studio.js?v=19.6"></script>
+  <script src="/static/js/review.js?v=19.6"></script>
+  <script src="/static/js/operation.js?v=19.6"></script>
+  <script src="/static/js/shopee_hub.js?v=19.6"></script>
+  <script src="/static/js/dev.js?v=19.6"></script>
+  <script src="/static/js/admin.js?v=19.6"></script>
+  <script src="/static/js/notes.js?v=19.6"></script>
   <script id="phase1bOpsScript">
     // =========================================================================
     // PHASE 1B: LIVE SSE NOTIFICATION CENTER + COMPACT 2-ZONE THREADS OPS UI

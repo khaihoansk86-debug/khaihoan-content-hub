@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '19.5';
+    const HUB_CLIENT_UI_BUILD = '19.6';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -1675,10 +1675,10 @@ const $ = id => document.getElementById(id);
         renderShopMetricsView();
         return;
       } else if (CURRENT_PAGE === 'it_home') {
-        $('breadcrumbCurrent').textContent = 'Bảng Dự án · Repo · Giao việc Đa Dev';
-        $('pageHeaderIcon').innerHTML = '<i data-lucide="folder-tree" style="color:#38bdf8;"></i>';
-        $('pageHeaderTitle').textContent = 'Bảng Quản Lý Dự Án, Repo Đi Kèm & Giao Việc Đa Dev';
-        $('pageHeaderDesc').textContent = 'Gom theo Dự án gốc → Dự án con liên thông · Phân công trực tiếp cho từng IT · Để lại Comment tại dự án để IT hoặc Anti vào Repo đọc Server & xử lý ngay.';
+        $('breadcrumbCurrent').textContent = 'Catalogue Dự án IT';
+        $('pageHeaderIcon').innerHTML = '<i data-lucide="layout-grid" style="color:#34d399;"></i>';
+        $('pageHeaderTitle').textContent = 'Catalogue Dự Án IT';
+        $('pageHeaderDesc').textContent = 'Phân công nhân sự IT theo từng Hệ thống gốc · Bấm vào Dự án để mở Module con, Repo Git, Database và để lại Comment giao việc cho IT / Anti.';
         $('planControlsMount').style.display = 'none';
         if (typeof renderDevOverviewDashboard === 'function') renderDevOverviewDashboard();
         else renderItOverviewView();
