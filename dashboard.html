@@ -8,15 +8,15 @@
   <!-- Modern Typography & Preconnect Hints -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="preload" href="/static/styles.css?v=19.8" as="style">
-  <link rel="preload" href="/static/vendor/lucide.min.js?v=19.8" as="script">
-  <link rel="preload" href="/static/js/core_content.js?v=19.8" as="script">
+  <link rel="preload" href="/static/styles.css?v=19.9" as="style">
+  <link rel="preload" href="/static/vendor/lucide.min.js?v=19.9" as="script">
+  <link rel="preload" href="/static/js/core_content.js?v=19.9" as="script">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 
-  <link rel="stylesheet" href="/static/styles.css?v=19.8">
+  <link rel="stylesheet" href="/static/styles.css?v=19.9">
 
   <!-- Local Immutable Lucide Vector Icons (0ms cache hit, zero blank-icon flash) -->
-  <script src="/static/vendor/lucide.min.js?v=19.8"></script>
+  <script src="/static/vendor/lucide.min.js?v=19.9"></script>
 </head>
 <body data-pillar="content">
 
@@ -177,6 +177,10 @@
         <div>
           <div class="sidebar-section-label"><span>HẠ TẦNG &amp; CÔNG CỤ</span></div>
           <div style="display:flex;flex-direction:column;gap:2px;">
+            <div class="nav-item" id="itNavRustDesk" style="display:none;color:#7dd3fc;" onclick="selectWorkspaceView('rustdesk_hub')">
+              <i data-lucide="cast"></i>
+              <span>Điều khiển Máy trạm (RustDesk)</span>
+            </div>
             <div class="nav-item" onclick="switchHubPillar('fleet')">
               <i data-lucide="monitor"></i>
               <span>Đội máy &amp; Chrome Profiles</span>
@@ -3384,14 +3388,14 @@
     }
   </style>
 
-  <script src="/static/js/core_content.js?v=19.8"></script>
-  <script src="/static/js/studio.js?v=19.8"></script>
-  <script src="/static/js/review.js?v=19.8"></script>
-  <script src="/static/js/operation.js?v=19.8"></script>
-  <script src="/static/js/shopee_hub.js?v=19.8"></script>
-  <script src="/static/js/dev.js?v=19.8"></script>
-  <script src="/static/js/admin.js?v=19.8"></script>
-  <script src="/static/js/notes.js?v=19.8"></script>
+  <script src="/static/js/core_content.js?v=19.9"></script>
+  <script src="/static/js/studio.js?v=19.9"></script>
+  <script src="/static/js/review.js?v=19.9"></script>
+  <script src="/static/js/operation.js?v=19.9"></script>
+  <script src="/static/js/shopee_hub.js?v=19.9"></script>
+  <script src="/static/js/dev.js?v=19.9"></script>
+  <script src="/static/js/admin.js?v=19.9"></script>
+  <script src="/static/js/notes.js?v=19.9"></script>
   <script id="phase1bOpsScript">
     // =========================================================================
     // PHASE 1B: LIVE SSE NOTIFICATION CENTER + COMPACT 2-ZONE THREADS OPS UI

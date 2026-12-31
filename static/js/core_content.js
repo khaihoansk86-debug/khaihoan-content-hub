@@ -94,7 +94,7 @@ const $ = id => document.getElementById(id);
       if (page === 'it_home' || page === 'dev') return 'it';
       if (page === 'shopee') return 'shopee';
       if (page === 'operation') return 'operation';
-      if (page === 'fleet' || page === 'routing_hub') return 'fleet';
+      if (page === 'fleet' || page === 'routing_hub' || page === 'rustdesk_hub') return 'fleet';
       if (page === 'private_notes') return 'private_notes';
       if (page === 'admin_users') return 'admin';
       return 'content';
@@ -407,6 +407,10 @@ const $ = id => document.getElementById(id);
       }
       if (CURRENT_PAGE === 'routing_hub' && typeof renderRoutingHubView === 'function') {
         renderRoutingHubView();
+        return;
+      }
+      if (CURRENT_PAGE === 'rustdesk_hub') {
+        // Keep embedded live RustDesk remote desktop iframe uninterrupted during background SSE updates
         return;
       }
       if (CURRENT_PAGE === 'operation' && typeof renderOperationHubView === 'function') {
@@ -1298,7 +1302,11 @@ const $ = id => document.getElementById(id);
       if ($('sidebarSupportSection')) $('sidebarSupportSection').style.display = (pillar === 'admin' || (!canContent && pillar === 'private_notes')) ? 'block' : 'none';
 
       // Contextual Topbar Right Action Buttons
-      const nonShopPagesForBtn = ['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'];
+      const nonShopPagesForBtn = ['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'rustdesk_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'];
+      if ($('itNavRustDesk')) {
+        $('itNavRustDesk').style.display = (CURRENT_USER && CURRENT_USER.role === 'admin') ? 'flex' : 'none';
+        $('itNavRustDesk').classList.toggle('active', CURRENT_PAGE === 'rustdesk_hub');
+      }
       const isInActiveProject = Boolean(CURRENT_PAGE && !nonShopPagesForBtn.includes(CURRENT_PAGE) && (STATE.profiles || []).some(p => p.id === CURRENT_PAGE));
       const canApprove = CURRENT_USER && ['admin', 'manager', 'content'].includes(CURRENT_USER.role) && canContent;
       if ($('btnBatchApproveTop')) $('btnBatchApproveTop').style.display = (pillar === 'content' && canApprove && reviewCount > 0) ? 'inline-flex' : 'none';
@@ -1411,6 +1419,11 @@ const $ = id => document.getElementById(id);
               <i data-lucide="git-fork"></i>
               <span>Định tuyến AI &amp; Kho BM</span>
             </div>
+            ${CURRENT_USER?.role === 'admin' ? `
+            <div class="nav-item ${CURRENT_PAGE === 'rustdesk_hub' ? 'active' : ''}" onclick="selectWorkspaceView('rustdesk_hub')">
+              <i data-lucide="cast"></i>
+              <span>Điều khiển Máy trạm (RustDesk)</span>
+            </div>` : ''}
             <div class="nav-item" onclick="openAdminLogsDrawer()">
               <i data-lucide="shield-check"></i>
               <span>Nhật ký, Token &amp; Zalo</span>
@@ -1460,6 +1473,14 @@ const $ = id => document.getElementById(id);
         const isAllFleet = CURRENT_PAGE === 'fleet' && !FLEET_SELECTED_MACHINE;
         const unassignedAssetsCnt = Number((STATE.asset_pool_summary || {}).unassigned || 0);
         fleetMount.innerHTML = `
+          ${CURRENT_USER?.role === 'admin' ? `
+            <div class="sb-tree-item ${CURRENT_PAGE === 'rustdesk_hub' ? 'active' : ''}" onclick="selectWorkspaceView('rustdesk_hub')" style="margin-bottom:4px;border:1px solid rgba(56,189,248,0.38);background:rgba(14,165,233,0.08);">
+              <span class="sb-tree-caret">·</span>
+              <i data-lucide="cast" style="color:#38bdf8;"></i>
+              <span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:700;color:#bae6fd;">Điều khiển Từ xa RustDesk</span>
+              <span class="sb-cnt-badge" style="color:#7dd3fc;">${(typeof RUSTDESK_HUB_CACHE !== 'undefined' && RUSTDESK_HUB_CACHE.devices?.length) ? RUSTDESK_HUB_CACHE.devices.length : 'Live'}</span>
+            </div>
+          ` : ''}
           ${isMgr ? `
             <div class="sb-tree-item ${CURRENT_PAGE === 'routing_hub' ? 'active' : ''}" onclick="selectWorkspaceView('routing_hub')" style="margin-bottom:4px;border:1px solid var(--border);">
               <span class="sb-tree-caret">·</span>
@@ -1619,12 +1640,12 @@ const $ = id => document.getElementById(id);
 
     function renderCurrentPage() {
       if (typeof applyOpsCanvasLayout === 'function') {
-        const useWideLayout = ['operation', 'shopee', 'it_home', 'dev'].includes(CURRENT_PAGE);
+        const useWideLayout = ['operation', 'shopee', 'it_home', 'dev', 'rustdesk_hub'].includes(CURRENT_PAGE);
         applyOpsCanvasLayout(useWideLayout);
       }
       const all = STATE.all_posts || STATE.posts || [];
       let posts = all;
-      const isShop = !['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'].includes(CURRENT_PAGE)
+      const isShop = !['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'rustdesk_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'].includes(CURRENT_PAGE)
         && (STATE.profiles || []).some(x => x.id === CURRENT_PAGE);
       if ($('btnNewDocTop')) {
         $('btnNewDocTop').style.display = (hasTab('content') && isShop) ? 'inline-flex' : 'none';
@@ -1698,6 +1719,14 @@ const $ = id => document.getElementById(id);
         $('pageHeaderDesc').textContent = '1 System User Token BM tự tách Fanpage về nhiều Dự án · Extension quét 1 loạt Chrome Profile (Threads/TikTok/FB) rồi Server dùng AI tự chia dự án (hỗ trợ khóa tay cho trường hợp đặc biệt).';
         $('planControlsMount').style.display = 'none';
         renderRoutingHubView();
+        return;
+      } else if (CURRENT_PAGE === 'rustdesk_hub') {
+        $('breadcrumbCurrent').textContent = 'Điều khiển Từ xa RustDesk';
+        $('pageHeaderIcon').innerHTML = '<i data-lucide="cast" style="color:#38bdf8;"></i>';
+        $('pageHeaderTitle').textContent = 'Điều Khiển Từ Xa Máy Trạm — RustDesk Hub';
+        $('pageHeaderDesc').textContent = 'Sổ địa chỉ đồng bộ trực tiếp với Server Xeon · Điều khiển ngay trong trình duyệt qua HTTPS/WSS (không cần cài App) hoặc bật App RustDesk 60fps 1-click.';
+        $('planControlsMount').style.display = 'none';
+        renderRustDeskHubView();
         return;
       } else if (CURRENT_PAGE === 'studio') {
         $('breadcrumbCurrent').textContent = 'Kho Tri Thức & Skill';
@@ -3762,7 +3791,27 @@ const $ = id => document.getElementById(id);
                   <div style="font-size:11.5px;color:var(--text-muted);">${list.filter(x => x.is_online).length}/${list.length} Chrome Profile đang Online${hwTxt ? ` · <span style="color:var(--text-dim);">${esc(hwTxt)}</span>` : ''}</div>
                 </div>
               </div>
-              <span class="pill" style="background:rgba(10,132,255,0.14);color:#93c5fd;">${list.reduce((s, d) => s + getDeviceChannels(d).length, 0)} Page / Kênh đã quét</span>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${CURRENT_USER?.role === 'admin' ? (() => {
+                  const rdMatch = typeof findRustDeskPeerForFleetMachine === 'function' ? findRustDeskPeerForFleetMachine(mName) : null;
+                  if (rdMatch) {
+                    return `
+                      <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;border-color:rgba(56,189,248,0.45);color:#7dd3fc;" onclick="openRustDeskFromAnywhere('${esc(rdMatch.id)}', 'web')" title="Điều khiển ${esc(rdMatch.display_name)} (${esc(rdMatch.formatted_id)}) ngay trong trình duyệt Hub">
+                        <i data-lucide="cast" style="width:12px;height:12px;"></i> Remote Web (${esc(rdMatch.formatted_id)})
+                      </button>
+                      <a href="${esc(rdMatch.app_url)}" class="btn-notion" style="padding:4px 8px;font-size:11px;text-decoration:none;color:#6ee7b7;" title="Bật App RustDesk nối vào ${esc(rdMatch.formatted_id)}">
+                        ⚡ App
+                      </a>
+                    `;
+                  }
+                  return `
+                    <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;color:#93c5fd;" onclick="selectWorkspaceView('rustdesk_hub')" title="Mở bảng Điều khiển Từ xa RustDesk">
+                      <i data-lucide="cast" style="width:12px;height:12px;"></i> RustDesk
+                    </button>
+                  `;
+                })() : ''}
+                <span class="pill" style="background:rgba(10,132,255,0.14);color:#93c5fd;">${list.reduce((s, d) => s + getDeviceChannels(d).length, 0)} Page / Kênh đã quét</span>
+              </div>
             </div>
 
             <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:12px;">
@@ -3857,6 +3906,11 @@ const $ = id => document.getElementById(id);
           <button type="button" class="btn-notion" onclick="selectWorkspaceView('routing_hub')">
             <i data-lucide="git-fork" style="width:13.5px;height:13.5px;"></i> Định Tuyến AI Đa Dự Án &amp; Kho Token Tổng BM (${Number(poolSum.total || 0)} kênh${Number(poolSum.unassigned || 0) > 0 ? ` · ${poolSum.unassigned} chờ gán` : ''})
           </button>
+          ${CURRENT_USER?.role === 'admin' ? `
+            <button type="button" class="btn-notion" style="border-color:rgba(56,189,248,0.45);background:rgba(14,165,233,0.1);color:#bae6fd;" onclick="selectWorkspaceView('rustdesk_hub')">
+              <i data-lucide="cast" style="width:13.5px;height:13.5px;color:#38bdf8;"></i> Điều Khiển Từ Xa RustDesk${(typeof RUSTDESK_HUB_CACHE !== 'undefined' && RUSTDESK_HUB_CACHE.devices?.length) ? ` (${RUSTDESK_HUB_CACHE.devices.length} máy)` : ''}
+            </button>
+          ` : ''}
           <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;">
             <button type="button" class="btn-notion" style="padding:5px 10px;font-size:11.5px;color:#93c5fd;" onclick="triggerBatchFleetSweepAll()">
               <i data-lucide="radar" style="width:13px;height:13px;"></i> Quét 1 Loạt Mọi Chrome Profile
@@ -3880,11 +3934,552 @@ const $ = id => document.getElementById(id);
           ${machinesHtml}
         </div>
       `;
+      if (CURRENT_USER?.role === 'admin' && !RUSTDESK_HUB_CACHE.loaded && !RUSTDESK_HUB_CACHE.loading) {
+        loadRustDeskHubData(false).then(() => {
+          if (CURRENT_PAGE === 'fleet') renderFleetWorkspaceView();
+        });
+      }
       refreshIcons();
       if (FLEET_SELECTED_DEVICE_ID) {
         $(`fleetCard_${FLEET_SELECTED_DEVICE_ID}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }
     }
+
+    // -----------------------------------------------------------------
+    // RUSTDESK REMOTE CONTROL & ADDRESS BOOK HUB (ADMIN-ONLY, HTTPS/WSS)
+    // -----------------------------------------------------------------
+    let RUSTDESK_HUB_CACHE = {
+      loaded: false,
+      loading: false,
+      error: '',
+      server: {},
+      summary: { total: 0, in_ab: 0, online: 0 },
+      fleet_machine_names: [],
+      devices: [],
+    };
+    let RUSTDESK_UI_STATE = {
+      filter: 'all', // 'all' | 'ab' | 'online'
+      search: '',
+      activePeerId: '', // non-empty when embedded WebClient stage is open ('__blank__' for ad-hoc session)
+      editingPeer: null,
+    };
+
+    function findRustDeskPeerForFleetMachine(machineName) {
+      const target = String(machineName || '').trim().toLowerCase();
+      if (!target || !Array.isArray(RUSTDESK_HUB_CACHE.devices)) return null;
+      return RUSTDESK_HUB_CACHE.devices.find(d => {
+        const bm = String(d.bound_machine_name || d.matched_fleet_machine || '').trim().toLowerCase();
+        if (bm && bm === target) return true;
+        const al = String(d.alias || '').trim().toLowerCase();
+        const hn = String(d.hostname || '').trim().toLowerCase();
+        return (al && (al === target || al.includes(target) || target.includes(al)))
+          || (hn && (hn === target || hn.split('.')[0] === target));
+      }) || null;
+    }
+
+    window.loadRustDeskHubData = async (renderAfter = true) => {
+      if (CURRENT_USER?.role !== 'admin') return;
+      try {
+        RUSTDESK_HUB_CACHE.loading = true;
+        RUSTDESK_HUB_CACHE.error = '';
+        const res = await req('/api/rustdesk/overview');
+        RUSTDESK_HUB_CACHE = {
+          loaded: true,
+          loading: false,
+          error: '',
+          server: res.server || {},
+          summary: res.summary || { total: 0, in_ab: 0, online: 0 },
+          fleet_machine_names: res.fleet_machine_names || [],
+          devices: res.devices || [],
+        };
+      } catch (e) {
+        RUSTDESK_HUB_CACHE.loading = false;
+        RUSTDESK_HUB_CACHE.error = e.message || 'Không kết nối được RustDesk API trên Xeon';
+      }
+      if (renderAfter && CURRENT_PAGE === 'rustdesk_hub') {
+        _updateRustDeskPanelsWithoutTouchingIframe();
+      }
+      renderSidebar();
+    };
+
+    window.openRustDeskFromAnywhere = (peerId, mode = 'web') => {
+      const cleanId = String(peerId || '').replace(/\s+/g, '');
+      if (mode === 'app' && cleanId) {
+        window.location.href = `rustdesk://connection/new/${encodeURIComponent(cleanId)}`;
+        return;
+      }
+      RUSTDESK_UI_STATE.activePeerId = cleanId || '__blank__';
+      selectWorkspaceView('rustdesk_hub');
+    };
+
+    function _rustdeskPlatformMeta(plat) {
+      const p = String(plat || '').toLowerCase();
+      if (p.includes('mac')) return { label: 'Mac OS', icon: '🍎', bg: 'rgba(244,63,94,0.14)', color: '#fda4af', border: 'rgba(244,63,94,0.32)' };
+      if (p.includes('win')) return { label: 'Windows', icon: '🪟', bg: 'rgba(56,189,248,0.14)', color: '#7dd3fc', border: 'rgba(56,189,248,0.32)' };
+      if (p.includes('linux')) return { label: 'Linux', icon: '🐧', bg: 'rgba(245,158,11,0.14)', color: '#fcd34d', border: 'rgba(245,158,11,0.32)' };
+      if (p.includes('ios')) return { label: 'iOS', icon: '📱', bg: 'rgba(168,85,247,0.14)', color: '#d8b4fe', border: 'rgba(168,85,247,0.32)' };
+      return { label: plat || 'Desktop', icon: '🖥️', bg: 'rgba(148,163,184,0.14)', color: '#cbd5e1', border: 'rgba(148,163,184,0.3)' };
+    }
+
+    function renderRustDeskHubView() {
+      const mount = $('dbViewMount');
+      if (!mount) return;
+      if (CURRENT_USER?.role !== 'admin') {
+        mount.innerHTML = '<div class="brand-voice-card" style="padding:32px;text-align:center;color:var(--text-muted);">🔒 Chỉ tài khoản <strong>Admin</strong> mới có quyền truy cập và điều khiển máy trạm qua RustDesk.</div>';
+        return;
+      }
+
+      mount.innerHTML = `
+        <div id="rustdeskHubRoot" style="display:flex;flex-direction:column;gap:14px;">
+          <div id="rustdeskTopBarMount"></div>
+          <div id="rustdeskEditFormMount"></div>
+          <div id="rustdeskLiveStageMount"></div>
+          <div id="rustdeskCardsMount"></div>
+        </div>
+      `;
+
+      _updateRustDeskPanelsWithoutTouchingIframe();
+      if (RUSTDESK_UI_STATE.activePeerId) {
+        _mountOrSwitchRustDeskIframe(RUSTDESK_UI_STATE.activePeerId, false);
+      }
+      loadRustDeskHubData(true);
+    }
+
+    function _buildRustDeskTopBarHtml() {
+      const srv = RUSTDESK_HUB_CACHE.server || {};
+      const h = srv.health || {};
+      const sum = RUSTDESK_HUB_CACHE.summary || {};
+      const allOk = Boolean(h.all_ready);
+      const idOk = Boolean(h.hbbs_21116?.ok);
+      const wsOk = Boolean(h.ws_id_21128?.ok && h.ws_relay_21119?.ok);
+      const apiOk = Boolean(h.api_21114?.ok);
+
+      return `
+        <div class="fleet-subview-bar" style="flex-wrap:wrap;gap:8px;">
+          <button type="button" class="btn-notion" onclick="selectFleetDeviceFromSidebar('', '')">
+            <i data-lucide="monitor" style="width:13.5px;height:13.5px;"></i> Máy Trạm &amp; Chrome Profiles (${(STATE.devices || []).length})
+          </button>
+          <button type="button" class="btn-notion" onclick="selectWorkspaceView('routing_hub')">
+            <i data-lucide="git-fork" style="width:13.5px;height:13.5px;"></i> Định Tuyến AI &amp; Kho BM
+          </button>
+          <button type="button" class="btn-notion primary" onclick="selectWorkspaceView('rustdesk_hub')">
+            <i data-lucide="cast" style="width:13.5px;height:13.5px;"></i> Điều Khiển Từ Xa RustDesk (${sum.total || 0} máy)
+          </button>
+
+          <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            ${srv.import_config_string ? `
+              <button type="button" class="btn-notion" style="padding:5px 10px;font-size:11.5px;color:#fcd34d;border-color:rgba(245,158,11,0.35);" onclick="copyRustDeskImportConfig()" title="Copy chuỗi Import Server Config (khaihoanrd.duckdns.org) để dán 1-click vào máy Mac/Windows/iPhone mới">
+                <i data-lucide="key-round" style="width:13px;height:13px;"></i> Copy Chuỗi Config Máy Mới
+              </button>
+            ` : ''}
+            <button type="button" class="btn-notion" style="padding:5px 10px;font-size:11.5px;color:#7dd3fc;" onclick="openRustDeskLiveSession('__blank__')" title="Mở khung RustDesk WebClient để nhập tay bất kỳ ID 9 số nào">
+              <i data-lucide="tv" style="width:13px;height:13px;"></i> Mở WebClient Nhập ID Bất Kỳ
+            </button>
+            <button type="button" class="btn-notion primary" style="padding:5px 11px;font-size:11.5px;" onclick="openRustDeskPeerEditor('')">
+              <i data-lucide="plus" style="width:13px;height:13px;"></i> Thêm Máy Vào Sổ Địa Chỉ
+            </button>
+            <button type="button" class="btn-notion" style="padding:5px 9px;font-size:11.5px;" onclick="loadRustDeskHubData(true)" title="Làm mới danh sách & kiểm tra cổng Xeon">
+              <i data-lucide="refresh-cw" style="width:13px;height:13px;"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="brand-voice-card" style="padding:11px 14px;display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;">
+            <span style="display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;font-weight:600;background:${allOk ? 'rgba(16,185,129,0.14)' : 'rgba(245,158,11,0.14)'};color:${allOk ? '#6ee7b7' : '#fcd34d'};border:1px solid ${allOk ? 'rgba(16,185,129,0.34)' : 'rgba(245,158,11,0.34)'};">
+              <span style="width:7px;height:7px;border-radius:50%;background:${allOk ? '#10b981' : '#f59e0b'};"></span>
+              Server Xeon: ${esc(srv.id_server || 'khaihoanrd.duckdns.org:21116')}
+            </span>
+            <span style="color:var(--text-muted);">ID/Relay: <strong style="color:${idOk ? '#34d399' : '#f87171'};">${idOk ? `OK (${h.hbbs_21116?.latency_ms || 0}ms)` : 'Kiểm tra'}</strong></span>
+            <span>·</span>
+            <span style="color:var(--text-muted);">Cầu HTTPS/WSS Web: <strong style="color:${wsOk ? '#34d399' : '#f87171'};">${wsOk ? 'Sẵn sàng (:21128/:21119)' : 'Offline'}</strong></span>
+            <span>·</span>
+            <span style="color:var(--text-muted);">Sổ địa chỉ API: <strong style="color:${apiOk ? '#34d399' : '#f87171'};">${apiOk ? `${sum.in_ab || 0} máy đã lưu` : 'Offline'}</strong></span>
+          </div>
+
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <div style="display:flex;gap:4px;">
+              <button type="button" class="btn-notion ${RUSTDESK_UI_STATE.filter === 'all' ? 'primary' : ''}" style="padding:4px 9px;font-size:11px;" onclick="RUSTDESK_UI_STATE.filter='all';_updateRustDeskPanelsWithoutTouchingIframe();">Tất cả (${sum.total || 0})</button>
+              <button type="button" class="btn-notion ${RUSTDESK_UI_STATE.filter === 'ab' ? 'primary' : ''}" style="padding:4px 9px;font-size:11px;" onclick="RUSTDESK_UI_STATE.filter='ab';_updateRustDeskPanelsWithoutTouchingIframe();">Sổ địa chỉ (${sum.in_ab || 0})</button>
+              <button type="button" class="btn-notion ${RUSTDESK_UI_STATE.filter === 'online' ? 'primary' : ''}" style="padding:4px 9px;font-size:11px;" onclick="RUSTDESK_UI_STATE.filter='online';_updateRustDeskPanelsWithoutTouchingIframe();">Online (${sum.online || 0})</button>
+            </div>
+            <input class="filter-select" style="width:215px;padding:5px 9px;font-size:12px;" placeholder="Tìm tên máy, ID 9 số, nhân sự..." value="${esc(RUSTDESK_UI_STATE.search)}" oninput="RUSTDESK_UI_STATE.search=this.value;_renderRustDeskCardsOnly();">
+          </div>
+        </div>
+      `;
+    }
+
+    function _buildRustDeskEditFormHtml() {
+      const ed = RUSTDESK_UI_STATE.editingPeer;
+      if (!ed) return '';
+      const fleetNames = RUSTDESK_HUB_CACHE.fleet_machine_names || [];
+      return `
+        <div class="brand-voice-card" style="padding:14px 16px;border:1.5px solid rgba(56,189,248,0.45);background:#121723;gap:12px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:13.5px;color:#bae6fd;">${ed.isNew ? '➕ Thêm Máy Mới Vào Sổ Địa Chỉ RustDesk' : `✏️ Chỉnh Sửa Máy · ${esc(ed.id)}`}</strong>
+            <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="RUSTDESK_UI_STATE.editingPeer=null;_updateRustDeskPanelsWithoutTouchingIframe();">Đóng ✕</button>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;">
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px;">RustDesk ID (9 số) *</label>
+              <input id="rdForm_id" class="filter-select" style="width:100%;padding:6px 9px;font-family:ui-monospace,monospace;" placeholder="VD: 137 836 601" value="${esc(ed.id || '')}" ${ed.isNew ? '' : 'readonly'}>
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px;">Tên gợi nhớ (Alias hiển thị)</label>
+              <input id="rdForm_alias" class="filter-select" style="width:100%;padding:6px 9px;" placeholder="VD: MacBook Lễ Tân / Mac Mini Render" value="${esc(ed.alias || '')}">
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px;">Hệ điều hành</label>
+              <select id="rdForm_platform" class="filter-select" style="width:100%;padding:6px 9px;">
+                ${['Mac OS', 'Windows', 'Linux', 'iOS', 'Android'].map(pl => `<option value="${pl}" ${ed.platform === pl ? 'selected' : ''}>${pl}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px;">Nhân sự / Vị trí máy</label>
+              <input id="rdForm_staff" class="filter-select" style="width:100%;padding:6px 9px;" placeholder="VD: Quầy Thu Ngân / Content / Máy Danny" value="${esc(ed.staff_label || '')}">
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px;">Liên kết với Máy trong Đội máy Hub</label>
+              <select id="rdForm_bound" class="filter-select" style="width:100%;padding:6px 9px;">
+                <option value="">-- Tự động nhận diện --</option>
+                ${fleetNames.map(fn => `<option value="${esc(fn)}" ${ed.bound_machine_name === fn ? 'selected' : ''}>${esc(fn)}</option>`).join('')}
+              </select>
+            </div>
+            <div>
+              <label style="font-size:11px;color:var(--text-muted);display:block;margin-bottom:4px;">Thẻ phân nhóm (cách nhau dấu phẩy)</label>
+              <input id="rdForm_tags" class="filter-select" style="width:100%;padding:6px 9px;" placeholder="VD: Tiệm, Mac, Nhân viên" value="${esc((ed.tags || []).join(', '))}">
+            </div>
+          </div>
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <input id="rdForm_note" class="filter-select" style="flex:1;min-width:220px;padding:6px 9px;" placeholder="Ghi chú thêm (cấu hình máy, ca trực, lưu ý...)" value="${esc(ed.note || '')}">
+            <button type="button" class="btn-notion primary" style="padding:6px 14px;" onclick="submitRustDeskPeerForm()">
+              <i data-lucide="save" style="width:13.5px;height:13.5px;"></i> Lưu &amp; Đồng Bộ Lên Sổ Địa Chỉ Xeon
+            </button>
+          </div>
+        </div>
+      `;
+    }
+
+    function _buildRustDeskCardsHtml() {
+      if (RUSTDESK_HUB_CACHE.loading && !RUSTDESK_HUB_CACHE.loaded) {
+        return '<div class="brand-voice-card" style="padding:32px;text-align:center;color:var(--text-muted);">Đang đồng bộ Sổ địa chỉ &amp; danh sách máy từ Server Xeon...</div>';
+      }
+      if (RUSTDESK_HUB_CACHE.error && !RUSTDESK_HUB_CACHE.devices.length) {
+        return `<div class="brand-voice-card" style="padding:24px;color:#fca5a5;border-color:rgba(239,68,68,0.4);">⚠️ ${esc(RUSTDESK_HUB_CACHE.error)}</div>`;
+      }
+
+      const q = (RUSTDESK_UI_STATE.search || '').trim().toLowerCase();
+      const qDigits = q.replace(/\s+/g, '');
+      const list = (RUSTDESK_HUB_CACHE.devices || []).filter(d => {
+        if (RUSTDESK_UI_STATE.filter === 'ab' && !d.in_ab) return false;
+        if (RUSTDESK_UI_STATE.filter === 'online' && !d.online) return false;
+        if (!q) return true;
+        const hay = `${d.display_name} ${d.id} ${d.formatted_id} ${d.hostname} ${d.username} ${d.platform} ${d.staff_label || ''} ${d.note || ''} ${(d.tags || []).join(' ')} ${d.matched_fleet_machine || ''}`.toLowerCase();
+        return hay.includes(q) || (qDigits && d.id.includes(qDigits));
+      });
+
+      if (!list.length) {
+        return `
+          <div class="brand-voice-card" style="padding:32px;text-align:center;color:var(--text-dim);">
+            Chưa có máy nào khớp bộ lọc hiện tại. Bấm <strong>+ Thêm Máy Vào Sổ Địa Chỉ</strong> ở góc trên để lưu ID 9 số của máy trạm.
+          </div>
+        `;
+      }
+
+      return `
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(345px,1fr));gap:12px;">
+          ${list.map(d => {
+            const pm = _rustdeskPlatformMeta(d.platform);
+            const isAct = RUSTDESK_UI_STATE.activePeerId === d.id;
+            const hostSub = [d.username, d.hostname].filter(Boolean).join('@');
+            return `
+              <div class="brand-voice-card" style="padding:13px 15px;gap:10px;background:#131620;border:1.5px solid ${isAct ? '#38bdf8' : 'var(--border)'};box-shadow:${isAct ? '0 0 0 1px rgba(56,189,248,0.28)' : 'none'};">
+                <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+                  <div style="min-width:0;flex:1;">
+                    <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+                      <span style="font-size:10.5px;padding:2px 7px;border-radius:999px;font-weight:700;background:${pm.bg};color:${pm.color};border:1px solid ${pm.border};">
+                        ${pm.icon} ${esc(pm.label)}
+                      </span>
+                      ${d.in_ab
+                        ? '<span style="font-size:10px;padding:1.5px 6px;border-radius:4px;background:rgba(16,185,129,0.12);color:#6ee7b7;border:1px solid rgba(16,185,129,0.28);">📒 Đã lưu Sổ</span>'
+                        : `<button type="button" class="btn-notion" style="padding:1.5px 6px;font-size:10px;color:#fcd34d;border-color:rgba(245,158,11,0.35);" onclick="quickAddDiscoveredPeerToAb('${esc(d.id)}')">+ Lưu vào Sổ</button>`
+                      }
+                      ${d.staff_label ? `<span style="font-size:10.5px;padding:1.5px 7px;border-radius:4px;background:rgba(59,130,246,0.14);color:#93c5fd;">👤 ${esc(d.staff_label)}</span>` : ''}
+                    </div>
+                    <div style="font-weight:700;font-size:15px;color:var(--text);margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(d.display_name)}">
+                      ${esc(d.display_name)}
+                    </div>
+                    <div style="display:flex;align-items:center;gap:8px;margin-top:3px;font-size:11.5px;color:var(--text-muted);">
+                      <code onclick="navigator.clipboard?.writeText('${esc(d.id)}');toast('📋 Đã copy ID ${esc(d.formatted_id)}');" style="cursor:pointer;font-size:12.5px;font-weight:700;color:#7dd3fc;background:rgba(56,189,248,0.1);padding:1px 7px;border-radius:5px;" title="Bấm để copy ID">${esc(d.formatted_id)}</code>
+                      ${hostSub ? `<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(hostSub)}">${esc(hostSub)}</span>` : ''}
+                    </div>
+                  </div>
+
+                  <div style="display:flex;flex-direction:column;align-items:flex-end;gap:5px;flex-shrink:0;">
+                    <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:${d.online ? '#34d399' : 'var(--text-muted)'};">
+                      <span class="dev-dot ${d.online ? 'online' : 'offline'}"></span>
+                      ${d.online ? 'Online' : 'Sẵn sàng ID'}
+                    </span>
+                    <div style="display:flex;gap:4px;">
+                      <button type="button" class="btn-notion" style="padding:3px 6px;font-size:10.5px;" title="Đặt tên / Gắn nhân sự / Ghi chú" onclick="openRustDeskPeerEditor('${esc(d.id)}')">
+                        <i data-lucide="pencil" style="width:11.5px;height:11.5px;"></i>
+                      </button>
+                      ${d.in_ab ? `
+                        <button type="button" class="btn-notion danger" style="padding:3px 6px;font-size:10.5px;" title="Xóa khỏi Sổ địa chỉ" onclick="deleteRustDeskPeer('${esc(d.id)}')">
+                          <i data-lucide="trash-2" style="width:11.5px;height:11.5px;"></i>
+                        </button>
+                      ` : ''}
+                    </div>
+                  </div>
+                </div>
+
+                ${(d.matched_fleet_machine || d.note || (d.tags && d.tags.length)) ? `
+                  <div style="display:flex;flex-direction:column;gap:4px;background:#171b27;padding:7px 9px;border-radius:6px;border:1px solid var(--border-subtle);font-size:11px;">
+                    ${d.matched_fleet_machine ? `
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                        <span style="color:#93c5fd;">🔗 Máy Đội hình: <strong>${esc(d.matched_fleet_machine)}</strong> (${d.fleet_profiles_online || 0}/${d.fleet_profiles_total || 0} Chrome Online)</span>
+                        <button type="button" class="btn-notion" style="padding:1px 6px;font-size:10px;" onclick="selectFleetDeviceFromSidebar('${esc(d.matched_fleet_machine)}', '')">Xem Chrome ↗</button>
+                      </div>
+                    ` : ''}
+                    ${d.note ? `<div style="color:var(--text-muted);">📝 ${esc(d.note)}</div>` : ''}
+                    ${(d.tags && d.tags.length) ? `<div style="display:flex;gap:4px;flex-wrap:wrap;">${d.tags.map(t => `<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:rgba(255,255,255,0.06);color:var(--text-muted);">#${esc(t)}</span>`).join('')}</div>` : ''}
+                  </div>
+                ` : ''}
+
+                <div style="display:flex;gap:7px;margin-top:auto;padding-top:4px;">
+                  <button type="button" class="btn-notion primary" style="flex:1;justify-content:center;padding:7px 10px;font-size:12px;font-weight:600;" onclick="openRustDeskLiveSession('${esc(d.id)}')">
+                    <i data-lucide="tv" style="width:13.5px;height:13.5px;"></i>
+                    ${isAct ? 'Đang mở bên trên' : 'Điều khiển trên Hub'}
+                  </button>
+                  <a href="${esc(d.app_url)}" class="btn-notion" style="padding:7px 11px;font-size:12px;text-decoration:none;color:#6ee7b7;border-color:rgba(16,185,129,0.34);white-space:nowrap;" title="Mở bằng phần mềm RustDesk cài trên máy (60fps mượt nhất)">
+                    <i data-lucide="zap" style="width:13px;height:13px;"></i> Mở App
+                  </a>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      `;
+    }
+
+    function _renderRustDeskCardsOnly() {
+      const cm = $('rustdeskCardsMount');
+      if (cm) {
+        cm.innerHTML = _buildRustDeskCardsHtml();
+        refreshIcons();
+      }
+    }
+
+    function _updateRustDeskPanelsWithoutTouchingIframe() {
+      const tm = $('rustdeskTopBarMount');
+      const em = $('rustdeskEditFormMount');
+      const cm = $('rustdeskCardsMount');
+      if (tm) tm.innerHTML = _buildRustDeskTopBarHtml();
+      if (em) em.innerHTML = _buildRustDeskEditFormHtml();
+      if (cm) cm.innerHTML = _buildRustDeskCardsHtml();
+      if (RUSTDESK_UI_STATE.activePeerId) {
+        _syncRustDeskStageHeader();
+      }
+      refreshIcons();
+    }
+
+    function _syncRustDeskStageHeader() {
+      const sel = $('rustdeskStagePeerSelect');
+      if (!sel) return;
+      const pid = RUSTDESK_UI_STATE.activePeerId;
+      const devs = RUSTDESK_HUB_CACHE.devices || [];
+      sel.innerHTML = `
+        <option value="__blank__" ${pid === '__blank__' ? 'selected' : ''}>-- Nhập ID bất kỳ trên WebClient --</option>
+        ${devs.map(d => `<option value="${esc(d.id)}" ${pid === d.id ? 'selected' : ''}>${esc(d.display_name)} (${esc(d.formatted_id)})</option>`).join('')}
+      `;
+    }
+
+    function _mountOrSwitchRustDeskIframe(peerId, scrollIntoView = true) {
+      const stageMount = $('rustdeskLiveStageMount');
+      if (!stageMount) return;
+      if (!peerId) {
+        stageMount.innerHTML = '';
+        return;
+      }
+      const cleanId = peerId === '__blank__' ? '' : String(peerId).replace(/\s+/g, '');
+      const dev = (RUSTDESK_HUB_CACHE.devices || []).find(x => x.id === cleanId);
+      const iframeUrl = cleanId
+        ? `/ext-tool/rustdesk/webclient/?peer_id=${encodeURIComponent(cleanId)}&_t=${Date.now()}#/?id=${encodeURIComponent(cleanId)}`
+        : `/ext-tool/rustdesk/webclient/?_t=${Date.now()}`;
+      const titleTxt = dev
+        ? `${dev.display_name} · ${dev.formatted_id}`
+        : (cleanId ? `Máy ${cleanId}` : 'RustDesk WebClient Trực Tuyến');
+
+      stageMount.innerHTML = `
+        <div id="rustdeskStageCard" class="brand-voice-card" style="padding:10px 12px;gap:8px;background:#0d1018;border:1.5px solid rgba(56,189,248,0.5);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span style="display:inline-flex;align-items:center;gap:6px;font-weight:700;font-size:13.5px;color:#bae6fd;">
+                <span style="width:8px;height:8px;border-radius:50%;background:#38bdf8;box-shadow:0 0 8px #38bdf8;"></span>
+                🖥️ ${esc(titleTxt)}
+              </span>
+              <select id="rustdeskStagePeerSelect" class="filter-select" style="padding:4px 8px;font-size:11.5px;min-width:220px;" onchange="openRustDeskLiveSession(this.value)"></select>
+              ${cleanId ? `
+                <button type="button" class="btn-notion" style="padding:4px 8px;font-size:11px;color:#7dd3fc;" onclick="navigator.clipboard?.writeText('${esc(cleanId)}');toast('📋 Đã copy ID ${esc(cleanId)}');">
+                  Copy ID
+                </button>
+              ` : ''}
+            </div>
+
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span style="font-size:11px;color:var(--text-dim);">Đã tự đăng nhập Sổ địa chỉ · Bấm nút mũi tên ➔ bên cạnh ID trong khung dưới để vào máy</span>
+              ${cleanId ? `
+                <a href="rustdesk://connection/new/${encodeURIComponent(cleanId)}" class="btn-notion" style="padding:4px 9px;font-size:11px;text-decoration:none;color:#6ee7b7;">
+                  ⚡ Mở bằng App 60fps
+                </a>
+              ` : ''}
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="reloadRustDeskIframe()" title="Tải lại khung điều khiển">
+                <i data-lucide="rotate-cw" style="width:12px;height:12px;"></i> Tải lại
+              </button>
+              <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="fullscreenRustDeskStage()" title="Phóng toàn màn hình khung điều khiển">
+                <i data-lucide="maximize-2" style="width:12px;height:12px;"></i> Toàn màn hình
+              </button>
+              <a href="${esc(iframeUrl)}" target="_blank" class="btn-notion" style="padding:4px 9px;font-size:11px;text-decoration:none;" title="Mở sang 1 tab trình duyệt riêng">
+                Tab riêng ↗
+              </a>
+              <button type="button" class="btn-notion danger" style="padding:4px 9px;font-size:11px;" onclick="closeRustDeskLiveSession()">
+                Đóng ✕
+              </button>
+            </div>
+          </div>
+
+          <iframe
+            id="rustdeskWebClientFrame"
+            src="${esc(iframeUrl)}"
+            allow="clipboard-read; clipboard-write; fullscreen; autoplay"
+            style="width:100%;height:calc(100vh - 215px);min-height:600px;border:1px solid var(--border);border-radius:8px;background:#090b10;"
+          ></iframe>
+        </div>
+      `;
+      _syncRustDeskStageHeader();
+      refreshIcons();
+      if (scrollIntoView) {
+        $('rustdeskStageCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }
+
+    window.openRustDeskLiveSession = peerId => {
+      if (!peerId) return closeRustDeskLiveSession();
+      RUSTDESK_UI_STATE.activePeerId = peerId;
+      _mountOrSwitchRustDeskIframe(peerId, true);
+      _renderRustDeskCardsOnly();
+    };
+
+    window.closeRustDeskLiveSession = () => {
+      RUSTDESK_UI_STATE.activePeerId = '';
+      const stageMount = $('rustdeskLiveStageMount');
+      if (stageMount) stageMount.innerHTML = '';
+      _renderRustDeskCardsOnly();
+    };
+
+    window.reloadRustDeskIframe = () => {
+      if (RUSTDESK_UI_STATE.activePeerId) {
+        _mountOrSwitchRustDeskIframe(RUSTDESK_UI_STATE.activePeerId, false);
+      }
+    };
+
+    window.fullscreenRustDeskStage = () => {
+      const el = $('rustdeskWebClientFrame') || $('rustdeskStageCard');
+      if (el && el.requestFullscreen) el.requestFullscreen();
+    };
+
+    window.copyRustDeskImportConfig = () => {
+      const str = RUSTDESK_HUB_CACHE.server?.import_config_string || '';
+      if (!str) return toast('Chưa tải được chuỗi cấu hình từ Server Xeon');
+      navigator.clipboard?.writeText(str);
+      toast('✅ Đã copy chuỗi Import Server Config (khaihoanrd.duckdns.org)!');
+    };
+
+    window.openRustDeskPeerEditor = peerId => {
+      const cleanId = String(peerId || '').replace(/\s+/g, '');
+      const existing = cleanId ? (RUSTDESK_HUB_CACHE.devices || []).find(x => x.id === cleanId) : null;
+      RUSTDESK_UI_STATE.editingPeer = existing
+        ? { ...existing, isNew: false }
+        : { isNew: true, id: '', alias: '', platform: 'Mac OS', staff_label: '', bound_machine_name: '', tags: [], note: '' };
+      _updateRustDeskPanelsWithoutTouchingIframe();
+      setTimeout(() => $(cleanId ? 'rdForm_alias' : 'rdForm_id')?.focus(), 40);
+    };
+
+    window.quickAddDiscoveredPeerToAb = async peerId => {
+      const dev = (RUSTDESK_HUB_CACHE.devices || []).find(x => x.id === peerId);
+      if (!dev) return;
+      try {
+        const res = await req('/api/rustdesk/peers/save', {
+          method: 'POST',
+          body: JSON.stringify({
+            id: dev.id,
+            alias: dev.alias || dev.hostname || `Máy ${dev.formatted_id}`,
+            hostname: dev.hostname || '',
+            username: dev.username || '',
+            platform: dev.platform || 'Windows',
+            tags: dev.tags || [],
+            staff_label: dev.staff_label || '',
+            note: dev.note || '',
+            bound_machine_name: dev.bound_machine_name || dev.matched_fleet_machine || '',
+          }),
+        });
+        RUSTDESK_HUB_CACHE.devices = res.devices || [];
+        RUSTDESK_HUB_CACHE.summary = res.summary || RUSTDESK_HUB_CACHE.summary;
+        toast(`✅ Đã lưu ${dev.formatted_id} vào Sổ địa chỉ (tự đồng bộ sang App & iPhone)!`);
+        _updateRustDeskPanelsWithoutTouchingIframe();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+
+    window.submitRustDeskPeerForm = async () => {
+      const idVal = ($('rdForm_id')?.value || '').replace(/\s+/g, '').trim();
+      if (!idVal) return toast('Vui lòng nhập RustDesk ID (9 chữ số)!');
+      const payload = {
+        id: idVal,
+        alias: ($('rdForm_alias')?.value || '').trim(),
+        platform: $('rdForm_platform')?.value || 'Mac OS',
+        staff_label: ($('rdForm_staff')?.value || '').trim(),
+        bound_machine_name: $('rdForm_bound')?.value || '',
+        tags: ($('rdForm_tags')?.value || '').split(',').map(s => s.trim()).filter(Boolean),
+        note: ($('rdForm_note')?.value || '').trim(),
+      };
+      const prev = (RUSTDESK_HUB_CACHE.devices || []).find(x => x.id === idVal);
+      if (prev) {
+        payload.hostname = prev.hostname || '';
+        payload.username = prev.username || '';
+      }
+      try {
+        const res = await req('/api/rustdesk/peers/save', {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        });
+        RUSTDESK_UI_STATE.editingPeer = null;
+        RUSTDESK_HUB_CACHE.devices = res.devices || [];
+        RUSTDESK_HUB_CACHE.summary = res.summary || RUSTDESK_HUB_CACHE.summary;
+        toast('✅ Đã lưu máy vào Sổ địa chỉ Xeon (đồng bộ sang cả App & iPhone)!');
+        _updateRustDeskPanelsWithoutTouchingIframe();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
+
+    window.deleteRustDeskPeer = async peerId => {
+      const dev = (RUSTDESK_HUB_CACHE.devices || []).find(x => x.id === peerId);
+      if (!confirm(`Xóa máy "${dev?.display_name || peerId}" khỏi Sổ địa chỉ RustDesk?`)) return;
+      try {
+        const res = await req('/api/rustdesk/peers/delete', {
+          method: 'POST',
+          body: JSON.stringify({ id: peerId }),
+        });
+        RUSTDESK_HUB_CACHE.devices = res.devices || [];
+        RUSTDESK_HUB_CACHE.summary = res.summary || RUSTDESK_HUB_CACHE.summary;
+        toast('🗑️ Đã xóa khỏi Sổ địa chỉ RustDesk');
+        _updateRustDeskPanelsWithoutTouchingIframe();
+      } catch (e) {
+        toast(e.message, 'error');
+      }
+    };
 
     window.bindDeviceToShop = async (deviceId, profileId) => {
       try {
@@ -13539,7 +14134,7 @@ QUY TRÌNH VẬN HÀNH TRONG KHUNG CHAT NÀY:
         if (typeof promptAddShop === 'function') promptAddShop();
         return;
       }
-      const nonShopPages = ['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'];
+      const nonShopPages = ['home', 'analytics_overview', 'it_home', 'fleet', 'routing_hub', 'rustdesk_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users', 'shopee'];
       const ctxProfId = presetProfId || (!nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : '');
       const prof = profiles.find(p => p.id === ctxProfId);
       if (!prof) {
@@ -14191,7 +14786,7 @@ QUY TRÌNH VẬN HÀNH TRONG KHUNG CHAT NÀY:
     window.createNewPostForDate = dStr => createNewPostDoc(dStr);
 
     window.batchApproveCurrentView = async () => {
-      const nonShopPages = ['home', 'it_home', 'fleet', 'routing_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
+      const nonShopPages = ['home', 'it_home', 'fleet', 'routing_hub', 'rustdesk_hub', 'studio', 'all', 'review', 'approved', 'trash', 'operation', 'dev', 'private_notes', 'admin_users'];
       const targetProf = !nonShopPages.includes(CURRENT_PAGE) ? CURRENT_PAGE : '';
       const promptMsg = targetProf 
         ? `Phê duyệt toàn bộ bài đang chờ duyệt của tiệm này?`

@@ -337,6 +337,11 @@ function _buildTopItNavigation(activeKey, allTasks, allUpdates, allRepos, allDbs
       </div>
 
       <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
+        ${(typeof CURRENT_USER !== 'undefined' && CURRENT_USER?.role === 'admin') ? `
+          <button type="button" class="btn-notion" style="border-color:rgba(56,189,248,0.45);background:rgba(14,165,233,0.1);color:#bae6fd;" onclick="selectWorkspaceView('rustdesk_hub')" title="Điều khiển từ xa MacBook, Mac Mini &amp; các máy trạm ngay trên trình duyệt Hub">
+            <i data-lucide="cast" style="width:13px;height:13px;color:#38bdf8;"></i> Remote RustDesk
+          </button>
+        ` : ''}
         ${rightActionsHtml}
       </div>
     </div>

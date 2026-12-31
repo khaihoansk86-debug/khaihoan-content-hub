@@ -33,6 +33,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
+from starlette.websockets import WebSocket, WebSocketDisconnect
 
 _CURRENT_MCP_USER: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("current_mcp_user", default=None)
 
@@ -3202,7 +3203,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "19.8"
+UI_BUILD_VERSION = "19.9"
 
 
 async def api_auth_login(request):
@@ -9820,6 +9821,889 @@ async def api_proxy_ads_tool(request):
 
 
 # ---------------------------------------------------------------------------
+# RustDesk Fleet Management, Address Book Sync & HTTPS/WSS WebClient Proxy
+# ---------------------------------------------------------------------------
+
+_RUSTDESK_TOKEN_CACHE: dict[str, Any] = {"token": "", "base": "", "expires_at": 0.0}
+_RUSTDESK_DEFAULT_PUBLIC_HOST = "khaihoanrd.duckdns.org"
+_RUSTDESK_DEFAULT_KEY = "HwZCtj5tqZMeAoVN0G3yezcIS8MLOoOMdttXRwNQueo="
+
+
+def _require_rustdesk_admin(request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+    user, err = _require_user(request)
+    if err:
+        return None, err
+    if (user or {}).get("role") != "admin":
+        return None, JSONResponse({"error": "Chỉ tài khoản Admin mới có quyền quản lý và điều khiển từ xa RustDesk."}, status_code=403)
+    return user, None
+
+
+def _get_rustdesk_api_bases() -> list[str]:
+    env_u = os.environ.get("RUSTDESK_API_UPSTREAM", "").strip().rstrip("/")
+    return list(dict.fromkeys([
+        b for b in (
+            env_u,
+            "http://host.docker.internal:21114",
+            "http://192.168.1.140:21114",
+            "http://127.0.0.1:21114",
+        ) if b
+    ]))
+
+
+def _probe_tcp_ms(host: str, port: int, timeout: float = 1.0) -> tuple[bool, float]:
+    t0 = time.perf_counter()
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True, round((time.perf_counter() - t0) * 1000.0, 1)
+    except Exception:
+        return False, 0.0
+
+
+def _resolve_rustdesk_ws_upstream(channel: str) -> tuple[str, int]:
+    """Resolve raw TCP/WebSocket upstream for hbbs ('id' -> :21128 / :21118) or hbbr ('relay' -> :21119)."""
+    if channel == "id":
+        env_ws = os.environ.get("RUSTDESK_HBBS_WS_UPSTREAM", "").strip()
+        candidates = [
+            ("host.docker.internal", 21128),
+            ("192.168.1.140", 21128),
+            ("127.0.0.1", 21128),
+            ("hbbs", 21118),
+        ]
+    else:
+        env_ws = os.environ.get("RUSTDESK_HBBR_WS_UPSTREAM", "").strip()
+        candidates = [
+            ("host.docker.internal", 21119),
+            ("192.168.1.140", 21119),
+            ("127.0.0.1", 21119),
+            ("hbbr", 21119),
+        ]
+    if env_ws and ":" in env_ws:
+        hp = env_ws.replace("ws://", "").replace("wss://", "").split("/")[0]
+        h, p_str = hp.rsplit(":", 1)
+        if p_str.isdigit():
+            candidates.insert(0, (h, int(p_str)))
+    for h, p in candidates:
+        ok, _ = _probe_tcp_ms(h, p, timeout=0.8)
+        if ok:
+            return h, p
+    return candidates[0]
+
+
+def _rustdesk_build_import_string(id_server: str, relay_server: str, api_server: str, key: str) -> str:
+    payload = json.dumps(
+        {"host": id_server, "relay": relay_server, "api": api_server, "key": key},
+        separators=(",", ":"),
+    ).encode("utf-8")
+    b64 = base64.b64encode(payload).decode("ascii")
+    return b64[::-1]
+
+
+def _rustdesk_format_id(raw_id: str) -> str:
+    digits = re.sub(r"\s+", "", str(raw_id or ""))
+    if len(digits) == 9 and digits.isdigit():
+        return f"{digits[:3]} {digits[3:6]} {digits[6:]}"
+    return str(raw_id or "").strip()
+
+
+def _rustdesk_load_hub_meta() -> dict[str, dict[str, Any]]:
+    try:
+        with hub.get_db() as db:
+            row = db.execute("SELECT value_json FROM remote_kv_config WHERE key='rustdesk_hub_meta'").fetchone()
+            if row and row["value_json"]:
+                parsed = json.loads(row["value_json"])
+                if isinstance(parsed, dict):
+                    return parsed
+    except Exception:
+        pass
+    return {}
+
+
+def _rustdesk_save_hub_meta(meta: dict[str, dict[str, Any]]) -> None:
+    now_iso = hub.now_iso() if hasattr(hub, "now_iso") else time.strftime("%Y-%m-%dT%H:%M:%S")
+    raw = json.dumps(meta, ensure_ascii=False)
+    with hub.get_db() as db:
+        db.execute(
+            """
+            INSERT INTO remote_kv_config (key, value_json, updated_at)
+            VALUES ('rustdesk_hub_meta', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at
+            """,
+            (raw, now_iso),
+        )
+        db.commit()
+
+
+def _rustdesk_api_get_session(force_refresh: bool = False) -> tuple[str, str]:
+    """Return (active_api_base, bearer_token) for Xeon rustdesk-api."""
+    import urllib.request
+
+    now = time.time()
+    if (
+        not force_refresh
+        and _RUSTDESK_TOKEN_CACHE.get("token")
+        and _RUSTDESK_TOKEN_CACHE.get("base")
+        and float(_RUSTDESK_TOKEN_CACHE.get("expires_at") or 0) > now
+    ):
+        return str(_RUSTDESK_TOKEN_CACHE["base"]), str(_RUSTDESK_TOKEN_CACHE["token"])
+
+    rd_user = os.environ.get("RUSTDESK_API_USER", "admin").strip() or "admin"
+    rd_pass = os.environ.get("RUSTDESK_API_PASS", "KhaiHoan@2026!").strip() or "KhaiHoan@2026!"
+    login_payload = json.dumps({
+        "username": rd_user,
+        "password": rd_pass,
+        "id": "khaihoan-ops-hub",
+        "uuid": "khaihoan-ops-hub-server",
+    }).encode("utf-8")
+
+    last_err: Exception | None = None
+    for base in _get_rustdesk_api_bases():
+        parsed = urllib.parse.urlparse(base)
+        host = parsed.hostname or ""
+        port = parsed.port or 21114
+        ok, _ = _probe_tcp_ms(host, port, timeout=0.9)
+        if not ok:
+            continue
+        req = urllib.request.Request(
+            f"{base}/api/login",
+            data=login_payload,
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode("utf-8", errors="replace"))
+                tok = str(data.get("access_token") or (data.get("data") or {}).get("access_token") or "").strip()
+                if tok:
+                    _RUSTDESK_TOKEN_CACHE["base"] = base
+                    _RUSTDESK_TOKEN_CACHE["token"] = tok
+                    _RUSTDESK_TOKEN_CACHE["expires_at"] = now + 1800.0
+                    return base, tok
+        except Exception as exc:
+            last_err = exc
+            continue
+    raise ConnectionError(f"Không kết nối hoặc đăng nhập được RustDesk API (:21114): {last_err}")
+
+
+def _rustdesk_api_json(path: str, method: str = "GET", payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    import urllib.error
+    import urllib.request
+
+    for attempt in range(2):
+        base, tok = _rustdesk_api_get_session(force_refresh=(attempt > 0))
+        body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8") if payload is not None else None
+        headers = {"Authorization": f"Bearer {tok}", "Accept": "application/json"}
+        if body_bytes is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(f"{base}{path}", data=body_bytes, headers=headers, method=method.upper())
+        try:
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                raw = resp.read().decode("utf-8", errors="replace").strip()
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as he:
+            if he.code == 401 and attempt == 0:
+                continue
+            err_txt = he.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"RustDesk API {method} {path} HTTP {he.code}: {err_txt}") from he
+    return {}
+
+
+def _parse_rustdesk_peer_info_str(info_str: str) -> dict[str, str]:
+    """Parse lejianwen peer info format like '@{device_name=desktop-adnlma9; os=windows / ...; username=Admin}'."""
+    s = str(info_str or "").strip()
+    if s.startswith("@{") and s.endswith("}"):
+        s = s[2:-1]
+    out: dict[str, str] = {}
+    for part in s.split(";"):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            out[k.strip()] = v.strip()
+    return out
+
+
+def _normalize_platform_label(raw_plat: str) -> str:
+    low = str(raw_plat or "").lower()
+    if "mac" in low or "darwin" in low or "osx" in low:
+        return "Mac OS"
+    if "win" in low:
+        return "Windows"
+    if "linux" in low or "ubuntu" in low or "debian" in low:
+        return "Linux"
+    if "ios" in low or "iphone" in low or "ipad" in low:
+        return "iOS"
+    if "android" in low:
+        return "Android"
+    return str(raw_plat or "Desktop").strip() or "Desktop"
+
+
+def _collect_rustdesk_overview_sync() -> dict[str, Any]:
+    base, tok = _rustdesk_api_get_session(force_refresh=False)
+    parsed_api = urllib.parse.urlparse(base)
+    probe_host = parsed_api.hostname or "192.168.1.140"
+
+    api_ok, api_ms = _probe_tcp_ms(probe_host, 21114, 0.9)
+    hbbs_ok, hbbs_ms = _probe_tcp_ms(probe_host, 21116, 0.9)
+    hbbr_ok, hbbr_ms = _probe_tcp_ms(probe_host, 21117, 0.9)
+    ws_id_host, ws_id_port = _resolve_rustdesk_ws_upstream("id")
+    ws_id_ok, ws_id_ms = _probe_tcp_ms(ws_id_host, ws_id_port, 0.9)
+    ws_rl_host, ws_rl_port = _resolve_rustdesk_ws_upstream("relay")
+    ws_rl_ok, ws_rl_ms = _probe_tcp_ms(ws_rl_host, ws_rl_port, 0.9)
+
+    srv_cfg_resp = _rustdesk_api_json("/api/server-config", method="POST", payload={})
+    srv_data = srv_cfg_resp.get("data") if isinstance(srv_cfg_resp.get("data"), dict) else {}
+    pub_host = os.environ.get("RUSTDESK_PUBLIC_HOST", _RUSTDESK_DEFAULT_PUBLIC_HOST).strip() or _RUSTDESK_DEFAULT_PUBLIC_HOST
+    id_server = str(srv_data.get("id_server") or f"{pub_host}:21116").strip()
+    host_only = id_server.split(":")[0] if ":" in id_server else pub_host
+    relay_server = f"{host_only}:21117"
+    api_server_public = f"http://{host_only}:21114"
+    key = str(srv_data.get("key") or _RUSTDESK_DEFAULT_KEY).strip()
+    import_str = _rustdesk_build_import_string(id_server, relay_server, api_server_public, key)
+
+    ab_resp = _rustdesk_api_json("/api/ab", method="GET")
+    ab_raw_str = ab_resp.get("data") if isinstance(ab_resp.get("data"), str) else "{}"
+    try:
+        ab_parsed = json.loads(ab_raw_str) if ab_raw_str else {}
+    except Exception:
+        ab_parsed = {}
+    ab_peers: list[dict[str, Any]] = ab_parsed.get("peers") if isinstance(ab_parsed.get("peers"), list) else []
+
+    reg_resp = _rustdesk_api_json("/api/peers?current=1&pageSize=200", method="GET")
+    reg_list: list[dict[str, Any]] = reg_resp.get("data") if isinstance(reg_resp.get("data"), list) else []
+
+    hub_meta = _rustdesk_load_hub_meta()
+    fleet_devs = hub.list_devices() if hasattr(hub, "list_devices") else []
+
+    merged: dict[str, dict[str, Any]] = {}
+
+    for p in ab_peers:
+        pid = re.sub(r"\s+", "", str(p.get("id") or "")).strip()
+        if not pid:
+            continue
+        meta = hub_meta.get(pid) or {}
+        merged[pid] = {
+            "id": pid,
+            "formatted_id": _rustdesk_format_id(pid),
+            "in_ab": True,
+            "alias": str(p.get("alias") or meta.get("alias") or "").strip(),
+            "hostname": str(p.get("hostname") or "").strip(),
+            "username": str(p.get("username") or "").strip(),
+            "platform": _normalize_platform_label(str(p.get("platform") or "")),
+            "tags": [str(t) for t in (p.get("tags") or []) if str(t).strip()],
+            "online": bool(p.get("online")),
+            "staff_label": str(meta.get("staff_label") or "").strip(),
+            "note": str(meta.get("note") or "").strip(),
+            "bound_machine_name": str(meta.get("bound_machine_name") or "").strip(),
+            "updated_at": str(p.get("updated_at") or p.get("created_at") or ""),
+        }
+
+    for rp in reg_list:
+        pid = re.sub(r"\s+", "", str(rp.get("id") or "")).strip()
+        if not pid:
+            continue
+        pinfo = _parse_rustdesk_peer_info_str(str(rp.get("info") or ""))
+        is_online = int(rp.get("status") or 0) == 1
+        meta = hub_meta.get(pid) or {}
+        if pid in merged:
+            item = merged[pid]
+            if is_online:
+                item["online"] = True
+            if not item["hostname"] and pinfo.get("device_name"):
+                item["hostname"] = pinfo["device_name"]
+            if not item["username"] and pinfo.get("username"):
+                item["username"] = pinfo["username"]
+            if item["platform"] == "Desktop" and pinfo.get("os"):
+                item["platform"] = _normalize_platform_label(pinfo["os"])
+            if not item["note"] and rp.get("note"):
+                item["note"] = str(rp.get("note") or "").strip()
+        else:
+            merged[pid] = {
+                "id": pid,
+                "formatted_id": _rustdesk_format_id(pid),
+                "in_ab": False,
+                "alias": str(meta.get("alias") or "").strip(),
+                "hostname": str(pinfo.get("device_name") or "").strip(),
+                "username": str(pinfo.get("username") or "").strip(),
+                "platform": _normalize_platform_label(pinfo.get("os") or ""),
+                "tags": [],
+                "online": is_online,
+                "staff_label": str(meta.get("staff_label") or "").strip(),
+                "note": str(meta.get("note") or rp.get("note") or "").strip(),
+                "bound_machine_name": str(meta.get("bound_machine_name") or "").strip(),
+                "updated_at": "",
+            }
+
+    # Auto-match Hub Fleet machines (Chrome Extension devices) by bound_machine_name or hostname
+    fleet_by_machine: dict[str, list[dict[str, Any]]] = {}
+    for fd in fleet_devs:
+        mname = str(fd.get("machine_name") or (fd.get("machine_label") or "").split("·")[0] or "").strip()
+        if mname:
+            fleet_by_machine.setdefault(mname, []).append(fd)
+
+    devices_out: list[dict[str, Any]] = []
+    for pid, item in merged.items():
+        matched_machine = item["bound_machine_name"]
+        if not matched_machine:
+            cand_names = [item["alias"].lower(), item["hostname"].lower(), item["hostname"].split(".")[0].lower()]
+            for fm_name in fleet_by_machine:
+                fl = fm_name.lower()
+                if any(c and (c == fl or c in fl or fl in c) for c in cand_names):
+                    matched_machine = fm_name
+                    break
+        f_list = fleet_by_machine.get(matched_machine) or []
+        fleet_online = sum(1 for x in f_list if x.get("is_online"))
+        display_name = item["alias"] or item["hostname"] or f"Máy {item['formatted_id']}"
+        item["display_name"] = display_name
+        item["matched_fleet_machine"] = matched_machine
+        item["fleet_profiles_total"] = len(f_list)
+        item["fleet_profiles_online"] = fleet_online
+        item["webclient_url"] = f"/ext-tool/rustdesk/webclient/?peer_id={urllib.parse.quote(pid)}#/?id={urllib.parse.quote(pid)}"
+        item["app_url"] = f"rustdesk://connection/new/{urllib.parse.quote(pid)}"
+        devices_out.append(item)
+
+    devices_out.sort(key=lambda d: (not d["in_ab"], not d["online"], d["display_name"].lower()))
+
+    return {
+        "ok": True,
+        "server": {
+            "id_server": id_server,
+            "relay_server": relay_server,
+            "api_server": api_server_public,
+            "key": key,
+            "import_config_string": import_str,
+            "webclient_root_url": "/ext-tool/rustdesk/webclient/",
+            "health": {
+                "api_21114": {"ok": api_ok, "latency_ms": api_ms},
+                "hbbs_21116": {"ok": hbbs_ok, "latency_ms": hbbs_ms},
+                "hbbr_21117": {"ok": hbbr_ok, "latency_ms": hbbr_ms},
+                "ws_id_21128": {"ok": ws_id_ok, "latency_ms": ws_id_ms, "upstream": f"{ws_id_host}:{ws_id_port}"},
+                "ws_relay_21119": {"ok": ws_rl_ok, "latency_ms": ws_rl_ms, "upstream": f"{ws_rl_host}:{ws_rl_port}"},
+                "all_ready": bool(api_ok and hbbs_ok and hbbr_ok and ws_id_ok and ws_rl_ok),
+            },
+        },
+        "summary": {
+            "total": len(devices_out),
+            "in_ab": sum(1 for d in devices_out if d["in_ab"]),
+            "online": sum(1 for d in devices_out if d["online"]),
+        },
+        "fleet_machine_names": sorted(fleet_by_machine.keys()),
+        "devices": devices_out,
+        "token_ready": bool(tok),
+    }
+
+
+async def api_rustdesk_overview(request):
+    _, err = _require_rustdesk_admin(request)
+    if err:
+        return err
+    try:
+        data = await asyncio.to_thread(_collect_rustdesk_overview_sync)
+        return JSONResponse(data)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+
+def _save_rustdesk_peer_sync(body: dict[str, Any]) -> dict[str, Any]:
+    pid = re.sub(r"\s+", "", str(body.get("id") or "")).strip()
+    if not pid:
+        raise ValueError("Vui lòng nhập RustDesk ID (ví dụ: 137836601).")
+
+    alias = str(body.get("alias") or "").strip()
+    hostname = str(body.get("hostname") or "").strip()
+    username = str(body.get("username") or "").strip()
+    platform = _normalize_platform_label(str(body.get("platform") or "Mac OS"))
+    raw_tags = body.get("tags")
+    if isinstance(raw_tags, list):
+        tags = [str(t).strip() for t in raw_tags if str(t).strip()]
+    elif isinstance(raw_tags, str):
+        tags = [t.strip() for t in raw_tags.split(",") if t.strip()]
+    else:
+        tags = []
+    staff_label = str(body.get("staff_label") or "").strip()
+    note = str(body.get("note") or "").strip()
+    bound_machine_name = str(body.get("bound_machine_name") or "").strip()
+
+    ab_resp = _rustdesk_api_json("/api/ab", method="GET")
+    ab_raw_str = ab_resp.get("data") if isinstance(ab_resp.get("data"), str) else "{}"
+    try:
+        ab_parsed = json.loads(ab_raw_str) if ab_raw_str else {}
+    except Exception:
+        ab_parsed = {}
+    peers: list[dict[str, Any]] = ab_parsed.get("peers") if isinstance(ab_parsed.get("peers"), list) else []
+    tag_colors = ab_parsed.get("tag_colors") if "tag_colors" in ab_parsed else "{}"
+    all_tags = list(dict.fromkeys([*(ab_parsed.get("tags") or []), *tags]))
+
+    found = False
+    for p in peers:
+        cur_id = re.sub(r"\s+", "", str(p.get("id") or "")).strip()
+        if cur_id == pid:
+            p["alias"] = alias
+            if hostname:
+                p["hostname"] = hostname
+            if username:
+                p["username"] = username
+            if platform:
+                p["platform"] = platform
+            p["tags"] = tags
+            found = True
+            break
+
+    if not found:
+        peers.append({
+            "id": pid,
+            "alias": alias,
+            "hostname": hostname,
+            "username": username,
+            "platform": platform,
+            "tags": tags,
+            "hash": "",
+            "password": "",
+            "forceAlwaysRelay": False,
+            "rdpPort": "",
+            "rdpUsername": "",
+            "loginName": "",
+            "sameServer": True,
+        })
+
+    new_ab_str = json.dumps({"peers": peers, "tags": all_tags, "tag_colors": tag_colors}, ensure_ascii=False)
+    _rustdesk_api_json("/api/ab", method="POST", payload={"data": new_ab_str})
+
+    meta = _rustdesk_load_hub_meta()
+    meta[pid] = {
+        "alias": alias,
+        "staff_label": staff_label,
+        "note": note,
+        "bound_machine_name": bound_machine_name,
+    }
+    _rustdesk_save_hub_meta(meta)
+    return _collect_rustdesk_overview_sync()
+
+
+async def api_rustdesk_peer_save(request):
+    user, err = _require_rustdesk_admin(request)
+    if err:
+        return err
+    try:
+        body = await request.json()
+        res = await asyncio.to_thread(_save_rustdesk_peer_sync, body if isinstance(body, dict) else {})
+        hub.log_activity(user.get("display_name") or "admin", "rustdesk_peer_save", "rustdesk", str(body.get("id") or ""), f"Cập nhật máy RustDesk {body.get('alias') or body.get('id')}", user_id=user.get("id", ""))
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+def _delete_rustdesk_peer_sync(pid_raw: str) -> dict[str, Any]:
+    pid = re.sub(r"\s+", "", str(pid_raw or "")).strip()
+    if not pid:
+        raise ValueError("Thiếu ID máy cần xóa khỏi Sổ địa chỉ.")
+    ab_resp = _rustdesk_api_json("/api/ab", method="GET")
+    ab_raw_str = ab_resp.get("data") if isinstance(ab_resp.get("data"), str) else "{}"
+    try:
+        ab_parsed = json.loads(ab_raw_str) if ab_raw_str else {}
+    except Exception:
+        ab_parsed = {}
+    peers = [
+        p for p in (ab_parsed.get("peers") or [])
+        if re.sub(r"\s+", "", str(p.get("id") or "")).strip() != pid
+    ]
+    ab_parsed["peers"] = peers
+    _rustdesk_api_json("/api/ab", method="POST", payload={"data": json.dumps(ab_parsed, ensure_ascii=False)})
+
+    meta = _rustdesk_load_hub_meta()
+    if pid in meta:
+        meta.pop(pid, None)
+        _rustdesk_save_hub_meta(meta)
+    return _collect_rustdesk_overview_sync()
+
+
+async def api_rustdesk_peer_delete(request):
+    user, err = _require_rustdesk_admin(request)
+    if err:
+        return err
+    try:
+        body = await request.json() if await request.body() else {}
+        pid = str(body.get("id") or request.query_params.get("id") or "")
+        res = await asyncio.to_thread(_delete_rustdesk_peer_sync, pid)
+        hub.log_activity(user.get("display_name") or "admin", "rustdesk_peer_delete", "rustdesk", pid, f"Xóa máy {pid} khỏi Sổ địa chỉ RustDesk", user_id=user.get("id", ""))
+        return JSONResponse(res)
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+def _build_rustdesk_webclient_bridge_script(preset_peer_id: str = "") -> str:
+    """Intercept WebClient WebSockets (:21118/:21119 -> same-origin /ext-tool/rustdesk-ws/id|relay) & /api/* calls."""
+    safe_peer = re.sub(r"[^0-9]", "", str(preset_peer_id or ""))
+    return (
+        "<script>(function(){"
+        "var P='/ext-tool/rustdesk';"
+        "var apiOrigin=location.origin+P;"
+        "localStorage.setItem('api-server',apiOrigin);"
+        "localStorage.setItem('wc-api-server',apiOrigin);"
+        + (f"localStorage.setItem('remote-id','{safe_peer}');localStorage.setItem('wc-remote-id','{safe_peer}');" if safe_peer else "")
+        + "function rwHttp(u){"
+        "if(typeof u!=='string')return u;"
+        "if(u.startsWith('/api/'))return P+u;"
+        "if(u.startsWith('http://')&&location.protocol==='https:'&&u.indexOf(':21114/api/')>0){"
+        "return apiOrigin+u.substring(u.indexOf('/api/'));"
+        "}"
+        "return u;"
+        "}"
+        "var wsProto=location.protocol==='https:'?'wss://':'ws://';"
+        "var wsBase=wsProto+location.host+'/ext-tool/rustdesk-ws';"
+        "function rwWs(u){"
+        "var s=String(u||'');"
+        "if(s.indexOf('/ext-tool/rustdesk-ws/')>=0)return s;"
+        "if(s.indexOf('.rustdesk.com')>=0)return s;"
+        "if(/:21118(\\/|$|\\?)/.test(s)||/:21128(\\/|$|\\?)/.test(s))return wsBase+'/id';"
+        "if(/:21119(\\/|$|\\?)/.test(s))return wsBase+'/relay';"
+        "return s;"
+        "}"
+        "var OrigWS=window.WebSocket;"
+        "if(OrigWS){"
+        "function HubRustDeskWS(url,protocols){"
+        "var target=rwWs(url);"
+        "return protocols!==undefined?new OrigWS(target,protocols):new OrigWS(target);"
+        "}"
+        "HubRustDeskWS.prototype=OrigWS.prototype;"
+        "HubRustDeskWS.CONNECTING=OrigWS.CONNECTING;"
+        "HubRustDeskWS.OPEN=OrigWS.OPEN;"
+        "HubRustDeskWS.CLOSING=OrigWS.CLOSING;"
+        "HubRustDeskWS.CLOSED=OrigWS.CLOSED;"
+        "window.WebSocket=HubRustDeskWS;"
+        "}"
+        "var _f=window.fetch;"
+        "if(_f)window.fetch=function(i,init){"
+        "if(typeof i==='string')i=rwHttp(i);"
+        "else if(i&&typeof Request!=='undefined'&&i instanceof Request&&i.url){"
+        "var nu=rwHttp(i.url);if(nu!==i.url)i=new Request(nu,i);"
+        "}"
+        "return _f.call(this,i,init);};"
+        "var _xo=XMLHttpRequest.prototype.open;"
+        "XMLHttpRequest.prototype.open=function(m,u){arguments[1]=rwHttp(u);return _xo.apply(this,arguments);};"
+        "})();</script>"
+    )
+
+
+async def api_proxy_rustdesk_tool(request):
+    """Admin-only HTTPS-safe reverse proxy for Xeon RustDesk API & Flutter WebClient (:21114)."""
+    _, err = _require_rustdesk_admin(request)
+    if err:
+        return err
+
+    raw_path = str(request.url.path or "")
+    subpath = str(request.path_params.get("subpath") or "").lstrip("/")
+    if subpath == "webclient" and not raw_path.endswith("/"):
+        qs = f"?{request.url.query}" if request.url.query else ""
+        return RedirectResponse(url=f"/ext-tool/rustdesk/webclient/{qs}", status_code=302)
+
+    # Dynamic auto-authenticated /webclient-config/index.js so Admin never has to type RustDesk login manually
+    if subpath == "webclient-config/index.js":
+        def _build_dynamic_wc_config() -> str:
+            _, tok = _rustdesk_api_get_session(force_refresh=False)
+            srv_resp = _rustdesk_api_json("/api/server-config", method="POST", payload={})
+            srv_data = srv_resp.get("data") if isinstance(srv_resp.get("data"), dict) else {}
+            pub_host = os.environ.get("RUSTDESK_PUBLIC_HOST", _RUSTDESK_DEFAULT_PUBLIC_HOST).strip() or _RUSTDESK_DEFAULT_PUBLIC_HOST
+            id_srv = str(srv_data.get("id_server") or f"{pub_host}:21116").strip()
+            host_only = id_srv.split(":")[0] if ":" in id_srv else pub_host
+            relay_srv = f"{host_only}:21117"
+            key = str(srv_data.get("key") or _RUSTDESK_DEFAULT_KEY).strip()
+            u_info = json.dumps({"name": "admin", "email": "", "note": "", "is_admin": True, "status": 1})
+            return (
+                "var _hubApi = window.location.origin + '/ext-tool/rustdesk';\n"
+                "localStorage.setItem('api-server', _hubApi);\n"
+                "localStorage.setItem('wc-api-server', _hubApi);\n"
+                f"localStorage.setItem('custom-rendezvous-server', {json.dumps(id_srv)});\n"
+                f"localStorage.setItem('wc-custom-rendezvous-server', {json.dumps(id_srv)});\n"
+                f"localStorage.setItem('relay-server', {json.dumps(relay_srv)});\n"
+                f"localStorage.setItem('wc-relay-server', {json.dumps(relay_srv)});\n"
+                f"localStorage.setItem('key', {json.dumps(key)});\n"
+                f"localStorage.setItem('wc-key', {json.dumps(key)});\n"
+                f"localStorage.setItem('access_token', {json.dumps(tok)});\n"
+                f"localStorage.setItem('wc-access_token', {json.dumps(tok)});\n"
+                f"localStorage.setItem('user_info', {json.dumps(u_info)});\n"
+                "window.webclient_magic_queryonline = 0;\n"
+                "window.ws_host = '';\n"
+            )
+
+        try:
+            js_cfg = await asyncio.to_thread(_build_dynamic_wc_config)
+        except Exception:
+            js_cfg = (
+                "var _hubApi = window.location.origin + '/ext-tool/rustdesk';\n"
+                "localStorage.setItem('api-server', _hubApi);\n"
+                "localStorage.setItem('wc-api-server', _hubApi);\n"
+            )
+        return Response(js_cfg.encode("utf-8"), media_type="application/javascript", headers={"Cache-Control": "no-store"})
+
+    qs = request.url.query
+    if raw_path.endswith("/") and subpath and not subpath.endswith("/"):
+        suffix = f"/{subpath}/"
+    else:
+        suffix = f"/{subpath}" if subpath else "/webclient/"
+    if qs:
+        suffix = f"{suffix}?{qs}"
+
+    method = request.method.upper()
+    req_body = await request.body() if method in ("POST", "PUT", "PATCH") else None
+    req_ct = request.headers.get("content-type", "")
+    fwd_headers = _extract_proxy_forward_headers(request, req_ct)
+
+    def _forward():
+        import urllib.error
+        import urllib.request
+
+        last_err = None
+        for base in _get_rustdesk_api_bases():
+            parsed_b = urllib.parse.urlparse(base)
+            b_host = parsed_b.hostname or ""
+            b_port = parsed_b.port or 21114
+            ok, _ = _probe_tcp_ms(b_host, b_port, timeout=0.9)
+            if not ok:
+                continue
+            url = f"{base}{suffix}"
+            r = urllib.request.Request(url, data=req_body, headers=fwd_headers, method=method)
+            try:
+                with urllib.request.urlopen(r, timeout=20) as resp:
+                    raw = resp.read()
+                    ct = resp.headers.get("Content-Type", "application/octet-stream")
+                    cd = resp.headers.get("Content-Disposition", "")
+                    return resp.status, raw, ct, cd
+            except urllib.error.HTTPError as he:
+                return he.code, he.read(), he.headers.get("Content-Type", "text/plain"), ""
+            except Exception as exc:
+                last_err = exc
+                continue
+        raise ConnectionError(f"Không kết nối được RustDesk API (:21114) trên Xeon ({last_err})")
+
+    try:
+        status_code, raw_bytes, ct, cd = await asyncio.to_thread(_forward)
+    except Exception as exc:
+        return HTMLResponse(
+            f"<div style='font-family:sans-serif;padding:24px;color:#fca5a5;background:#0b0e17;'><h3>Không kết nối được RustDesk Server trên Xeon</h3><p>{html.escape(str(exc))}</p></div>",
+            status_code=502,
+        )
+
+    is_static_wc_asset = subpath.startswith("webclient/") and any(
+        subpath.endswith(ext) for ext in (".js", ".wasm", ".png", ".svg", ".ttf", ".otf", ".woff2", ".json")
+    ) and not subpath.endswith("index.html")
+    out_headers = {"Cache-Control": "private, max-age=3600" if is_static_wc_asset else "no-store"}
+    if cd:
+        out_headers["Content-Disposition"] = cd
+
+    if "text/html" in ct.lower():
+        txt = raw_bytes.decode("utf-8", errors="replace")
+        preset_peer = request.query_params.get("peer_id", "").strip()
+        txt = txt.replace('<base href="/webclient/">', '<base href="/ext-tool/rustdesk/webclient/">')
+        txt = txt.replace('src="/webclient-config/index.js"', 'src="/ext-tool/rustdesk/webclient-config/index.js"')
+        # Bypass PWA ServiceWorker inside Hub iframe so paths never get hijacked by stale SW cache
+        txt = txt.replace("if ('serviceWorker' in navigator)", "if (false && 'serviceWorker' in navigator)")
+        bridge_js = _build_rustdesk_webclient_bridge_script(preset_peer)
+        if "<head>" in txt.lower():
+            idx_open = txt.lower().find("<head>") + len("<head>")
+            txt = txt[:idx_open] + "\n" + bridge_js + "\n" + txt[idx_open:]
+        return HTMLResponse(txt, status_code=status_code, headers={"Cache-Control": "no-store"})
+
+    return Response(raw_bytes, status_code=status_code, media_type=ct.split(";")[0], headers=out_headers)
+
+
+def _ws_mask_payload(data: bytes, mask: bytes) -> bytes:
+    n = len(data)
+    if n == 0:
+        return b""
+    mask_rep = (mask * ((n // 4) + 1))[:n]
+    return (int.from_bytes(data, "big") ^ int.from_bytes(mask_rep, "big")).to_bytes(n, "big")
+
+
+def _ws_build_client_frame(opcode: int, payload: bytes) -> bytes:
+    import struct
+
+    n = len(payload)
+    mask = os.urandom(4)
+    head = bytearray([0x80 | (opcode & 0x0F)])
+    if n < 126:
+        head.append(0x80 | n)
+    elif n < 65536:
+        head.append(0x80 | 126)
+        head.extend(struct.pack("!H", n))
+    else:
+        head.append(0x80 | 127)
+        head.extend(struct.pack("!Q", n))
+    head.extend(mask)
+    return bytes(head) + _ws_mask_payload(payload, mask)
+
+
+async def _handle_rustdesk_ws_proxy(scope, receive, send) -> None:
+    """Zero-dependency RFC 6455 ASGI WebSocket relay between Hub HTTPS/WSS browser client and Xeon hbbs (:21128) / hbbr (:21119)."""
+    import struct
+
+    ws = WebSocket(scope=scope, receive=receive, send=send)
+    # Authenticate Admin from Cookie / Query / Header BEFORE opening upstream
+    token = (ws.cookies.get(auth.COOKIE_NAME) or ws.query_params.get("token") or "").strip()
+    if not token:
+        auth_hdr = ws.headers.get("authorization", "").strip()
+        if auth_hdr.lower().startswith("bearer "):
+            token = auth_hdr[7:].strip()
+
+    is_admin = False
+    if token:
+        with hub.get_db() as db:
+            if token.startswith("ch_pat_"):
+                u = auth.authenticate_api_token(db, token)
+            elif token.startswith("ch_oat_"):
+                u = auth.verify_oauth_access_token(db, token)
+            else:
+                expected_static = auth.get_mcp_token(db)
+                if expected_static and hmac.compare_digest(token, expected_static):
+                    u = {"role": "admin"}
+                else:
+                    u = auth.get_user_by_session(db, token)
+            is_admin = bool(u and u.get("role") == "admin")
+    elif not AUTH_REQUIRED:
+        is_admin = True
+
+    if not is_admin:
+        await ws.close(code=4403)
+        return
+
+    path = str(scope.get("path") or "")
+    channel = "relay" if path.rstrip("/").endswith("/relay") else "id"
+    up_host, up_port = await asyncio.to_thread(_resolve_rustdesk_ws_upstream, channel)
+
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(up_host, up_port), timeout=6.0)
+        raw_sock = writer.get_extra_info("socket")
+        if raw_sock is not None:
+            try:
+                raw_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except Exception:
+                pass
+
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        subproto_hdr = ws.headers.get("sec-websocket-protocol", "").strip()
+        req_lines = [
+            "GET / HTTP/1.1",
+            f"Host: {up_host}:{up_port}",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            f"Sec-WebSocket-Key: {ws_key}",
+            "Sec-WebSocket-Version: 13",
+        ]
+        if subproto_hdr:
+            req_lines.append(f"Sec-WebSocket-Protocol: {subproto_hdr}")
+        req_lines.append("\r\n")
+        writer.write("\r\n".join(req_lines).encode("latin-1"))
+        await writer.drain()
+
+        resp_head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=6.0)
+        first_line = resp_head.split(b"\r\n", 1)[0].decode("latin-1", errors="replace")
+        if " 101 " not in first_line:
+            writer.close()
+            await ws.close(code=1011)
+            return
+
+        accepted_subproto = None
+        for hline in resp_head.decode("latin-1", errors="replace").split("\r\n")[1:]:
+            if hline.lower().startswith("sec-websocket-protocol:"):
+                accepted_subproto = hline.split(":", 1)[1].strip() or None
+                break
+    except Exception:
+        await ws.close(code=1011)
+        return
+
+    await ws.accept(subprotocol=accepted_subproto)
+
+    async def _browser_to_upstream():
+        try:
+            while True:
+                msg = await ws.receive()
+                mtype = msg.get("type")
+                if mtype == "websocket.disconnect":
+                    writer.write(_ws_build_client_frame(0x8, b""))
+                    await writer.drain()
+                    break
+                b_data = msg.get("bytes")
+                if b_data is not None:
+                    writer.write(_ws_build_client_frame(0x2, b_data))
+                    await writer.drain()
+                elif msg.get("text") is not None:
+                    writer.write(_ws_build_client_frame(0x1, msg["text"].encode("utf-8")))
+                    await writer.drain()
+        except (WebSocketDisconnect, Exception):
+            pass
+
+    async def _upstream_to_browser():
+        frag_op = 0
+        frag_buf = bytearray()
+        try:
+            while True:
+                hdr2 = await reader.readexactly(2)
+                b0, b1 = hdr2[0], hdr2[1]
+                fin = bool(b0 & 0x80)
+                opcode = b0 & 0x0F
+                masked = bool(b1 & 0x80)
+                plen = b1 & 0x7F
+                if plen == 126:
+                    plen = struct.unpack("!H", await reader.readexactly(2))[0]
+                elif plen == 127:
+                    plen = struct.unpack("!Q", await reader.readexactly(8))[0]
+                mkey = await reader.readexactly(4) if masked else b""
+                payload = await reader.readexactly(plen) if plen > 0 else b""
+                if masked and payload:
+                    payload = _ws_mask_payload(payload, mkey)
+
+                if opcode == 0x8:  # Close
+                    break
+                if opcode == 0x9:  # Ping -> Pong
+                    writer.write(_ws_build_client_frame(0xA, payload))
+                    await writer.drain()
+                    continue
+                if opcode == 0xA:  # Pong
+                    continue
+
+                if opcode in (0x1, 0x2):
+                    if fin and not frag_buf:
+                        if opcode == 0x2:
+                            await ws.send_bytes(payload)
+                        else:
+                            await ws.send_text(payload.decode("utf-8", errors="replace"))
+                    else:
+                        frag_op = opcode
+                        frag_buf.extend(payload)
+                        if fin:
+                            full = bytes(frag_buf)
+                            frag_buf.clear()
+                            if frag_op == 0x2:
+                                await ws.send_bytes(full)
+                            else:
+                                await ws.send_text(full.decode("utf-8", errors="replace"))
+                elif opcode == 0x0:  # Continuation
+                    frag_buf.extend(payload)
+                    if fin:
+                        full = bytes(frag_buf)
+                        frag_buf.clear()
+                        if frag_op == 0x2:
+                            await ws.send_bytes(full)
+                        else:
+                            await ws.send_text(full.decode("utf-8", errors="replace"))
+        except (asyncio.IncompleteReadError, Exception):
+            pass
+
+    t_b2u = asyncio.create_task(_browser_to_upstream())
+    t_u2b = asyncio.create_task(_upstream_to_browser())
+    try:
+        _, pending = await asyncio.wait({t_b2u, t_u2b}, return_when=asyncio.FIRST_COMPLETED)
+        for p in pending:
+            p.cancel()
+    finally:
+        try:
+            writer.close()
+        except Exception:
+            pass
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+
+# ---------------------------------------------------------------------------
 # GPT Collaboration & OpenAPI 3.1.0 Gateway (Inspect Plan/Posts & Edit Images)
 # ---------------------------------------------------------------------------
 
@@ -10419,6 +11303,11 @@ routes = [
     Route("/ext-tool/keyword/{subpath:path}", api_proxy_keyword_tool, methods=["GET", "POST", "PUT", "DELETE"]),
     Route("/ext-tool/ads", api_proxy_ads_tool, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
     Route("/ext-tool/ads/{subpath:path}", api_proxy_ads_tool, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
+    Route("/ext-tool/rustdesk", api_proxy_rustdesk_tool, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
+    Route("/ext-tool/rustdesk/{subpath:path}", api_proxy_rustdesk_tool, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
+    Route("/api/rustdesk/overview", api_rustdesk_overview, methods=["GET"]),
+    Route("/api/rustdesk/peers/save", api_rustdesk_peer_save, methods=["POST"]),
+    Route("/api/rustdesk/peers/delete", api_rustdesk_peer_delete, methods=["POST", "DELETE"]),
     Mount("/static", app=StaticFiles(directory=str(STATIC_DIR)), name="static"),
     Route("/health", api_health, methods=["GET"]),
     Route("/.well-known/oauth-protected-resource", oauth_protected_resource_metadata, methods=["GET"]),
@@ -10720,6 +11609,10 @@ class MCPAuthMiddleware:
             await self.app(scope, _wrapped_receive, _wrapped_send)
             return
 
+        if scope["type"] == "websocket" and str(scope.get("path") or "").startswith("/ext-tool/rustdesk-ws/"):
+            await _handle_rustdesk_ws_proxy(scope, receive, send)
+            return
+
         if scope["type"] == "http" and scope.get("path", "").startswith("/mcp"):
             method = (scope.get("method") or "GET").upper()
             if method == "OPTIONS":
@@ -10796,7 +11689,7 @@ class NoCacheDynamicMiddleware:
             await self.app(scope, receive, send)
             return
         path = str(scope.get("path") or "")
-        if path.startswith("/api/media/"):
+        if path.startswith("/api/media/") or (path.startswith("/ext-tool/rustdesk/webclient/") and any(path.endswith(ext) for ext in (".js", ".wasm", ".png", ".svg", ".ttf", ".otf", ".woff2", ".json"))):
             await self.app(scope, receive, send)
             return
 

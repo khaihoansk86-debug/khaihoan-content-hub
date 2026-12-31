@@ -50,6 +50,7 @@ _HIERARCHICAL_PROJECTS_SEED: list[dict[str, Any]] = [
             "  2) Keyword Tool: Reverse proxy `/ext-tool/keyword/{subpath}` -> biến `KEYWORD_TOOL_UPSTREAM` / `http://192.168.1.67:8080` (`shopeepc:8080`) trong `mcp_server.py`.\n"
             "  3) Eagle Media: `/api/local-agent/*` nhận ảnh 2 làn từ `mac_inverter.py` (:41595 / :8898).\n"
             "  4) Web Derma/Pharma: `/api/webhooks/woocommerce` đồng bộ sản phẩm `WD-*` & `WP-*`.\n"
+            "  5) RustDesk Remote Control (Admin-only): Reverse proxy `/ext-tool/rustdesk/*` -> `http://192.168.1.140:21114` + WSS `/ext-tool/rustdesk-ws/id|relay` -> `hbbs:21128` / `hbbr:21119` + API `/api/rustdesk/*`.\n"
             "- Lệnh Deploy lên Xeon: `ssh xeon \"Set-Location 'C:\\khaihoan-content-hub'; git pull origin main; docker compose up -d content-hub\"`"
         ),
         "primary_server": "Server Xeon (192.168.1.140:8896)",
