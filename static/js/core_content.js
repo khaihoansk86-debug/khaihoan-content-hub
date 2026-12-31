@@ -3309,35 +3309,39 @@ const $ = id => document.getElementById(id);
       const overdueTotal = all.filter(p => p.scheduled_date && p.scheduled_date < todayStr && p.status !== 'posted').length;
 
       // Admin/Manager Staff Filter Pills vs Content Staff Personal Focus Bar
-      const contentStaffList = users.filter(u => ['content', 'editor', 'manager', 'admin'].includes(u.role));
+      const contentStaffList = users.filter(u =>
+        ['content', 'editor'].includes(u.role) ||
+        projectCardsData.some(m => m.ownerIds.includes(u.id)) ||
+        CATALOGUE_STAFF_FILTER === u.id
+      );
       const unassignedCnt = projectCardsData.filter(m => m.ownerIds.length === 0).length;
 
       const staffBarHtml = isMgr ? `
         <div class="cat-staff-bar">
           <div class="cat-staff-pills">
-            <span style="font-size:11px;font-weight:700;color:var(--text-dim);text-transform:uppercase;margin-right:4px;">Góc nhìn Admin:</span>
+            <span style="font-size:10.5px;font-weight:700;color:var(--text-dim);text-transform:uppercase;letter-spacing:0.04em;margin-right:2px;">Phân công:</span>
             <button type="button" class="cat-staff-pill ${!CATALOGUE_STAFF_FILTER ? 'active' : ''}" onclick="setCatalogueStaffFilter('')">
-              Tất cả dự án <b>(${profiles.length})</b>
+              Tất cả <b>(${profiles.length})</b>
             </button>
             ${contentStaffList.map(u => {
               const uProjCnt = projectCardsData.filter(m => m.ownerIds.includes(u.id)).length;
               return `
                 <button type="button" class="cat-staff-pill ${CATALOGUE_STAFF_FILTER === u.id ? 'active' : ''}" onclick="setCatalogueStaffFilter('${esc(u.id)}')">
-                  <i data-lucide="user" style="width:12.5px;height:12.5px;"></i> ${esc(u.display_name)}${u.username ? ` <span style="opacity:.65;">@${esc(u.username)}</span>` : ''} <b>(${uProjCnt})</b>
+                  <i data-lucide="user" style="width:12px;height:12px;"></i> ${esc(u.display_name)}${u.username ? ` <span style="opacity:.65;">@${esc(u.username)}</span>` : ''} <b>(${uProjCnt})</b>
                 </button>
               `;
             }).join('')}
             <button type="button" class="cat-staff-pill ${CATALOGUE_STAFF_FILTER === '__unassigned__' ? 'active' : ''}" onclick="setCatalogueStaffFilter('__unassigned__')">
-              <i data-lucide="alert-circle" style="width:12.5px;height:12.5px;"></i> Chưa phân công <b>(${unassignedCnt})</b>
+              <i data-lucide="alert-circle" style="width:12px;height:12px;"></i> Chưa gán <b>(${unassignedCnt})</b>
             </button>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <input class="filter-select" style="width:185px;padding:5px 10px;font-size:12px;" placeholder="Tìm tên dự án..." value="${esc(HOME_PAGE_SEARCH)}" oninput="HOME_PAGE_SEARCH=this.value;renderHomeOverview(STATE.all_posts||STATE.posts||[])">
-            <button type="button" class="btn-notion" style="padding:6px 11px;font-size:12px;" onclick="selectWorkspaceView('routing_hub')" title="Quản lý 1 Token tổng Meta BM cho nhiều dự án &amp; Quét loạt Chrome Profile để AI tự định tuyến kênh">
-              <i data-lucide="git-fork" style="width:13.5px;height:13.5px;"></i> Định tuyến AI &amp; Kho BM${Number((STATE.asset_pool_summary || {}).unassigned || 0) > 0 ? ` <span class="mod-live-badge" style="margin-left:3px;">${STATE.asset_pool_summary.unassigned}</span>` : ''}
+          <div class="cat-staff-actions">
+            <input class="filter-select" style="width:168px;height:30px;padding:0 10px;font-size:12px;" placeholder="Tìm dự án..." value="${esc(HOME_PAGE_SEARCH)}" oninput="HOME_PAGE_SEARCH=this.value;renderHomeOverview(STATE.all_posts||STATE.posts||[])">
+            <button type="button" class="btn-notion" style="height:30px;padding:0 10px;font-size:12px;" onclick="selectWorkspaceView('routing_hub')" title="Quản lý 1 Token tổng Meta BM cho nhiều dự án &amp; Quét loạt Chrome Profile để AI tự định tuyến kênh">
+              <i data-lucide="git-fork" style="width:13px;height:13px;"></i> Định tuyến AI &amp; Kho BM${Number((STATE.asset_pool_summary || {}).unassigned || 0) > 0 ? ` <span class="mod-live-badge" style="margin-left:3px;">${STATE.asset_pool_summary.unassigned}</span>` : ''}
             </button>
-            <button type="button" class="btn-notion primary" style="padding:6px 12px;font-size:12px;" onclick="promptAddShop()">
-              <i data-lucide="plus"></i> Tạo Dự án mới
+            <button type="button" class="btn-notion primary" style="height:30px;padding:0 12px;font-size:12px;" onclick="promptAddShop()">
+              <i data-lucide="plus" style="width:13.5px;height:13.5px;"></i> Tạo Dự án mới
             </button>
           </div>
         </div>
@@ -3347,7 +3351,9 @@ const $ = id => document.getElementById(id);
             <i data-lucide="user-check" style="width:14px;height:14px;color:#0a84ff;"></i>
             <span>Không gian làm việc của <b>${esc(CURRENT_USER?.display_name || '')}</b> (${profiles.length} dự án đảm nhiệm)</span>
           </div>
-          <input class="filter-select" style="width:190px;padding:5px 10px;font-size:12px;" placeholder="Tìm dự án của tôi..." value="${esc(HOME_PAGE_SEARCH)}" oninput="HOME_PAGE_SEARCH=this.value;renderHomeOverview(STATE.all_posts||STATE.posts||[])">
+          <div class="cat-staff-actions">
+            <input class="filter-select" style="width:185px;height:30px;padding:0 10px;font-size:12px;" placeholder="Tìm dự án của tôi..." value="${esc(HOME_PAGE_SEARCH)}" oninput="HOME_PAGE_SEARCH=this.value;renderHomeOverview(STATE.all_posts||STATE.posts||[])">
+          </div>
         </div>
       `;
 
@@ -3369,8 +3375,8 @@ const $ = id => document.getElementById(id);
         const bridgeBadge = m.hasWarn
           ? `<span class="ov-mini-badge err">Out nick</span>`
           : (m.onlineDevs.length
-              ? `<span style="font-size:11px;color:#34d399;font-weight:600;">● Chrome Online</span>`
-              : `<span style="font-size:11px;color:var(--text-dim);">○ Chrome Offline</span>`);
+              ? `<span style="font-size:11px;color:#34d399;font-weight:600;white-space:nowrap;">● Chrome Online</span>`
+              : `<span style="font-size:11px;color:var(--text-dim);white-space:nowrap;">○ Chrome Offline</span>`);
 
         const chPillsHtml = m.chCov.length
           ? _PLAT_ORDER.map(pl => {
@@ -3389,54 +3395,59 @@ const $ = id => document.getElementById(id);
         return `
           <div class="project-card">
             <div class="project-card-head">
-              <div style="min-width:0;flex:1;">
-                <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;">
-                  <div class="project-card-title" style="display:inline-flex;align-items:center;gap:7px;" onclick="selectShopPage('${esc(m.pr.id)}')"><i data-lucide="folder" style="width:15px;height:15px;color:#409cff;"></i> ${esc(m.pr.name)}</div>
+              <div class="project-card-emblem" onclick="selectShopPage('${esc(m.pr.id)}')" title="Mở ${esc(m.pr.name)}">
+                <i data-lucide="folder" style="width:16px;height:16px;"></i>
+              </div>
+              <div class="project-card-head-main">
+                <div class="project-card-title" title="${esc(m.pr.name)}" onclick="selectShopPage('${esc(m.pr.id)}')">${esc(m.pr.name)}</div>
+                <div class="project-card-meta">
                   <span class="ref-code-pill" title="Bấm để copy mã dự án ${esc(projRef)}" onclick="copyRefCode('${esc(projRef)}', '${esc(projRef)}', event)">${esc(projRef)}</span>
-                </div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:4px;font-size:11px;color:var(--text-dim);">
-                  <span>Eagle: #${esc(m.pr.eagle_tag || m.pr.id)}</span>
-                  <span>·</span>
+                  <span class="project-meta-dot">·</span>
+                  <span class="project-meta-tag">Eagle: #${esc(m.pr.eagle_tag || m.pr.id)}</span>
+                  <span class="project-meta-dot">·</span>
                   ${bridgeBadge}
-                  ${m.pUnread > 0 ? `<span style="color:#fca5a5;font-weight:700;display:inline-flex;align-items:center;gap:3px;"><i data-lucide="bell" style="width:11px;height:11px;"></i> ${m.pUnread}</span>` : ''}
+                  ${m.pUnread > 0 ? `<span class="project-unread-pill"><i data-lucide="bell" style="width:11px;height:11px;"></i> ${m.pUnread}</span>` : ''}
                 </div>
               </div>
               ${isMgr ? `
-                <button type="button" class="btn-notion danger" style="padding:3px 7px;font-size:11px;" title="Bỏ dự án này" onclick="deleteShopProfile('${esc(m.pr.id)}', event)">
-                  <i data-lucide="trash-2" style="width:12px;height:12px;"></i> Bỏ dự án
+                <button type="button" class="project-card-del-btn" title="Bỏ dự án này" aria-label="Bỏ dự án ${esc(m.pr.name)}" onclick="deleteShopProfile('${esc(m.pr.id)}', event)">
+                  <i data-lucide="trash-2" style="width:13.5px;height:13.5px;"></i>
                 </button>
               ` : ''}
             </div>
 
             <div class="project-owner-row">
-              <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0;">
+              <div class="project-owner-chips">
                 ${ownersHtml}
               </div>
-              ${isMgr ? `<button type="button" class="btn-notion" style="padding:2px 8px;font-size:11px;flex-shrink:0;" onclick="openAssignOwnersModal('${esc(m.pr.id)}', event)"><i data-lucide="pen-line" style="width:11.5px;height:11.5px;"></i> Phân công</button>` : ''}
+              ${isMgr ? `<button type="button" class="btn-notion project-assign-btn" onclick="openAssignOwnersModal('${esc(m.pr.id)}', event)"><i data-lucide="pen-line" style="width:11.5px;height:11.5px;"></i> Phân công</button>` : ''}
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:6px;">
-              <div style="display:flex;align-items:center;justify-content:space-between;font-size:11.5px;">
-                <span style="color:var(--text-muted);">Độ phủ hôm nay (${todayStr.slice(5)}): <b>${m.coveredCnt}/${m.chs.length} kênh</b></span>
+            <div class="project-cov-block">
+              <div class="project-cov-head">
+                <span style="color:var(--text-muted);">Độ phủ hôm nay (${todayStr.slice(5)}): <b style="color:var(--text);">${m.coveredCnt}/${m.chs.length} kênh</b></span>
                 <span style="color:var(--text-dim);">7 ngày tới: <b style="color:var(--text);">${m.pNext7.length} bài</b></span>
               </div>
               <div class="project-progress-track">
                 <div class="project-progress-fill" style="width:${pct}%;"></div>
               </div>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;margin-top:2px;">
+              <div class="project-plat-pills">
                 ${chPillsHtml}
               </div>
             </div>
 
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;color:var(--text-muted);min-height:20px;">
-              ${m.pReview.length > 0 ? `<span class="ov-mini-badge warn" style="cursor:pointer;" onclick="selectWorkspaceView('review')">${m.pReview.length} chờ duyệt</span>` : ''}
-              ${m.pOverdue.length > 0 ? `<span class="ov-mini-badge err">${m.pOverdue.length} trễ hạn</span>` : ''}
-              <span style="color:var(--text-dim);">Tổng ${m.pPosts.length} bài trong kho</span>
+            <div class="project-stats-row">
+              <div class="project-stats-badges">
+                ${m.pReview.length > 0 ? `<span class="ov-mini-badge warn" style="cursor:pointer;" onclick="selectWorkspaceView('review')">${m.pReview.length} chờ duyệt</span>` : ''}
+                ${m.pOverdue.length > 0 ? `<span class="ov-mini-badge err">${m.pOverdue.length} trễ hạn</span>` : ''}
+                ${m.pReview.length === 0 && m.pOverdue.length === 0 ? `<span class="ov-mini-badge ok">✓ Đúng tiến độ</span>` : ''}
+              </div>
+              <span class="project-vault-total">Tổng <b>${m.pPosts.length}</b> bài trong kho</span>
             </div>
 
-            <div style="display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:8px;border-top:1px solid var(--border-subtle);">
-              <button type="button" class="btn-notion primary" style="flex:1;justify-content:center;padding:7px 10px;font-size:12px;" onclick="selectShopPage('${esc(m.pr.id)}')">
-                <i data-lucide="folder-open" style="width:13.5px;height:13.5px;"></i> Mở Kế hoạch Dự án
+            <div class="project-card-foot">
+              <button type="button" class="btn-notion primary project-open-btn" onclick="selectShopPage('${esc(m.pr.id)}')">
+                <i data-lucide="folder-open" style="width:14px;height:14px;"></i> Mở Kế hoạch Dự án
               </button>
             </div>
           </div>
@@ -3470,7 +3481,7 @@ const $ = id => document.getElementById(id);
           ${staffBarHtml}
 
           <!-- TIER 1: PROJECT CATALOGUE CARDS GRID -->
-          <div class="project-catalogue-grid">
+          <div class="project-catalogue-grid ${visibleProjects.length === 1 ? 'is-single' : ''}">
             ${cardsHtml}
           </div>
 
