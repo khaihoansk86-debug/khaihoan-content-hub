@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '19.8';
+    const HUB_CLIENT_UI_BUILD = '20.0';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -13113,79 +13113,59 @@ QUY TRÌNH VẬN HÀNH TRONG KHUNG CHAT NÀY:
           geminiCliJson,
         };
         openQuickModal(
-          `Kết nối AI vào làm việc thẳng trên Dự án — @${esc(u.username)}`,
+          `Kết nối AI — @${esc(u.username)}`,
           `
-            <div style="display:flex;flex-direction:column;gap:12px;">
-              <!-- PRIMARY CARD: NOTION-STYLE 1-CLICK GEMINI CONNECT -->
-              <div style="background:#0d1722;border:1px solid rgba(16,185,129,0.45);border-radius:11px;padding:15px 16px;display:flex;flex-direction:column;gap:11px;">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-                  <div>
-                    <div style="font-size:14.5px;font-weight:700;color:#f8fafc;">Kết nối Gemini làm việc thẳng (Giống Notion)</div>
-                    <div style="font-size:12px;color:#94a3b8;margin-top:2px;">Chỉ nối 1 lần duy nhất (giữ 365 ngày) — mở chat Gemini bình thường là làm việc luôn, không cần file <code>.md</code>, không hỏi lại.</div>
+            <div style="display:flex;flex-direction:column;gap:10px;">
+              <!-- 1. GEMINI -->
+              <div style="background:#0f1722;border:1px solid ${gemStatus.connected ? 'rgba(16,185,129,0.45)' : 'var(--border)'};border-radius:10px;padding:13px 15px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <strong style="font-size:14.5px;color:#f8fafc;">Gemini</strong>
+                    ${gemStatus.connected
+                      ? `<span class="pill status-approved" style="font-size:11px;padding:2px 8px;">Đã kết nối</span>`
+                      : `<span class="pill" style="font-size:11px;padding:2px 8px;background:rgba(255,255,255,0.06);color:#94a3b8;">Chưa nối</span>`
+                    }
                   </div>
-                  ${gemStatus.connected
-                    ? `<span class="pill status-approved" style="font-size:11.5px;padding:4px 10px;">Đã kết nối Gemini (@${esc(u.username)})</span>`
-                    : `<span class="pill" style="font-size:11px;background:rgba(56,189,248,0.14);color:#bae6fd;">Sẵn sàng kết nối tự động</span>`
-                  }
+                  <div style="font-size:12px;color:#94a3b8;margin-top:3px;">
+                    ${gemStatus.connected
+                      ? 'Đã thông dự án — mở lên chat thẳng luôn.'
+                      : 'Bấm Kết nối → chọn "+ Custom" → Dán (Ctrl+V) → Connect.'
+                    }
+                  </div>
                 </div>
-
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  <button type="button" class="btn-notion primary" style="padding:8px 15px;font-size:13px;font-weight:700;background:#059669;border-color:#10b981;" onclick="launchNotionStyleGeminiConnect()">
-                    ${gemStatus.connected ? 'Mở / Kết nối thêm tài khoản Gemini ↗' : 'Connect Gemini ngay (Tự copy link & Tự duyệt quyền) ↗'}
-                  </button>
+                <div style="display:flex;align-items:center;gap:8px;">
                   ${gemStatus.connected
-                    ? `<a href="https://gemini.google.com/app" target="_blank" rel="noopener" class="btn-notion" style="padding:8px 13px;font-size:12.5px;text-decoration:none;color:#6ee7b7;border-color:rgba(16,185,129,0.38);">Mở khung chat Gemini làm việc luôn ↗</a>`
-                    : ''
+                    ? `
+                      <a href="https://gemini.google.com/app" target="_blank" rel="noopener" class="btn-notion primary" style="padding:8px 16px;font-size:13px;font-weight:700;background:#059669;border-color:#10b981;text-decoration:none;">Mở Gemini ↗</a>
+                      <button type="button" class="btn-notion" style="padding:7px 10px;font-size:11.5px;color:#94a3b8;" onclick="launchNotionStyleGeminiConnect()">Nối lại</button>
+                    `
+                    : `
+                      <button type="button" class="btn-notion primary" style="padding:8px 16px;font-size:13px;font-weight:700;background:#059669;border-color:#10b981;" onclick="launchNotionStyleGeminiConnect()">Kết nối Gemini ↗</button>
+                    `
                   }
-                  <button type="button" class="btn-notion" style="padding:7px 11px;font-size:12px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mcpEndpoint).then(()=>toast('Đã copy: ' + window.__LAST_ANTI_MD.mcpEndpoint))">
-                    Copy link: ${esc(mcpEndpoint)}
-                  </button>
-                </div>
-
-                <div style="background:#090e16;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-size:12px;color:#cbd5e1;line-height:1.65;">
-                  <b>2 thao tác duy nhất ở lần đầu (giống hệt nối Notion vào Gemini):</b><br>
-                  1. Bấm nút xanh <b>Connect Gemini ngay ↗</b> ở trên → trang Gemini Connectors mở ra (link <code>${esc(mcpEndpoint)}</code> đã được copy sẵn).<br>
-                  2. Trên Gemini bấm <b>+ Custom</b> → nhấn <b>Ctrl + V</b> dán link (bỏ trống Client ID &amp; Secret) → bấm <b>Connect</b> → cửa sổ Hub bật lên <b>tự nhận tài khoản @${esc(u.username)} và tự đóng trong 1 giây</b>! Từ đó mở Gemini chat thẳng: <i>"Kiểm tra dự án hôm nay kênh nào thiếu bài và lên bài mới"</i>.
                 </div>
               </div>
 
-              <!-- SECONDARY CARD: CHATGPT CONNECT -->
-              <div style="background:#131826;border:1px solid rgba(59,130,246,0.32);border-radius:10px;padding:11px 14px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:#cbd5e1;">
-                <div style="font-weight:700;color:#93c5fd;">Kết nối ChatGPT vào Khung Dự Án (cài 1 lần):</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                  <span><b>ChatGPT Custom MCP Connector:</b> Dán URL MCP đã gắn sẵn quyền <code>@${esc(u.username)}</code></span>
-                  <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#93c5fd;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mcpWithToken).then(()=>toast('Đã copy URL MCP gắn sẵn Token cho ChatGPT!'))">Copy URL MCP cho ChatGPT</button>
+              <!-- 2. CHATGPT -->
+              <div style="background:#121622;border:1px solid var(--border);border-radius:10px;padding:13px 15px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:14px;color:#f8fafc;">ChatGPT</strong>
+                  <div style="font-size:12px;color:#94a3b8;margin-top:2px;">Dán link vào mục Connectors trên ChatGPT.</div>
                 </div>
+                <button type="button" class="btn-notion" style="padding:7px 14px;font-size:12.5px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mcpWithToken).then(()=>toast('Đã copy link kết nối ChatGPT!'))">Copy link kết nối</button>
               </div>
 
-              <!-- ADVANCED COLLAPSIBLE: ANTI DESKTOP / EXTENSION / MANUAL TOKENS -->
-              <details style="background:#131622;border:1px solid var(--border);border-radius:10px;padding:10px 13px;">
-                <summary style="cursor:pointer;font-size:12px;font-weight:600;color:#94a3b8;">Tùy chọn nâng cao (Antigravity Desktop · Chrome Extension · Gemini Gem / OpenAPI) ▾</summary>
-                <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:9px;font-size:12px;color:#cbd5e1;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                    <span><b>Antigravity (Anti trên máy tính):</b> Tải hoặc copy file <code>${esc(fileName)}</code></span>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      <button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="downloadAntiMdFile(window.__LAST_ANTI_MD.fileName, window.__LAST_ANTI_MD.mdText)">Tải ${esc(fileName)}</button>
-                      <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mdText).then(()=>toast('Đã copy nội dung .md!'))">Copy .md</button>
-                      <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.rawToken).then(()=>toast('Đã copy Bearer Token!'))">Copy Token</button>
-                    </div>
-                  </div>
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                    <span><b>Chrome Extension (SidePanel Master):</b> Giải nén → <code>chrome://extensions</code></span>
-                    <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;" onclick="downloadExtensionPack()">Tải Extension (.zip)</button>
-                  </div>
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                    <span><b>Thông số thủ công (nếu dùng Gemini Gem / CLI / OpenAPI):</b></span>
-                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                      <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.gemPromptText).then(()=>toast('Đã copy Chỉ thị Gemini Gem!'))">Chỉ thị Gem</button>
-                      <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.gemClientId).then(()=>toast('Đã copy Client ID!'))">Client ID</button>
-                      ${gemOauth.client_secret ? `<button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.gemClientSecret).then(()=>toast('Đã copy Client Secret!'))">Client Secret</button>` : ''}
-                      <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.geminiOpenApiUrl).then(()=>toast('Đã copy OpenAPI 3.0.3!'))">OpenAPI 3.0</button>
-                      <button type="button" class="btn-notion" style="padding:3px 8px;font-size:11px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.openApiUrl).then(()=>toast('Đã copy OpenAPI 3.1!'))">OpenAPI GPT</button>
-                    </div>
-                  </div>
+              <!-- 3. ANTIGRAVITY -->
+              <div style="background:#121622;border:1px solid var(--border);border-radius:10px;padding:13px 15px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:14px;color:#f8fafc;">Antigravity (Anti)</strong>
+                  <div style="font-size:12px;color:#94a3b8;margin-top:2px;">Thả file vào khung chat Anti trên máy tính.</div>
                 </div>
-              </details>
+                <div style="display:flex;gap:6px;">
+                  <button type="button" class="btn-notion" style="padding:7px 14px;font-size:12.5px;" onclick="downloadAntiMdFile(window.__LAST_ANTI_MD.fileName, window.__LAST_ANTI_MD.mdText)">Tải file kết nối</button>
+                  <button type="button" class="btn-notion" style="padding:7px 10px;font-size:11.5px;color:#94a3b8;" onclick="downloadExtensionPack()" title="Tải Chrome Extension">Extension</button>
+                </div>
+              </div>
             </div>
           `,
           [{ label: 'Đóng', onClick: () => closeQuickModal() }]
