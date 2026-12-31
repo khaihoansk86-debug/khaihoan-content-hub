@@ -8225,6 +8225,27 @@ async def api_ads_intelligence_get(request):
     return JSONResponse({"ok": True, "count": len(items), "projects": items})
 
 
+async def api_content_plan_for_ads(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    qp = request.query_params
+    profile_id = str(qp.get("profile_id") or "").strip()
+    if profile_id and profile_id.lower() != "all" and not auth.can_access_profile(user, profile_id):
+        return JSONResponse({"error": "Không có quyền xem dự án này."}, status_code=403)
+    res = await asyncio.to_thread(
+        hub.get_content_plan_for_ads,
+        profile_id=profile_id,
+        project_id=str(qp.get("project_id") or "").strip(),
+        page_id=str(qp.get("page_id") or "").strip(),
+        channel_id=str(qp.get("channel_id") or "").strip(),
+        platform_name=str(qp.get("platform") or "fb").strip().lower(),
+        days_ahead=min(max(int(qp.get("days_ahead") or 35), 7), 90),
+        days_back=min(max(int(qp.get("days_back") or 14), 3), 60),
+    )
+    return JSONResponse(res)
+
+
 async def api_unified_strategy_brief(request):
     user, err = _require_user(request)
     if err:
@@ -10448,6 +10469,7 @@ routes = [
     Route("/api/ads-feedback", api_ads_feedback_post, methods=["POST"]),
     Route("/api/ads-intelligence", api_ads_intelligence_get, methods=["GET"]),
     Route("/api/ads-intelligence", api_ads_intelligence_post, methods=["POST"]),
+    Route("/api/analytics/content-plan", api_content_plan_for_ads, methods=["GET"]),
     Route("/api/analytics/unified-brief", api_unified_strategy_brief, methods=["GET"]),
     Route("/api/analytics/ai-strategy", api_ai_strategy_get, methods=["GET"]),
     Route("/api/analytics/ai-strategy/generate", api_ai_strategy_generate, methods=["POST"]),

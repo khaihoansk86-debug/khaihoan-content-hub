@@ -16133,6 +16133,229 @@ def _fetch_live_ads_intelligence_from_cockpit(
     return None, last_err
 
 
+def get_content_plan_for_ads(
+    profile_id: str = "",
+    project_id: str = "",
+    page_id: str = "",
+    channel_id: str = "",
+    platform_name: str = "fb",
+    days_ahead: int = 35,
+    days_back: int = 14,
+    db_path: Path = DB_PATH,
+) -> dict[str, Any]:
+    """
+    Passive read-only view for Ads Cockpit & Anti:
+    1) Upcoming planned posts (idea/draft/review/approved/filled) for pre-month Ads prep.
+    2) Recent posted FB/social posts + live Organic metrics so Ads can pair winning organic content.
+    Strictly scoped by project_id <-> page_id <-> channel_id <-> profile_id.
+    """
+    vn_tz = dt.timezone(dt.timedelta(hours=7))
+    today_d = dt.datetime.now(vn_tz).date()
+    ahead = max(7, min(int(days_ahead or 35), 90))
+    back = max(3, min(int(days_back or 14), 60))
+    today_str = today_d.isoformat()
+    end_str = (today_d + dt.timedelta(days=ahead)).isoformat()
+    back_str = (today_d - dt.timedelta(days=back)).isoformat()
+
+    pid_norm = "" if (not profile_id or profile_id.strip().lower() == "all") else profile_id.strip()
+    proj_req = "" if (not project_id or project_id.strip().upper() == "ALL") else project_id.strip()
+    page_req = (page_id or "").strip()
+    ch_req = (channel_id or "").strip()
+    pl_norm = (platform_name or "fb").strip().lower()
+
+    profs, by_channel, by_page = _build_hub_channel_index(db_path=db_path)
+    allowed_channel_ids: set[str] = set()
+    if ch_req:
+        allowed_channel_ids.add(ch_req)
+        if not pid_norm and ch_req in by_channel:
+            pid_norm = by_channel[ch_req]["profile_id"]
+    if page_req and page_req in by_page:
+        if not pid_norm:
+            pid_norm = by_page[page_req]["profile_id"]
+        if by_page[page_req].get("channel_id"):
+            allowed_channel_ids.add(by_page[page_req]["channel_id"])
+
+    if proj_req:
+        with get_db(db_path) as db:
+            snap_row = db.execute(
+                "SELECT profile_id, page_ids_json, channel_ids_json FROM ads_intelligence_snapshots WHERE project_id=?",
+                (proj_req,),
+            ).fetchone()
+        if snap_row:
+            if not pid_norm and snap_row["profile_id"]:
+                pid_norm = str(snap_row["profile_id"]).strip()
+            for cid in _parse_json_safe(snap_row["channel_ids_json"], []):
+                if str(cid).strip():
+                    allowed_channel_ids.add(str(cid).strip())
+            for pg in _parse_json_safe(snap_row["page_ids_json"], []):
+                ps = str(pg).strip()
+                if ps in by_page and by_page[ps].get("channel_id"):
+                    allowed_channel_ids.add(by_page[ps]["channel_id"])
+
+    if not allowed_channel_ids and pid_norm:
+        for p in profs:
+            if p.get("id") == pid_norm:
+                for ch in (p.get("channels") or []):
+                    cid = str(ch.get("id") or "").strip()
+                    if cid:
+                        allowed_channel_ids.add(cid)
+
+    upcoming_planned: list[dict[str, Any]] = []
+    recent_posted: list[dict[str, Any]] = []
+    status_counts: dict[str, int] = {}
+    pillar_counts: dict[str, int] = {}
+
+    with get_db(db_path) as db:
+        clauses: list[str] = ["COALESCE(deleted_at,'')=''"]
+        args: list[Any] = []
+        if pid_norm:
+            clauses.append("profile_id=?")
+            args.append(pid_norm)
+        if pl_norm not in ("", "all"):
+            clauses.append("platform=?")
+            args.append(pl_norm)
+        if allowed_channel_ids:
+            ph = ",".join("?" for _ in allowed_channel_ids)
+            clauses.append(f"channel_id IN ({ph})")
+            args.extend(sorted(allowed_channel_ids))
+        where_base = " AND ".join(clauses)
+
+        up_rows = db.execute(
+            f"SELECT * FROM posts WHERE {where_base} AND status IN ('idea','draft','review','approved','filled') AND scheduled_date >= ? AND scheduled_date <= ? ORDER BY scheduled_date ASC, scheduled_time ASC LIMIT 80",
+            [*args, today_str, end_str],
+        ).fetchall()
+        for r in up_rows:
+            p_h = _hydrate_post(r)
+            cid = str(p_h.get("channel_id") or "").strip()
+            ch_info = by_channel.get(cid) or {}
+            pm = p_h.get("platform_meta") or {}
+            st = str(p_h.get("status") or "")
+            pil = str(p_h.get("pillar") or "")
+            status_counts[st] = status_counts.get(st, 0) + 1
+            if pil:
+                pillar_counts[pil] = pillar_counts.get(pil, 0) + 1
+            upcoming_planned.append(
+                {
+                    "id": p_h.get("id"),
+                    "ref_code": p_h.get("ref_code") or "",
+                    "profile_id": p_h.get("profile_id") or "",
+                    "platform": p_h.get("platform") or "",
+                    "channel_id": cid,
+                    "channel_name": ch_info.get("channel_name", cid),
+                    "page_id": ch_info.get("page_id", ""),
+                    "title": str(p_h.get("title") or "")[:160],
+                    "caption_preview": re.sub(r"\s+", " ", str(p_h.get("caption") or "")).strip()[:240],
+                    "pillar": pil,
+                    "post_format": p_h.get("post_format") or "",
+                    "status": st,
+                    "scheduled_date": p_h.get("scheduled_date") or "",
+                    "scheduled_time": p_h.get("scheduled_time") or "",
+                    "owner_agent": p_h.get("owner_agent") or "",
+                    "next_actor": p_h.get("next_actor") or "",
+                    "angle_note": str(p_h.get("angle_note") or "")[:160],
+                    "video_script_excerpt": str(pm.get("video_script") or "")[:160],
+                    "media_count": len(p_h.get("media") or []) or (1 if (p_h.get("image_path") or p_h.get("eagle_id")) else 0),
+                }
+            )
+
+        post_rows = db.execute(
+            f"SELECT * FROM posts WHERE {where_base} AND status='posted' AND scheduled_date >= ? ORDER BY scheduled_date DESC, scheduled_time DESC LIMIT 40",
+            [*args, back_str],
+        ).fetchall()
+        for r in post_rows:
+            p_h = _hydrate_post(r)
+            cid = str(p_h.get("channel_id") or "").strip()
+            ch_info = by_channel.get(cid) or {}
+            recent_posted.append(
+                {
+                    "id": p_h.get("id"),
+                    "ref_code": p_h.get("ref_code") or "",
+                    "channel_id": cid,
+                    "channel_name": ch_info.get("channel_name", cid),
+                    "page_id": ch_info.get("page_id", ""),
+                    "title": str(p_h.get("title") or "")[:160],
+                    "caption_preview": re.sub(r"\s+", " ", str(p_h.get("caption") or "")).strip()[:220],
+                    "pillar": p_h.get("pillar") or "",
+                    "post_format": p_h.get("post_format") or "",
+                    "scheduled_date": p_h.get("scheduled_date") or "",
+                    "post_url": p_h.get("post_url") or "",
+                    "views": int(p_h.get("metrics_views") or 0),
+                    "likes": int(p_h.get("metrics_likes") or 0),
+                    "comments": int(p_h.get("metrics_replies") or 0),
+                    "shares": int(p_h.get("metrics_reposts") or 0),
+                    "source": "hub_posted",
+                }
+            )
+
+    # Also include live Facebook/Platform Graph posts from dashboard so organic winners without Hub draft show up
+    seen_sigs = {str(x.get("post_url") or x.get("title") or "").strip().lower()[:60] for x in recent_posted if (x.get("post_url") or x.get("title"))}
+    dash = get_channel_metrics_dashboard(profile_id=pid_norm, days=back, db_path=db_path)
+    for c in (dash.get("channels") or []):
+        cid = str(c.get("channel_id") or "").strip()
+        cplat = str(c.get("platform") or "").strip().lower()
+        if pl_norm not in ("", "all") and cplat != pl_norm:
+            continue
+        if allowed_channel_ids and cid not in allowed_channel_ids:
+            continue
+        ch_info = by_channel.get(cid) or {}
+        for lp in (c.get("live_posts") or []):
+            t_clean = str(lp.get("title") or "").strip()
+            sig = str(lp.get("permalink_url") or t_clean).strip().lower()[:60]
+            if not sig or sig in seen_sigs:
+                continue
+            seen_sigs.add(sig)
+            recent_posted.append(
+                {
+                    "id": str(lp.get("post_id") or ""),
+                    "ref_code": "",
+                    "channel_id": cid,
+                    "channel_name": c.get("channel_name", cid),
+                    "page_id": ch_info.get("page_id", ""),
+                    "title": t_clean[:160],
+                    "caption_preview": t_clean[:220],
+                    "pillar": "",
+                    "post_format": lp.get("format") or "post",
+                    "scheduled_date": lp.get("created_date") or "",
+                    "post_url": lp.get("permalink_url") or "",
+                    "views": int(lp.get("views") or 0),
+                    "video_3s": int(lp.get("video_3s") or 0),
+                    "clicks": int(lp.get("clicks") or 0),
+                    "likes": int(lp.get("likes") or 0),
+                    "comments": int(lp.get("comments") or 0),
+                    "shares": int(lp.get("shares") or 0),
+                    "source": "meta_live_post",
+                }
+            )
+
+    recent_posted.sort(
+        key=lambda x: (str(x.get("scheduled_date") or ""), int(x.get("views") or 0)),
+        reverse=True,
+    )
+
+    return {
+        "ok": True,
+        "generated_at": _hub_vn_now_iso(),
+        "scope": {
+            "profile_id": pid_norm or "all",
+            "project_id": proj_req or "ALL",
+            "page_id": page_req,
+            "channel_id": ch_req,
+            "platform": pl_norm,
+            "today_vn": today_str,
+            "window_end_vn": end_str,
+            "back_start_vn": back_str,
+        },
+        "summary": {
+            "planned_count": len(upcoming_planned),
+            "by_status": status_counts,
+            "by_pillar": pillar_counts,
+            "recent_posted_count": len(recent_posted),
+        },
+        "upcoming_planned_posts": upcoming_planned[:60],
+        "recent_posted_posts": recent_posted[:40],
+    }
+
+
 def get_unified_ads_content_intelligence(
     profile_id: str = "",
     project_id: str = "",
@@ -16504,6 +16727,16 @@ def get_unified_ads_content_intelligence(
             "active_campaigns": ops_campaigns_active,
             "pinned_notes": pinned_notes,
         },
+        "content_pipeline": get_content_plan_for_ads(
+            profile_id=pid_norm,
+            project_id=proj_req,
+            page_id=page_req,
+            channel_id=ch_req,
+            platform_name=pl_norm,
+            days_ahead=35,
+            days_back=w_days,
+            db_path=db_path,
+        ),
         "ads_feedback_recent": feedback_recent,
         "data_gaps": data_gaps,
     }
