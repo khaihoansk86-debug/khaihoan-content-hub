@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '20.1';
+    const HUB_CLIENT_UI_BUILD = '20.3';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -4929,12 +4929,76 @@ const $ = id => document.getElementById(id);
     // -----------------------------------------------------------------
     let FB_MOD_CHANNEL_FILTER = '';
     let FB_MOD_STATUS_FILTER = '';
+    let FB_MOD_SEARCH = '';
+    let FB_MOD_MONTH_FILTER = '__auto__'; // '__auto__' | 'all' | 'YYYY-MM' | 'unscheduled'
     let FB_MOD_SLOT_DATE = '';
     let FB_MOD_VIEW = 'table'; // 'table' | 'calendar' | 'inbox'
     let FB_MOD_SORT_COL = 'scheduled_date'; // 'ref_code' | 'channel' | 'scheduled_date' | 'status'
     let FB_MOD_SORT_DIR = 'desc'; // 'desc' | 'asc'
-    let FB_MOD_PAGE_LIMIT = 35;
+    let FB_MOD_PAGE_LIMIT = 45;
     const FB_EXPANDED_CAPTIONS = new Set();
+    const FB_COLLAPSED_MONTHS = new Set();
+    let _FB_SEARCH_TIMER = 0;
+
+    function _normSmartVn(str) {
+      return String(str || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/\s+/g, ' ')
+        .trim();
+    }
+
+    function _fbPostMonthKey(p) {
+      const d = String(p?.scheduled_date || '').trim();
+      if (/^\d{4}-\d{2}/.test(d)) return d.slice(0, 7);
+      const u = String(p?.updated_at || '').trim();
+      if (p?.status === 'posted' && /^\d{4}-\d{2}/.test(u)) return u.slice(0, 7);
+      return 'unscheduled';
+    }
+
+    function _fmtMonthGroupTitle(ym) {
+      if (ym === 'unscheduled') return 'Chưa đặt ngày đăng';
+      const [yy, mm] = String(ym).split('-').map(Number);
+      if (!yy || !mm) return ym;
+      return `Tháng ${mm}/${yy}`;
+    }
+
+    window.onFbSmartSearchInput = val => {
+      FB_MOD_SEARCH = String(val || '');
+      FB_MOD_PAGE_LIMIT = 45;
+      clearTimeout(_FB_SEARCH_TIMER);
+      _FB_SEARCH_TIMER = setTimeout(() => {
+        renderFacebookModuleView();
+        const inp = $('fbSmartSearchInp');
+        if (inp) {
+          inp.focus();
+          const len = inp.value.length;
+          try { inp.setSelectionRange(len, len); } catch (_) {}
+        }
+      }, 110);
+    };
+
+    window.clearFbSmartSearch = () => {
+      FB_MOD_SEARCH = '';
+      FB_MOD_PAGE_LIMIT = 45;
+      renderFacebookModuleView();
+      $('fbSmartSearchInp')?.focus();
+    };
+
+    window.setFbMonthFilter = ym => {
+      FB_MOD_MONTH_FILTER = ym || 'all';
+      FB_MOD_PAGE_LIMIT = 45;
+      if (ym && ym !== 'all' && ym !== '__auto__') FB_COLLAPSED_MONTHS.delete(ym);
+      renderFacebookModuleView();
+    };
+
+    window.toggleFbMonthGroupCollapse = ym => {
+      if (FB_COLLAPSED_MONTHS.has(ym)) FB_COLLAPSED_MONTHS.delete(ym);
+      else FB_COLLAPSED_MONTHS.add(ym);
+      renderFacebookModuleView();
+    };
 
     window.toggleFbSortCol = col => {
       if (FB_MOD_SORT_COL === col) FB_MOD_SORT_DIR = FB_MOD_SORT_DIR === 'desc' ? 'asc' : 'desc';
@@ -5871,21 +5935,71 @@ const $ = id => document.getElementById(id);
       if (!FB_MOD_SLOT_DATE) {
         FB_MOD_SLOT_DATE = new Date().toISOString().slice(0, 10);
       }
+      const tokenizedCnt = fbChannels.filter(c => c.has_token && c.page_id).length;
+      const chMap = Object.fromEntries(fbChannels.map(c => [c.id, c]));
       const chFilteredPosts = (STATE.all_posts || STATE.posts || [])
         .filter(p => p.profile_id === shop.id && p.platform === 'fb')
         .filter(p => !FB_MOD_CHANNEL_FILTER || p.channel_id === FB_MOD_CHANNEL_FILTER || (fbChannels.length <= 1 && !p.channel_id));
-      const allFbPosts = chFilteredPosts.filter(p => {
-        if (!FB_MOD_STATUS_FILTER) return true;
-        if (FB_MOD_STATUS_FILTER === 'ads_winners') return Boolean((p.platform_meta || {}).ads_recommended || Number((p.platform_meta || {}).perf_mult || 0) >= 2.2);
-        if (FB_MOD_STATUS_FILTER === 'link_warn') return /https?:\/\/\S+/i.test(p.caption || '');
-        if (FB_MOD_STATUS_FILTER === 'need_media_anti') {
-          const hasM = Array.isArray(p.media) && p.media.length > 0;
-          return !hasM && p.post_format !== 'text_only' && p.status !== 'posted' && (p.next_actor === 'anti' || p.status === 'draft');
+
+      const rawSearch = FB_MOD_SEARCH.trim();
+      const searchTokens = _normSmartVn(rawSearch.replace(/^#/, '')).split(' ').filter(Boolean);
+      const statusAndSearchPosts = chFilteredPosts.filter(p => {
+        if (FB_MOD_STATUS_FILTER) {
+          if (FB_MOD_STATUS_FILTER === 'ads_winners' && !Boolean((p.platform_meta || {}).ads_recommended || Number((p.platform_meta || {}).perf_mult || 0) >= 2.2)) return false;
+          else if (FB_MOD_STATUS_FILTER === 'link_warn' && !/https?:\/\/\S+/i.test(p.caption || '')) return false;
+          else if (FB_MOD_STATUS_FILTER === 'need_media_anti') {
+            const hasM = Array.isArray(p.media) && p.media.length > 0;
+            if (!(!hasM && p.post_format !== 'text_only' && p.status !== 'posted' && (p.next_actor === 'anti' || p.status === 'draft'))) return false;
+          } else if (FB_MOD_STATUS_FILTER === 'approved' && !(p.status === 'approved' || p.status === 'filled')) return false;
+          else if (FB_MOD_STATUS_FILTER === 'draft' && !(p.status === 'draft' || p.status === 'idea')) return false;
+          else if (!['ads_winners', 'link_warn', 'need_media_anti', 'approved', 'draft'].includes(FB_MOD_STATUS_FILTER) && p.status !== FB_MOD_STATUS_FILTER) return false;
         }
-        if (FB_MOD_STATUS_FILTER === 'approved') return p.status === 'approved' || p.status === 'filled';
-        if (FB_MOD_STATUS_FILTER === 'draft') return p.status === 'draft' || p.status === 'idea';
-        return p.status === FB_MOD_STATUS_FILTER;
-      }).slice().sort((a, b) => {
+        if (searchTokens.length) {
+          const chName = (chMap[p.channel_id] || {}).name || '';
+          const pm = p.platform_meta || {};
+          const refTxt = _formatPostRef(p, shop);
+          const hay = _normSmartVn([
+            refTxt, p.ref_code, p.title, p.caption, chName, p.scheduled_date,
+            pm.first_comment, pm.photo_brief, p.angle_note, p.handoff_note, p.owner_agent,
+          ].filter(Boolean).join(' '));
+          if (!searchTokens.every(tk => hay.includes(tk))) return false;
+        }
+        return true;
+      });
+
+      // Build Month Counts from status+search matched posts
+      const monthCountsMap = {};
+      statusAndSearchPosts.forEach(p => {
+        const mk = _fbPostMonthKey(p);
+        monthCountsMap[mk] = (monthCountsMap[mk] || 0) + 1;
+      });
+      const sortedMonthKeys = Object.keys(monthCountsMap).sort((a, b) => {
+        if (a === 'unscheduled') return -1;
+        if (b === 'unscheduled') return 1;
+        return b.localeCompare(a);
+      });
+      const nowYm = new Date().toISOString().slice(0, 7);
+      let effMonthFilter = FB_MOD_MONTH_FILTER;
+      if (searchTokens.length && effMonthFilter === '__auto__') {
+        // When user actively types a search query, search across ALL months automatically!
+        effMonthFilter = 'all';
+      } else if (effMonthFilter === '__auto__') {
+        if (statusAndSearchPosts.length <= 24) {
+          effMonthFilter = 'all';
+        } else if (monthCountsMap[nowYm]) {
+          effMonthFilter = nowYm;
+        } else {
+          const firstDated = sortedMonthKeys.find(k => k !== 'unscheduled');
+          effMonthFilter = firstDated || 'all';
+        }
+      } else if (effMonthFilter !== 'all' && !monthCountsMap[effMonthFilter] && statusAndSearchPosts.length > 0) {
+        effMonthFilter = searchTokens.length ? 'all' : (monthCountsMap[nowYm] ? nowYm : (sortedMonthKeys[0] || 'all'));
+      }
+
+      const allFbPosts = (effMonthFilter === 'all'
+        ? statusAndSearchPosts
+        : statusAndSearchPosts.filter(p => _fbPostMonthKey(p) === effMonthFilter)
+      ).slice().sort((a, b) => {
         const keyOf = p => {
           if (FB_MOD_SORT_COL === 'ref_code') return String(_formatPostRef(p, shop) || p.id || '');
           if (FB_MOD_SORT_COL === 'channel') return String((chMap[p.channel_id] || {}).name || '');
@@ -5896,9 +6010,6 @@ const $ = id => document.getElementById(id);
         const kb = keyOf(b);
         return FB_MOD_SORT_DIR === 'asc' ? ka.localeCompare(kb) : kb.localeCompare(ka);
       });
-
-      const tokenizedCnt = fbChannels.filter(c => c.has_token && c.page_id).length;
-      const chMap = Object.fromEntries(fbChannels.map(c => [c.id, c]));
       const stCounts = {
         all: chFilteredPosts.length,
         draft: chFilteredPosts.filter(p => p.status === 'draft' || p.status === 'review').length,
@@ -5960,12 +6071,13 @@ const $ = id => document.getElementById(id);
           <td colspan="4" style="text-align:center;padding:12px;">
             <button type="button" class="btn-notion" onclick="FB_MOD_PAGE_LIMIT+=50;renderFacebookModuleView();">
               <i data-lucide="chevrons-down" style="width:13px;height:13px;"></i>
-              Hiển thị ${visibleFbPosts.length}/${allFbPosts.length} bài · Bấm xem thêm ${Math.min(50, allFbPosts.length - FB_MOD_PAGE_LIMIT)} bài cũ hơn
+              Hiển thị ${visibleFbPosts.length}/${allFbPosts.length} bài trong mục này · Xem thêm ${Math.min(50, allFbPosts.length - FB_MOD_PAGE_LIMIT)} bài
             </button>
           </td>
         </tr>
       ` : '';
-      const rowsHtml = (visibleFbPosts.map(p => {
+
+      const renderOneFbRow = p => {
         const ch = chMap[p.channel_id] || fbChannels[0] || null;
         const hasApi = Boolean(ch && ch.has_token && ch.page_id);
         const refTxt = _formatPostRef(p, shop);
@@ -6055,7 +6167,50 @@ const $ = id => document.getElementById(id);
             </td>
           </tr>
         `;
-      }).join('') + fbMoreRowHtml) || `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-muted);">Chưa có bài viết Facebook nào. Giao lệnh cho <b>Anti</b> hoặc bấm <b>🔄 Kéo bài &amp; Reels từ Meta</b>.</td></tr>`;
+      };
+
+      // Group visible rows cleanly by Month with collapsible headers so the table is never an endless wall
+      const groupedByMonth = [];
+      const gMap = {};
+      visibleFbPosts.forEach(p => {
+        const mk = _fbPostMonthKey(p);
+        if (!gMap[mk]) {
+          gMap[mk] = { key: mk, items: [] };
+          groupedByMonth.push(gMap[mk]);
+        }
+        gMap[mk].items.push(p);
+      });
+
+      const groupedRowsHtml = groupedByMonth.map(grp => {
+        const isCollapsed = FB_COLLAPSED_MONTHS.has(grp.key);
+        const totalInMonth = monthCountsMap[grp.key] || grp.items.length;
+        const postedInMonth = grp.items.filter(x => x.status === 'posted').length;
+        const pendingInMonth = grp.items.length - postedInMonth;
+        const hdrHtml = `
+          <tr class="fb-month-group-row" onclick="toggleFbMonthGroupCollapse('${esc(grp.key)}')">
+            <td colspan="4">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <i data-lucide="${isCollapsed ? 'chevron-right' : 'chevron-down'}" style="width:15px;height:15px;color:#60a5fa;"></i>
+                  <strong style="font-size:13px;color:#eef6ff;">${esc(_fmtMonthGroupTitle(grp.key))}</strong>
+                  <span class="pill" style="font-size:11px;padding:1px 8px;background:rgba(56,156,255,0.22);color:#dbeafe;font-weight:700;">${totalInMonth} bài</span>
+                  ${grp.key === nowYm ? `<span class="pill" style="font-size:10.5px;padding:1px 7px;background:rgba(16,185,129,0.18);color:#6ee7b7;">Tháng hiện tại</span>` : ''}
+                </div>
+                <div style="font-size:11.5px;color:#94a3b8;font-variant-numeric:tabular-nums;">
+                  ${pendingInMonth > 0 ? `<span style="color:#fde68a;">${pendingInMonth} chờ/lên lịch</span> · ` : ''}<span>${postedInMonth} đã đăng</span>
+                  <span style="margin-left:8px;color:#60a5fa;">${isCollapsed ? 'Bấm để mở' : 'Thu gọn'}</span>
+                </div>
+              </div>
+            </td>
+          </tr>
+        `;
+        return hdrHtml + (isCollapsed ? '' : grp.items.map(renderOneFbRow).join(''));
+      }).join('');
+
+      const emptyMsg = searchTokens.length
+        ? `Không tìm thấy bài nào khớp từ khóa "<b>${esc(rawSearch)}</b>". <button type="button" class="btn-notion" style="margin-left:8px;padding:3px 9px;font-size:11.5px;" onclick="clearFbSmartSearch()">Xóa tìm kiếm</button>`
+        : `Chưa có bài viết Facebook nào trong mục này. Giao lệnh cho <b>Anti / Gemini</b> hoặc bấm <b>Kéo bài &amp; Reels Meta</b>.`;
+      const rowsHtml = (groupedRowsHtml + fbMoreRowHtml) || `<tr><td colspan="4" style="text-align:center;padding:30px;color:var(--text-muted);">${emptyMsg}</td></tr>`;
 
       const slaRaw = STATE.fb_inbox_sla || {};
       const slaThreadsAll = (slaRaw.waiting_threads || []).filter(t => !t.profile_id || t.profile_id === shop.id);
@@ -6137,6 +6292,24 @@ const $ = id => document.getElementById(id);
                 <span id="fbInboxTabBadge" style="display:${totalInboxAlertCnt > 0 ? 'inline-flex' : 'none'};align-items:center;justify-content:center;min-width:17px;height:17px;padding:0 5px;border-radius:99px;font-size:10.5px;font-weight:700;background:${slaThreadsAll.length > 0 ? 'rgba(239,68,68,0.28)' : 'rgba(59,130,246,0.22)'};color:${slaThreadsAll.length > 0 ? '#fca5a5' : '#93c5fd'};">${totalInboxAlertCnt}</span>
               </button>
             </div>
+            ${FB_MOD_VIEW === 'table' ? `
+              <div class="fb-smart-subbar">
+                <div class="fb-smart-search-box">
+                  <i data-lucide="search" style="width:14px;height:14px;color:#7dd3fc;flex-shrink:0;"></i>
+                  <input id="fbSmartSearchInp" class="fb-smart-search-inp" placeholder="Tìm nhanh bài theo mã #KH, tiêu đề, nội dung, tên Page, ngày (hỗ trợ gõ không dấu)..." value="${esc(FB_MOD_SEARCH)}" oninput="onFbSmartSearchInput(this.value)">
+                  ${FB_MOD_SEARCH ? `<button type="button" onclick="clearFbSmartSearch()" style="background:none;border:none;color:#94a3b8;cursor:pointer;padding:2px 4px;font-size:12px;" title="Xóa tìm kiếm">✕</button>` : ''}
+                </div>
+                <div class="fb-month-rail">
+                  <span style="font-size:11.5px;color:#8da0c2;font-weight:600;margin-right:2px;"><i data-lucide="calendar" style="width:12px;height:12px;vertical-align:-1px;"></i> Tháng:</span>
+                  ${sortedMonthKeys.map(mk => {
+                    const isAct = effMonthFilter === mk;
+                    const lbl = mk === 'unscheduled' ? 'Chưa đặt lịch' : `Thg ${Number(mk.split('-')[1])}/${mk.split('-')[0]}`;
+                    return `<button type="button" class="fb-filter-chip ${isAct ? 'active' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setFbMonthFilter('${esc(mk)}')">${esc(lbl)} <span class="cnt">${monthCountsMap[mk]}</span></button>`;
+                  }).join('')}
+                  <button type="button" class="fb-filter-chip ${effMonthFilter === 'all' ? 'active' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setFbMonthFilter('all')">Tất cả tháng <span class="cnt">${statusAndSearchPosts.length}</span></button>
+                </div>
+              </div>
+            ` : ''}
           </div>
 
           <div id="fbPostsViewBody">

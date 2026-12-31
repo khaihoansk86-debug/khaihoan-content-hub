@@ -3205,7 +3205,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "20.2"
+UI_BUILD_VERSION = "20.3"
 
 
 async def api_auth_login(request):
