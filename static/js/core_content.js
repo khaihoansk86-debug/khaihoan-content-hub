@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '19.3';
+    const HUB_CLIENT_UI_BUILD = '19.4';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
