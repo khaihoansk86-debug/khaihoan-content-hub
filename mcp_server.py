@@ -404,13 +404,17 @@ TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="hub_upsert_post",
-        description="Tạo hoặc cập nhật 1 dòng trong bảng kế hoạch (status: idea|draft|review|approved|filled|posted).",
+        description=(
+            "Tạo mới hoặc cập nhật từng phần (partial merge an toàn) 1 bài viết trong bảng kế hoạch "
+            "(status: idea|draft|review|approved|filled|posted). Khi truyền `post_id` ('#KH-034' hoặc 'post_...'), "
+            "công cụ tự giữ nguyên `title`, `eagle_id`, `media`, `scheduled_date`, `profile_id`, `platform` cũ nếu bạn không truyền."
+        ),
         input_schema={
             "type": "object",
             "properties": {
-                "post_id": {"type": "string"},
-                "profile_id": {"type": "string"},
-                "platform": {"type": "string", "enum": ["fb", "ig", "threads", "tiktok", "web"]},
+                "post_id": {"type": "string", "description": "Truyền mã '#KH-xxx' hoặc 'post_...' để cập nhật bài có sẵn mà không mất dữ liệu/ảnh cũ"},
+                "profile_id": {"type": "string", "description": "Bắt buộc khi tạo mới; tự suy từ bài gốc khi cập nhật qua post_id"},
+                "platform": {"type": "string", "enum": ["fb", "ig", "threads", "tiktok", "web"], "description": "Bắt buộc khi tạo mới; tự suy từ bài gốc khi cập nhật qua post_id"},
                 "channel_id": {"type": "string", "description": "ID kênh/page cụ thể trong Dự án"},
                 "title": {"type": "string"},
                 "caption": {"type": "string"},
@@ -434,7 +438,6 @@ TOOLS: list[types.Tool] = [
                 },
                 "notes": {"type": "string"},
             },
-            "required": ["profile_id", "platform"],
             "additionalProperties": False,
         },
     ),
@@ -1541,6 +1544,11 @@ TOOLS: list[types.Tool] = [
                     },
                 },
                 "filename": {"type": "string", "description": "Tên file gợi ý (vd: 'edited_kh028.jpg')"},
+                "local_upload_path": {
+                    "type": "string",
+                    "description": "Đường dẫn nội bộ của file đã có sẵn trong kho uploads trên Server (vd: '/app/uploads/2026-12/...' hoặc '2026-12/...' hoặc '/api/media/2026-12/...') kèm `eagle_id` (nếu có) — gắn trực tiếp không cần tải qua mạng.",
+                },
+                "eagle_id": {"type": "string", "description": "Mã Eagle ID gốc của ảnh (vd: 'MXE5AOAVC3Y8T') để giữ liên kết kho Eagle"},
                 "mode": {"type": "string", "enum": ["replace", "append"], "description": "replace (mặc định: thay bộ ảnh hiện tại) hoặc append (thêm ảnh vào cuối)"},
                 "replace_index": {"type": "integer", "description": "Chỉ thay 1 ảnh tại vị trí cụ thể trong bài nhiều ảnh (0 = ảnh đầu tiên, 1 = ảnh thứ hai...)"},
                 "title": {"type": "string", "description": "Cập nhật luôn tiêu đề bài (tùy chọn)"},
@@ -1851,31 +1859,73 @@ async def _dispatch_async(name: str, args: dict) -> object:
         return posts
     if name == "hub_upsert_post":
         mcp_u = _CURRENT_MCP_USER.get()
-        eff_ch_id = _resolve_user_channel(mcp_u, args["profile_id"], args.get("channel_id", ""))
-        res = hub.upsert_post(
-            profile_id=args["profile_id"],
-            platform_name=args["platform"],
-            caption=args.get("caption", ""),
-            title=args.get("title", ""),
-            pillar=args.get("pillar", "knowledge"),
-            post_format=args.get("post_format", "single_image"),
-            eagle_id=args.get("eagle_id", ""),
-            image_path=args.get("image_path", ""),
-            media=args.get("media"),
-            scheduled_date=args.get("scheduled_date", ""),
-            scheduled_time=args.get("scheduled_time", "09:00"),
-            status=args.get("status", "draft"),
-            owner_agent=gemini_project_bridge.resolve_default_agent_name(mcp_u, args.get("owner_agent", ""), "anti"),
-            channel_id=eff_ch_id,
-            next_actor=args.get("next_actor", ""),
-            handoff_note=args.get("handoff_note", ""),
-            angle_note=args.get("angle_note", ""),
-            cluster_id=args.get("cluster_id", ""),
-            cluster_topic=args.get("cluster_topic", ""),
-            platform_meta=args.get("platform_meta"),
-            notes=args.get("notes", ""),
-            post_id=args.get("post_id", ""),
-        )
+        raw_post_id = str(args.get("post_id") or "").strip()
+        if raw_post_id:
+            ex = hub.get_post(raw_post_id)
+            req_prof = str(args.get("profile_id") or ex["profile_id"]).strip()
+            eff_ch_id = _resolve_user_channel(mcp_u, req_prof, str(args.get("channel_id") or ex.get("channel_id") or ""))
+            patch_f: dict[str, Any] = {}
+            if "profile_id" in args and str(args.get("profile_id") or "").strip():
+                patch_f["profile_id"] = req_prof
+            if "platform" in args and str(args.get("platform") or "").strip():
+                patch_f["platform"] = str(args["platform"]).strip()
+            if eff_ch_id:
+                patch_f["channel_id"] = eff_ch_id
+            for sk in (
+                "title",
+                "caption",
+                "pillar",
+                "post_format",
+                "eagle_id",
+                "image_path",
+                "scheduled_date",
+                "scheduled_time",
+                "status",
+                "owner_agent",
+                "next_actor",
+                "handoff_note",
+                "angle_note",
+                "cluster_id",
+                "cluster_topic",
+                "notes",
+            ):
+                if sk in args and args[sk] is not None:
+                    patch_f[sk] = str(args[sk])
+            if "owner_agent" not in patch_f:
+                patch_f["owner_agent"] = gemini_project_bridge.resolve_default_agent_name(mcp_u, "", ex.get("owner_agent") or "anti")
+            if "media" in args and isinstance(args.get("media"), list):
+                patch_f["media"] = args["media"]
+            if "platform_meta" in args and isinstance(args.get("platform_meta"), dict):
+                patch_f["platform_meta"] = args["platform_meta"]
+            res = hub.update_post(ex["id"], patch_f)
+        else:
+            if not args.get("profile_id") or not args.get("platform"):
+                raise ValueError("Khi tạo bài mới (không truyền `post_id`), cần truyền đầy đủ `profile_id` và `platform`.")
+            eff_ch_id = _resolve_user_channel(mcp_u, args["profile_id"], args.get("channel_id", ""))
+            res = hub.upsert_post(
+                profile_id=args["profile_id"],
+                platform_name=args["platform"],
+                caption=args.get("caption", ""),
+                title=args.get("title", ""),
+                pillar=args.get("pillar", "knowledge"),
+                post_format=args.get("post_format", "single_image"),
+                eagle_id=args.get("eagle_id", ""),
+                image_path=args.get("image_path", ""),
+                media=args.get("media"),
+                scheduled_date=args.get("scheduled_date", ""),
+                scheduled_time=args.get("scheduled_time", "09:00"),
+                status=args.get("status", "draft"),
+                owner_agent=gemini_project_bridge.resolve_default_agent_name(mcp_u, args.get("owner_agent", ""), "anti"),
+                channel_id=eff_ch_id,
+                next_actor=args.get("next_actor", ""),
+                handoff_note=args.get("handoff_note", ""),
+                angle_note=args.get("angle_note", ""),
+                cluster_id=args.get("cluster_id", ""),
+                cluster_topic=args.get("cluster_topic", ""),
+                platform_meta=args.get("platform_meta"),
+                notes=args.get("notes", ""),
+                post_id="",
+            )
         audit = hub.audit_post_content(res.get("caption", ""), res["platform"])
         res["audit"] = audit
         if audit["warnings"]:
@@ -10775,6 +10825,45 @@ def _sniff_media_ext(filename: str, content: bytes, content_type: str = "") -> s
     return f"{stem}.jpg"
 
 
+def _resolve_existing_hub_upload_item(raw_ref: str, eagle_id: str = "", filename_hint: str = "") -> dict[str, Any] | None:
+    """Safely resolve an existing file inside `/app/uploads` (via `/app/uploads/...`, `/api/media/...`, or `YYYY-MM/...`) without duplicating bytes or hitting external HTTP."""
+    s = str(raw_ref or "").strip()
+    if not s:
+        return None
+    rel = ""
+    if "/api/media/" in s:
+        rel = s.split("/api/media/", 1)[1].split("?", 1)[0].lstrip("/")
+    elif "/uploads/" in s.replace("\\", "/"):
+        rel = s.replace("\\", "/").split("/uploads/", 1)[1].split("?", 1)[0].lstrip("/")
+    elif not s.startswith(("http://", "https://", "/")):
+        rel = s.split("?", 1)[0].lstrip("/")
+    if not rel:
+        return None
+    local_fp = media.resolve_uploaded_file(rel)
+    if not local_fp or not local_fp.is_file():
+        return None
+    true_rel = local_fp.resolve().relative_to(media.UPLOADS_DIR.resolve()).as_posix()
+    ext = local_fp.suffix.lower()
+    raw_name = filename_hint.strip() if filename_hint.strip() else local_fp.name
+    # Strip 12-hex prefix `<12hex>_<orig_name>` if no explicit filename hint was given
+    if not filename_hint.strip() and len(raw_name) > 13 and raw_name[12] == "_" and all(c in "0123456789abcdef" for c in raw_name[:12].lower()):
+        raw_name = raw_name[13:]
+    item: dict[str, Any] = {
+        "filename": raw_name,
+        "rel_path": true_rel,
+        "path": str(local_fp),
+        "url": f"/api/media/{true_rel}",
+        "type": "video" if ext in media.VIDEO_EXTS else "image",
+        "size": local_fp.stat().st_size,
+        "converted_heic": False,
+        "sanitized": False,
+        "sanitize_method": "existing_hub_upload",
+    }
+    if eagle_id.strip():
+        item["eagle_id"] = eagle_id.strip()
+    return item
+
+
 def _download_external_media_safe(url: str, self_base_url: str = "") -> tuple[str, bytes]:
     import ipaddress
     import socket
@@ -10784,12 +10873,11 @@ def _download_external_media_safe(url: str, self_base_url: str = "") -> tuple[st
     if not clean_url:
         raise ValueError("URL ảnh trống.")
 
-    # Fast-path if referencing an image already hosted on this Hub (/api/media/...)
-    if "/api/media/" in clean_url:
-        rel = clean_url.split("/api/media/", 1)[1].split("?", 1)[0].lstrip("/")
-        local_fp = media.resolve_uploaded_file(rel)
-        if local_fp and local_fp.is_file():
-            return local_fp.name, local_fp.read_bytes()
+    # Fast-path if referencing an image already hosted on this Hub (/api/media/... or /app/uploads/...)
+    existing_item = _resolve_existing_hub_upload_item(clean_url)
+    if existing_item:
+        local_fp = Path(existing_item["path"])
+        return existing_item["filename"], local_fp.read_bytes()
 
     parsed = urllib.parse.urlparse(clean_url)
     if parsed.scheme not in ("https", "http"):
@@ -10882,6 +10970,15 @@ async def _ingest_gpt_media_to_post(
 
     saved_items: list[dict[str, Any]] = []
     hint_name = str(payload.get("filename") or "gpt_edited.jpg").strip() or "gpt_edited.jpg"
+    req_eagle_id = str(payload.get("eagle_id") or "").strip()
+
+    # 0. Direct zero-copy re-link of an existing file inside `/app/uploads` (`local_upload_path` or internal `image_url`)
+    local_ref = str(payload.get("local_upload_path") or "").strip()
+    if local_ref:
+        ex_item = _resolve_existing_hub_upload_item(local_ref, eagle_id=req_eagle_id, filename_hint=str(payload.get("filename") or ""))
+        if not ex_item:
+            raise ValueError(f"Không tìm thấy file nội bộ hợp lệ trong /app/uploads: '{local_ref}'")
+        saved_items.append(ex_item)
 
     # 1. OpenAI Custom GPT Actions file uploads (`openaiFileIdRefs`)
     file_refs = payload.get("openaiFileIdRefs")
@@ -10893,16 +10990,27 @@ async def _ingest_gpt_media_to_post(
                 eff_name = _sniff_media_ext(str(ref.get("name") or fname), raw, str(ref.get("mime_type") or ""))
                 saved_items.append(media.save_uploaded_bytes(eff_name, raw))
 
-    # 2. Explicit image_url / image_urls
+    # 2. Explicit image_url / image_urls (zero-copy fast-path if already inside Hub `/app/uploads` or `/api/media/`)
     urls: list[str] = []
     if payload.get("image_url"):
         urls.append(str(payload["image_url"]).strip())
     if isinstance(payload.get("image_urls"), list):
         urls.extend(str(u).strip() for u in payload["image_urls"] if str(u).strip())
     for idx_u, u_str in enumerate(urls):
+        ex_u_item = _resolve_existing_hub_upload_item(
+            u_str,
+            eagle_id=req_eagle_id if len(urls) == 1 else "",
+            filename_hint=str(payload.get("filename") or "") if len(urls) == 1 else "",
+        )
+        if ex_u_item:
+            saved_items.append(ex_u_item)
+            continue
         fname, raw = await asyncio.to_thread(_download_external_media_safe, u_str, base_url)
         use_name = _sniff_media_ext(hint_name if (len(urls) == 1 and payload.get("filename")) else fname, raw)
-        saved_items.append(media.save_uploaded_bytes(use_name, raw))
+        up_item = media.save_uploaded_bytes(use_name, raw)
+        if req_eagle_id and len(urls) == 1:
+            up_item["eagle_id"] = req_eagle_id
+        saved_items.append(up_item)
 
     # 3. Base64 image bytes (`image_base64`)
     b64_raw = str(payload.get("image_base64") or "").strip()
@@ -10947,6 +11055,10 @@ async def _ingest_gpt_media_to_post(
         "image_path": new_media[0].get("path", "") if new_media else "",
         "post_format": auto_fmt,
     }
+    if req_eagle_id:
+        updates["eagle_id"] = req_eagle_id
+    elif new_media and new_media[0].get("eagle_id") and not existing.get("eagle_id"):
+        updates["eagle_id"] = str(new_media[0]["eagle_id"])
     for str_k in ("title", "caption", "angle_note", "handoff_note", "next_actor", "notes"):
         if str_k in payload and payload[str_k] is not None and str(payload[str_k]).strip() != "":
             updates[str_k] = str(payload[str_k])

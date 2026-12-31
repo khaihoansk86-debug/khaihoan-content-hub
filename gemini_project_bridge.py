@@ -424,21 +424,69 @@ def save_project_posts(
             if pmk in it and it[pmk] is not None and it[pmk] != "":
                 pm[pmk] = it[pmk]
 
-        fmt = str(it.get("post_format") or ("text_only" if plat == "threads" and not pm.get("photo_brief") else "single_image")).strip()
-        next_act = str(it.get("next_actor") or "").strip()
-        if not next_act:
-            next_act = "anti" if (pm.get("photo_brief") and fmt != "text_only" and not it.get("media")) else "human"
-
-        eff_post_id = ""
         if post_ref_id:
             ex = hub.get_post(post_ref_id, db_path=db_path)
             if user and not is_mgr and not auth.can_access_channel(user, ex["profile_id"], ex.get("channel_id", ""), require_channel=True):
                 raise PermissionError("Bạn không có quyền sửa bài viết của Page này.")
-            eff_post_id = ex["id"]
-            pid = ex["profile_id"]
-            plat = ex["platform"]
-            if not cid:
-                cid = ex.get("channel_id", "")
+            if cid and user and not is_mgr and not auth.can_access_channel(user, ex["profile_id"], cid, require_channel=True):
+                raise PermissionError(f"Bạn không được phân quyền Page '{cid}'.")
+
+            patch_fields: dict[str, Any] = {"owner_agent": owner_ag}
+            if cid:
+                patch_fields["channel_id"] = cid
+            if "platform" in it and str(it.get("platform") or "").strip():
+                patch_fields["platform"] = plat
+            if "status" in it or "status" in payload:
+                patch_fields["status"] = req_status
+
+            for str_k in (
+                "title",
+                "caption",
+                "pillar",
+                "post_format",
+                "eagle_id",
+                "image_path",
+                "scheduled_date",
+                "scheduled_time",
+                "handoff_note",
+                "angle_note",
+                "cluster_id",
+                "cluster_topic",
+                "notes",
+            ):
+                if str_k in it and it[str_k] is not None:
+                    val_s = str(it[str_k])
+                    # Never wipe existing non-empty title/eagle_id/image_path/schedule when caller omits or passes blank string
+                    if str_k in ("title", "eagle_id", "image_path", "scheduled_date", "scheduled_time", "pillar", "post_format") and not val_s.strip():
+                        continue
+                    patch_fields[str_k] = val_s
+
+            if "media" in it and isinstance(it.get("media"), list):
+                # Protect existing media unless caller passes non-empty media or explicit clear_media=True
+                if len(it["media"]) > 0 or bool(it.get("clear_media")):
+                    patch_fields["media"] = it["media"]
+
+            if pm:
+                patch_fields["platform_meta"] = pm
+
+            explicit_next = str(it.get("next_actor") or "").strip()
+            if explicit_next:
+                patch_fields["next_actor"] = explicit_next
+            else:
+                merged_pm = {**(ex.get("platform_meta") or {}), **pm}
+                eff_fmt = str(patch_fields.get("post_format") or ex.get("post_format") or "single_image").strip()
+                has_any_media = bool(patch_fields.get("media") or ex.get("media") or patch_fields.get("image_path") or ex.get("image_path") or patch_fields.get("eagle_id") or ex.get("eagle_id"))
+                if merged_pm.get("photo_brief") and eff_fmt != "text_only" and not has_any_media:
+                    patch_fields["next_actor"] = "anti"
+
+            p_saved = hub.update_post(ex["id"], patch_fields, db_path=db_path)
+            saved_posts.append(p_saved)
+            continue
+
+        fmt = str(it.get("post_format") or ("text_only" if plat == "threads" and not pm.get("photo_brief") else "single_image")).strip()
+        next_act = str(it.get("next_actor") or "").strip()
+        if not next_act:
+            next_act = "anti" if (pm.get("photo_brief") and fmt != "text_only" and not it.get("media")) else "human"
 
         p_saved = hub.upsert_post(
             profile_id=pid,
@@ -448,6 +496,8 @@ def save_project_posts(
             caption=str(it.get("caption") or ""),
             pillar=str(it.get("pillar") or "knowledge"),
             post_format=fmt,
+            eagle_id=str(it.get("eagle_id") or ""),
+            image_path=str(it.get("image_path") or ""),
             media=it.get("media") if isinstance(it.get("media"), list) else None,
             scheduled_date=str(it.get("scheduled_date") or ""),
             scheduled_time=str(it.get("scheduled_time") or "09:30"),
@@ -460,7 +510,7 @@ def save_project_posts(
             cluster_topic=str(it.get("cluster_topic") or ""),
             platform_meta=pm,
             notes=str(it.get("notes") or ""),
-            post_id=eff_post_id,
+            post_id="",
             db_path=db_path,
         )
         saved_posts.append(p_saved)
