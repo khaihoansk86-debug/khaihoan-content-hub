@@ -93,7 +93,7 @@ PLATFORMS: dict[str, dict[str, Any]] = {
 
 VALID_STATUSES = ("idea", "draft", "review", "approved", "filled", "posted")
 VALID_FORMATS = ("single_image", "carousel", "video_reels", "text_only", "seo_article")
-VALID_NEXT_ACTORS = ("human", "anti", "gpt", "done")
+VALID_NEXT_ACTORS = ("human", "anti", "gpt", "gemini", "done")
 KNOWLEDGE_CATEGORIES = ("eeat", "planning", "voice", "sop")
 VALID_DEV_STATUSES = ("backlog", "in_progress", "testing", "done")
 VALID_DEV_TYPES = ("feature", "bug", "update", "hotfix", "automation", "infra")
@@ -7796,9 +7796,10 @@ DEFAULT_KNOWLEDGE_ITEMS: list[dict[str, Any]] = [
         "content": (
             "Nguyên tắc vận hành Bàn Làm Việc Chung:\n"
             "1. Trước khi lập kế hoạch hoặc viết bài, Anti & GPT PHẢI gọi `hub_get_workbench` + `hub_list_knowledge` để đọc trọn bộ E-E-A-T, Prompt kế hoạch, Brand Voice và Skill nền tảng mới nhất.\n"
-            "2. Mọi sản phẩm tạo ra đều đẩy thẳng lên bàn (`posts`), ghi rõ `owner_agent` ('gpt' hoặc 'anti') và điền `handoff_note` tóm tắt ngắn điều vừa làm.\n"
+            "2. Mọi sản phẩm tạo ra đều đẩy thẳng lên bàn (`posts`), ghi rõ `owner_agent` ('gemini', 'gpt' hoặc 'anti') và điền `handoff_note` tóm tắt ngắn điều vừa làm.\n"
             "3. Quy ước `next_actor` (đang tới lượt ai):\n"
-            "   - `gpt`: chờ ChatGPT viết / lên kế hoạch / tạo biến thể.\n"
+            "   - `gemini`: chờ Gemini lên kế hoạch / viết bài / thẩm định nội dung.\n"
+            "   - `gpt`: chờ ChatGPT viết / lên kế hoạch / chỉnh ảnh.\n"
             "   - `anti`: chờ Antigravity kiểm tra E-E-A-T, tối ưu Hook, gắn ảnh Eagle hoặc sửa code/ops.\n"
             "   - `human`: đã sẵn sàng trên bàn để Sếp đọc kết quả, duyệt hoặc trả lại.\n"
             "   - `done`: đã đăng xong."

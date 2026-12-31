@@ -586,7 +586,7 @@ function renderCategoryQueueWorkspace(mode, modePosts) {
     const checked = CAT_QUEUE_STATE.selectedIds.has(p.id);
     const snippet = (p.caption || '').replace(/\s+/g, ' ').slice(0, 90);
     const audit = typeof wbAuditPost === 'function' ? wbAuditPost(p) : null;
-    const ownerTag = p.owner_agent === 'gpt' ? '💬 GPT' : (p.owner_agent === 'anti' ? '🤖 Anti' : (p.owner_agent === 'mcp_agent' ? '🤖 Agent' : '👤'));
+    const ownerTag = p.owner_agent === 'gpt' ? '💬 GPT' : (p.owner_agent === 'gemini' ? '✨ Gemini' : (p.owner_agent === 'anti' ? '🤖 Anti' : (p.owner_agent === 'mcp_agent' ? '🤖 Agent' : '👤')));
     return `
       <tr onclick="openSidePeek('${p.id}')" style="cursor:pointer;">
         <td onclick="event.stopPropagation()" style="width:34px;">

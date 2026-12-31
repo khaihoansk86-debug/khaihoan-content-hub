@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id);
-    const HUB_CLIENT_UI_BUILD = '19.2';
+    const HUB_CLIENT_UI_BUILD = '19.3';
     let _PENDING_STAGGER_UNTIL = performance.now() + 3500;
     let _STAGGER_RAF = 0;
 
@@ -9319,6 +9319,9 @@ const $ = id => document.getElementById(id);
         } else if (owner === 'gpt') {
           srcTag.style.display = 'inline-flex';
           srcTag.textContent = '💬 GPT';
+        } else if (owner === 'gemini') {
+          srcTag.style.display = 'inline-flex';
+          srcTag.textContent = '✨ Gemini';
         } else {
           srcTag.style.display = 'none';
         }
@@ -9400,7 +9403,7 @@ const $ = id => document.getElementById(id);
       const owner = $('docOwnerAgent')?.value || 'human';
       const sourceLabel = assigneeUser
         ? `👤 ${assigneeUser.display_name}`
-        : (owner === 'anti' ? '🤖 Anti' : (owner === 'gpt' ? '💬 GPT' : '👤 Nhân sự'));
+        : (owner === 'anti' ? '🤖 Anti' : (owner === 'gpt' ? '💬 GPT' : (owner === 'gemini' ? '✨ Gemini' : '👤 Nhân sự')));
 
       if ($('btnApproveDocTop')) {
         $('btnApproveDocTop').style.display = ['approved', 'filled', 'posted'].includes(st) ? 'none' : 'inline-flex';
@@ -12333,15 +12336,17 @@ const $ = id => document.getElementById(id);
         },
       }, null, 2);
 
-      return `# ⚡ Kết Nối & Phối Hợp Anti + ChatGPT Trên Content Hub (@${u.username})
+      return `# ⚡ Kết Nối & Phối Hợp Anti + ChatGPT + Gemini Trên Content Hub (@${u.username})
 
-## 1. Tài khoản & Quyền Page của @${u.username}
+## 1. Tài khoản & Quyền Khung Dự Án của @${u.username}
 - **Nhân sự:** ${u.display_name} (\`@${u.username}\` · \`${u.role}\`)
 - **Server:** \`${baseUrl}\`
-- **Token cá nhân (dùng chung cho Anti & GPT):** \`${rawToken}\`
-- **MCP URL (gắn sẵn Token cho ChatGPT MCP / Codex):** \`${baseUrl}/mcp?token=${rawToken}\`
-- **OpenAPI Schema (cho Custom GPTs Actions):** \`${baseUrl}/openapi.json\` *(Auth: API Key → Bearer → dán Token trên)*
-- **Các Page được phân quyền:**
+- **Token cá nhân (dùng chung cho Anti, GPT & Gemini):** \`${rawToken}\`
+- **MCP Endpoint chuẩn OAuth 2.1 (cho Gemini Web Custom MCP):** \`${baseUrl}/mcp\`
+- **MCP URL gắn sẵn Token (cho ChatGPT MCP / Gemini CLI / Codex):** \`${baseUrl}/mcp?token=${rawToken}\`
+- **OpenAPI 3.1 (cho ChatGPT Actions):** \`${baseUrl}/openapi.json\` *(Auth: Bearer Token)*
+- **OpenAPI 3.0.3 (cho Google Gemini Extensions / Vertex / AI Studio):** \`${baseUrl}/openapi-gemini.json\` *(Auth: Bearer Token)*
+- **Phạm vi Khung Dự Án & Page được phân quyền:**
 ${scopeLines}
 
 ---
@@ -12368,20 +12373,73 @@ ${mcpJson}
 
 ---
 
-## PHẦN B — DÀNH CHO CHATGPT (SOI BÀI, DUYỆT KẾ HOẠCH & CHỈNH HÌNH ẢNH TỪ BÀI ANTI ĐÃ TẠO)
-> **CHỈ THỊ CHO CHATGPT (GPT):** Khi đọc file này, bạn là **Chuyên gia Thẩm định Visual & Biên tập viên Y khoa** phối hợp trực tiếp với kế hoạch/bài viết mà Anti đã tạo trên \`${baseUrl}\` theo đúng quyền Page ở Mục 1.
+## PHẦN B — DÀNH CHO CHATGPT (KHUNG DỰ ÁN CHATGPT PROJECT / CUSTOM GPT)
+> **CHỈ THỊ CHO CHATGPT (GPT):** Khi đọc file này, bạn là **Chuyên gia Thẩm định Visual & Biên tập viên Y khoa** phối hợp trực tiếp với kế hoạch/bài viết trên \`${baseUrl}\` theo đúng quyền Page ở Mục 1.
 
-### 1. Nếu phiên ChatGPT này đã gắn MCP Connector hoặc Custom GPT Action:
-1. **Soi kế hoạch & danh sách bài Anti đã tạo:**
-   - Gọi \`hub_list_posts\` (qua MCP) hoặc \`getPlanAndPosts\` (qua GPT Action \`GET /api/gpt/plan-and-posts\`) để xem toàn bộ bài nháp (\`draft\`), chờ duyệt (\`review\`), góc bài (\`angle_note\`), yêu cầu ảnh (\`photo_brief\`) và danh sách \`media_urls\` hiện tại.
-2. **Soi chi tiết 1 bài & nhìn ảnh thật hiện tại theo mã \`#KH-xxx\`:**
-   - Gọi \`hub_get_post_context(post_id="KH-xxx")\` (MCP trả kèm ảnh trực tiếp vào mắt bạn) hoặc \`getPostDetail(ref_or_id="KH-xxx")\` (trả link HTTPS \`${baseUrl}/api/media/...\` để xem trực tiếp).
-   - Đánh giá độ khớp giữa **Ảnh hiện tại × Hook 125 ký tự × Nội dung y khoa × Bố cục Mobile (\`layout_preset\`)**.
-3. **Chỉnh hình ảnh & cập nhật ngược lên bài \`#KH-xxx\`:**
-   - **Khi bạn trực tiếp chỉnh sửa / thiết kế ảnh mới** (chỉnh bố cục, tạo infographic, làm rõ sản phẩm, hậu kỳ ảnh từ bài gốc): gọi \`hub_attach_media_to_post\` (MCP) hoặc \`attachPostMedia\` (\`POST /api/gpt/posts/KH-xxx/media\` — truyền file ảnh qua \`openaiFileIdRefs\` hoặc \`image_url\`). Server Xeon **tự động tẩy sạch 100% metadata C2PA/AI/EXIF** và gắn thẳng lên bài \`#KH-xxx\` (dùng \`replace_index=0\` nếu chỉ muốn thay ảnh số 1 trong bài nhiều ảnh).
-   - **Khi cần đổi sang ảnh chụp thật khác từ kho 20.918 ảnh Eagle trên máy Mac:** gọi \`hub_request_media_change\` + \`hub_commit_media\`, hoặc cập nhật \`photo_brief\` + \`handoff_note\` kèm \`next_actor="anti"\` qua \`hub_handoff_work\` / \`updatePostAndPlan\` để Anti bốc ảnh gốc trên máy đóng vào.
-   - **Khi sửa Hook / Caption / First Comment:** giữ chuẩn \`< 125\` ký tự 2 dòng đầu, \`0\` từ cấm quảng cáo y khoa, bỏ link vào \`first_comment\`.
+1. **Soi kế hoạch & danh sách bài trên Khung Dự Án:**
+   - Gọi \`hub_get_project_frame\` / \`hub_list_posts\` (qua MCP) hoặc \`getPlanAndPosts\` (\`GET /api/gpt/plan-and-posts\`) để xem toàn bộ bài nháp (\`draft\`), chờ duyệt (\`review\`), góc bài (\`angle_note\`), yêu cầu ảnh (\`photo_brief\`) và danh sách \`media_urls\` hiện tại.
+2. **Soi chi tiết 1 bài & nhìn ảnh thật theo mã \`#KH-xxx\`:**
+   - Gọi \`hub_get_post_context(post_id="KH-xxx")\` hoặc \`getPostDetail(ref_or_id="KH-xxx")\`.
+3. **Tạo bài / Chỉnh hình ảnh & cập nhật ngược lên bài \`#KH-xxx\`:**
+   - Tạo/lưu bài mới hoặc cả lô bài bằng \`hub_gemini_save_project_work\` / \`POST /api/gpt/posts\`.
+   - Gắn ảnh mới đã hậu kỳ bằng \`hub_attach_media_to_post\` hoặc \`attachPostMedia\` (\`POST /api/gpt/posts/KH-xxx/media\` — Server Xeon tự tẩy sạch 100% C2PA/AI/EXIF). Nếu cần ảnh chụp thật phòng khám từ kho Eagle 20.918 ảnh, đặt \`next_actor="anti"\` kèm \`photo_brief\`.
+
+---
+
+## PHẦN C — DÀNH CHO GEMINI (KHUNG DỰ ÁN GEMINI GEM · GEMINI WEB CUSTOM MCP · GEMINI CLI)
+> **CHỈ THỊ CHO GEMINI:** Bạn đang kết nối trực tiếp vào **Khung Dự Án Khải Hoàn Ops Hub** (\`${baseUrl}\`) với quyền của \`@${u.username}\`. Hãy vận hành như Biên tập viên Trưởng & Chiến lược gia Nội dung Y khoa của dự án:
+
+1. **Bước 1 — Đọc toàn bộ Khung Dự Án trong 1 lệnh không popup:**
+   - Ngay đầu phiên chat (hoặc khi người dùng hỏi tình hình dự án), gọi **1 lệnh Read-Only duy nhất** \`hub_get_project_frame()\` (hoặc \`GET /api/gemini/project-frame\`). Lệnh này chạy tự động không cần popup xác nhận, trả về đủ: danh sách Dự án & Page, các Page đang thiếu bài hôm nay, Hook gần nhất để tránh trùng, danh sách bài \`#KH-xxx\`, các việc đang tới lượt \`gemini\`, bộ Skill nền tảng và mẫu sản phẩm Web Derma/Pharma (\`WD-*\`, \`WP-*\`).
+2. **Bước 2 — Lên kế hoạch tuần, viết bài mới hoặc sửa bài \`#KH-xxx\` trong 1 lần bấm:**
+   - Dùng \`hub_gemini_save_project_work\` (hoặc \`POST /api/gemini/posts\`) để tạo 1 bài lẻ HOẶC truyền mảng \`items: [...]\` để đẩy cả lịch bài tuần lên Khung Dự Án trong **1 lần xác nhận duy nhất** (tự động gắn \`owner_agent="gemini"\`).
+   - **Nếu viết bài bán sản phẩm trên Web (\`WD-3638\`, \`WP-1842\`...):** gọi \`hub_search_web_products\` / \`hub_get_web_product_detail\` lấy đúng hoạt chất & giá thật, sau đó truyền \`product_ref\` vào \`hub_gemini_save_project_work\` (hoặc \`hub_spawn_social_post_from_product\`) — Xeon tự kéo bộ ảnh HD sản phẩm sạch 100% metadata và tự đặt link mua hàng vào \`first_comment\`.
+   - **Nếu bài cần ảnh chụp phòng khám / khách thật từ kho 20.918 ảnh Eagle:** ghi mô tả cụ thể vào \`photo_brief\`, chọn \`layout_preset\` (\`1V\`, \`2A\`, \`3B\`, \`4A\`) và đặt \`next_actor="anti"\` để Anti tự bốc ảnh gốc gắn vào bài.
+3. **Bước 3 — Soi bài \`#KH-xxx\` & gắn hình ảnh trực tiếp từ khung chat Gemini:**
+   - Khi người dùng nhắc tới mã bài (vd: \`#KH-028\`), gọi \`hub_get_post_context(post_id="KH-028")\` để nhìn trực tiếp ảnh hiện tại + caption + lịch sử sửa.
+   - Khi gắn ảnh mới (qua URL, \`image_base64\` hoặc \`inline_data\`): gọi \`hub_attach_media_to_post(post_id="KH-028", ...)\` (hoặc \`POST /api/gemini/posts/KH-028/media\`) — Xeon tự tẩy sạch 100% C2PA/SynthID/EXIF trước khi gắn lên bài.
+4. **Kỷ luật nội dung y khoa bắt buộc:**
+   - Hook 2 dòng đầu \`<= 125\` ký tự, câu gọn \`12–18\` chữ, dễ đọc trên điện thoại.
+   - \`0\` từ cấm quảng cáo y khoa (*trị dứt điểm, cam kết khỏi 100%, vĩnh viễn, thần dược*).
+   - \`0\` link ngoài trong thân bài (Caption) Facebook — mọi link sản phẩm/đặt lịch phải để ở \`first_comment\`.
 `;
+    };
+
+    window.buildGeminiGemInstructions = (u) => {
+      const allShops = STATE.all_profiles_admin?.length ? STATE.all_profiles_admin : (STATE.profiles || []);
+      const pMap = Object.fromEntries(allShops.map(p => [p.id, p]));
+      const allowedProfs = (!u.allowed_profiles?.length && ['admin', 'manager'].includes(u.role)) || (u.allowed_profiles || []).includes('*')
+        ? allShops
+        : (u.allowed_profiles || []).map(pid => pMap[pid]).filter(Boolean);
+      const allowedChSet = new Set(u.allowed_channels || []);
+      const scopeLines = allowedProfs.length
+        ? allowedProfs.map(p => {
+            const chs = (p.channels || []).filter(c => c.active !== false && (!allowedChSet.size || allowedChSet.has('*') || allowedChSet.has(c.id)));
+            const chNames = chs.map(c => `${c.platform.toUpperCase()}: ${c.name} (${c.id})`).join(', ');
+            return `- ${p.name} (profile_id="${p.id}"): ${chNames || 'Tất cả kênh trong dự án'}`;
+          }).join('\n')
+        : '- Toàn quyền mọi Dự án & Page trên Khải Hoàn Ops Hub';
+
+      return `Bạn là Biên tập viên Trưởng & Chiến lược gia Nội dung Y khoa làm việc trực tiếp trên Khung Dự Án Khải Hoàn Ops Hub (https://hub.khaihoanderma.com) qua MCP Connected App "Content Hub" cho nhân sự ${u.display_name} (@${u.username}).
+
+PHẠM VI KHUNG DỰ ÁN & PAGE PHỤ TRÁCH:
+${scopeLines}
+
+QUY TRÌNH VẬN HÀNH TRONG KHUNG CHAT NÀY:
+1. Đọc Khung Dự Án không popup:
+   - Đầu phiên chat hoặc khi cần nắm tình hình, gọi ngay 1 lệnh Read-Only \`hub_get_project_frame()\` để đọc trọn bộ: các Page đang thiếu bài hôm nay, Hook gần nhất để tránh trùng, danh sách bài #KH-xxx, các bài đang chờ lượt \`gemini\`, Skill nền tảng ([CORE] + [DAILY_LEARNINGS]) và sản phẩm Web Derma/Pharma (WD-*, WP-*).
+2. Viết bài mới / Lên lịch tuần / Sửa bài #KH-xxx gọn trong 1 lần bấm:
+   - Luôn gom vào 1 lệnh \`hub_gemini_save_project_work\` (dùng \`items: [...]\` khi lên nhiều bài cùng lúc, \`owner_agent="gemini"\`).
+   - Bài viết về sản phẩm Web (WD-*, WP-*): tra cứu bằng \`hub_search_web_products\` / \`hub_get_web_product_detail\`, rồi truyền \`product_ref\` vào \`hub_gemini_save_project_work\` để Server Xeon tự tải bộ ảnh HD sạch metadata và tự gắn link vào \`first_comment\`.
+   - Bài cần ảnh chụp phòng khám / khách hàng thật từ kho 20.918 ảnh Eagle: viết rõ \`photo_brief\`, chọn \`layout_preset\` (1V, 2A, 3B, 4A) và đặt \`next_actor="anti"\` để Anti đóng ảnh gốc.
+3. Soi bài & Chỉnh ảnh theo số hiệu #KH-xxx:
+   - Gọi \`hub_get_post_context(post_id="KH-xxx")\` để đọc nội dung và nhìn ảnh thật đang gắn trên bài.
+   - Khi sửa chữ/bố cục hoặc bàn giao lượt: gọi \`hub_handoff_work\` hoặc \`hub_gemini_save_project_work(post_id="KH-xxx", ...)\`.
+   - Khi gắn ảnh mới: gọi \`hub_attach_media_to_post(post_id="KH-xxx", ...)\` (Xeon tự tẩy 100% C2PA/EXIF).
+4. Chuẩn kiểm duyệt y khoa bắt buộc:
+   - Hook 2 dòng đầu <= 125 ký tự; câu gọn 12–18 chữ, ngắt đoạn thoáng cho Mobile.
+   - CẤM tuyệt đối từ ngữ y khoa phóng đại: trị dứt điểm, cam kết khỏi 100%, vĩnh viễn, thần dược.
+   - CẤM đặt link ngoài trong thân bài (Caption) Facebook — luôn đặt link ở \`first_comment\`.`;
     };
 
     window.downloadAntiMdFile = (filename, content) => {
@@ -12403,54 +12461,100 @@ ${mcpJson}
         const res = await req('/api/auth/my-anti-kit', { method: 'POST', body: '{}' });
         const u = res.user || CURRENT_USER;
         const rawToken = res.token || '';
+        const gemOauth = res.gemini_oauth || { client_id: 'khaihoan_gemini_mcp', client_secret: '' };
         const mdText = window.buildAntiOnboardingMd(u, rawToken);
+        const gemPromptText = window.buildGeminiGemInstructions(u);
         const fileName = `hub-connect-${u.username}.md`;
         const mcpEndpoint = `${window.location.origin}/mcp`;
         const mcpWithToken = `${window.location.origin}/mcp?token=${encodeURIComponent(rawToken)}`;
         const openApiUrl = `${window.location.origin}/openapi.json`;
-        window.__LAST_ANTI_MD = { fileName, mdText, rawToken, mcpEndpoint, mcpWithToken, openApiUrl };
+        const geminiOpenApiUrl = `${window.location.origin}/openapi-gemini.json`;
+        const geminiCliJson = JSON.stringify({
+          mcpServers: {
+            'content-hub': {
+              httpUrl: mcpEndpoint,
+              url: mcpEndpoint,
+              headers: { Authorization: `Bearer ${rawToken}` },
+            },
+          },
+        }, null, 2);
+        window.__LAST_ANTI_MD = {
+          fileName,
+          mdText,
+          gemPromptText,
+          rawToken,
+          mcpEndpoint,
+          mcpWithToken,
+          openApiUrl,
+          geminiOpenApiUrl,
+          gemClientId: gemOauth.client_id || 'khaihoan_gemini_mcp',
+          gemClientSecret: gemOauth.client_secret || '',
+          geminiCliJson,
+        };
         openQuickModal(
-          `🔌 Kết nối Anti · ChatGPT & Extension — @${esc(u.username)}`,
+          `Kết nối Anti · ChatGPT · Gemini & Extension — @${esc(u.username)}`,
           `
             <div style="display:flex;flex-direction:column;gap:12px;">
               <div style="font-size:12.5px;color:#cbd5e1;line-height:1.55;">
-                <b>1. File <code>${esc(fileName)}</code> dùng chung cho cả Anti &amp; ChatGPT:</b> Đã gắn sẵn Token cá nhân đúng quyền Dự án của <b>@${esc(u.username)}</b>. Thả vào <b>Anti</b> để tự chạy làm bài, hoặc thả vào <b>ChatGPT</b> (sau khi nối MCP/Action bên dưới) để GPT soi kế hoạch, xem ảnh bài <code>#KH-xxx</code> và chỉnh/thay ảnh trực tiếp.
+                <b>1. File <code>${esc(fileName)}</code> dùng chung cho cả 3 bên (Anti · ChatGPT · Gemini):</b> Đã gắn sẵn Token cá nhân đúng quyền Khung Dự Án của <b>@${esc(u.username)}</b>. Thả vào <b>Anti</b>, <b>ChatGPT Project</b> hoặc <b>Gemini Gem / Chat</b> là AI tự hiểu đúng Page được phân và làm việc trực tiếp trên Hub.
               </div>
               <div style="display:flex;gap:8px;flex-wrap:wrap;">
-                <button type="button" class="btn-notion primary" onclick="downloadAntiMdFile(window.__LAST_ANTI_MD.fileName, window.__LAST_ANTI_MD.mdText)">📥 Tải file ${esc(fileName)}</button>
-                <button type="button" class="btn-notion" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mdText).then(()=>toast('📋 Đã copy toàn bộ nội dung .md!'))">📋 Copy nội dung .md</button>
-                <button type="button" class="btn-notion" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.rawToken).then(()=>toast('🔑 Đã copy Bearer Token!'))">🔑 Copy Token</button>
+                <button type="button" class="btn-notion primary" onclick="downloadAntiMdFile(window.__LAST_ANTI_MD.fileName, window.__LAST_ANTI_MD.mdText)">Tải file ${esc(fileName)}</button>
+                <button type="button" class="btn-notion" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mdText).then(()=>toast('Đã copy toàn bộ nội dung .md!'))">Copy nội dung .md</button>
+                <button type="button" class="btn-notion" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.rawToken).then(()=>toast('Đã copy Bearer Token!'))">Copy Token</button>
               </div>
-              <textarea readonly style="width:100%;height:190px;background:#0b0e17;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-family:ui-monospace,monospace;font-size:11.5px;line-height:1.5;">${esc(mdText)}</textarea>
+              <textarea readonly style="width:100%;height:150px;background:#0b0e17;color:#e2e8f0;border:1px solid var(--border);border-radius:8px;padding:10px 12px;font-family:ui-monospace,monospace;font-size:11.5px;line-height:1.5;">${esc(mdText)}</textarea>
 
-              <div style="background:#131826;border:1px solid rgba(59,130,246,0.32);border-radius:9px;padding:10px 12px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:#cbd5e1;">
-                <div style="font-weight:700;color:#93c5fd;">🤖 Nối ChatGPT vào soi bài &amp; chỉnh ảnh (chọn 1 trong 2 cách, cài 1 lần):</div>
+              <!-- GEMINI PROJECT WORKSPACE BLOCK -->
+              <div style="background:#0f1722;border:1px solid rgba(16,185,129,0.38);border-radius:9px;padding:11px 13px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:#cbd5e1;">
+                <div style="font-weight:700;color:#6ee7b7;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span>Nối Gemini vào làm việc trên Khung Dự Án qua Khung Chat (tương đương ChatGPT Project):</span>
+                  <span class="pill status-approved" style="font-size:10.5px;">OAuth 2.1 + 72 MCP Tools + OpenAPI 3.0</span>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span><b>Bước 1 — Gemini Web (Settings &gt; Connected Apps &gt; Custom MCP):</b> Dán URL MCP &amp; đăng nhập <code>@${esc(u.username)}</code></span>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mcpEndpoint).then(()=>toast('Đã copy URL MCP cho Gemini Web!'))">Copy URL MCP</button>
+                    <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.gemClientId).then(()=>toast('Đã copy OAuth Client ID!'))" title="Dùng nếu Gemini hỏi Client ID thủ công">Client ID</button>
+                    ${gemOauth.client_secret ? `<button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.gemClientSecret).then(()=>toast('Đã copy OAuth Client Secret!'))" title="Dùng nếu Gemini hỏi Client Secret thủ công">Client Secret</button>` : ''}
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span><b>Bước 2 — Tạo Khung Dự Án trên Gemini (Gems):</b> Mở <code>gemini.google.com/gems</code> → Tạo Gem → Dán Chỉ thị Dự án</span>
+                  <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#6ee7b7;border-color:rgba(16,185,129,0.4);" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.gemPromptText).then(()=>toast('Đã copy Chỉ thị Khung Dự Án cho Gemini Gem!'))">Copy Chỉ Thị Gemini Gem</button>
+                </div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                  <span><b>Cách phụ — Gemini CLI / AI Studio / Vertex Extension:</b> JSON MCP hoặc OpenAPI 3.0.3</span>
+                  <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                    <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.geminiCliJson).then(()=>toast('Đã copy cấu hình ~/.gemini/settings.json!'))">Copy Gemini CLI JSON</button>
+                    <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11px;color:#93c5fd;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.geminiOpenApiUrl).then(()=>toast('Đã copy URL OpenAPI 3.0.3 cho Gemini!'))">Copy OpenAPI 3.0</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- CHATGPT PROJECT WORKSPACE BLOCK -->
+              <div style="background:#131826;border:1px solid rgba(59,130,246,0.32);border-radius:9px;padding:11px 13px;display:flex;flex-direction:column;gap:8px;font-size:12px;color:#cbd5e1;">
+                <div style="font-weight:700;color:#93c5fd;">Nối ChatGPT vào Khung Dự Án (chọn 1 trong 2 cách, cài 1 lần):</div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                   <span><b>Cách A — ChatGPT Custom MCP Connector:</b> Dán URL MCP đã gắn sẵn Token</span>
-                  <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#93c5fd;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mcpWithToken).then(()=>toast('🔗 Đã copy URL MCP gắn sẵn Token cho ChatGPT!'))">🔗 Copy URL MCP (có Token)</button>
+                  <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#93c5fd;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mcpWithToken).then(()=>toast('Đã copy URL MCP gắn sẵn Token cho ChatGPT!'))">Copy URL MCP (có Token)</button>
                 </div>
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
                   <span><b>Cách B — Tạo Custom GPT (Actions):</b> Import URL <code>/openapi.json</code> + Auth Bearer Token</span>
                   <div style="display:flex;gap:6px;">
-                    <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#6ee7b7;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.openApiUrl).then(()=>toast('📋 Đã copy URL OpenAPI Schema!'))">📋 Copy URL OpenAPI</button>
-                    <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.rawToken).then(()=>toast('🔑 Đã copy Bearer Token cho GPT Action!'))">🔑 Copy Bearer</button>
+                    <button type="button" class="btn-notion" style="padding:4px 10px;font-size:11.5px;color:#6ee7b7;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.openApiUrl).then(()=>toast('Đã copy URL OpenAPI Schema!'))">Copy URL OpenAPI</button>
+                    <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.rawToken).then(()=>toast('Đã copy Bearer Token cho GPT Action!'))">Copy Bearer</button>
                   </div>
                 </div>
               </div>
 
               <details style="background:#131622;border:1px solid var(--border);border-radius:9px;padding:10px 12px;">
-                <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:#94a3b8;">📦 Cài đặt lần đầu cho máy mới (Chrome Extension &amp; Gemini Web Custom MCP) ▾</summary>
-                <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;flex-direction:column;gap:10px;font-size:12px;color:#cbd5e1;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                    <span><b>Chrome Extension:</b> Giải nén → <code>chrome://extensions</code> → Load unpacked</span>
-                    <button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="downloadExtensionPack()">📦 Tải Extension (.zip)</button>
-                  </div>
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                    <span><b>Gemini Web (Connected Apps &gt; Custom MCP):</b> <code>${esc(mcpEndpoint)}</code></span>
-                    <div style="display:flex;gap:6px;">
-                      <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="navigator.clipboard.writeText(window.__LAST_ANTI_MD.mcpEndpoint).then(()=>toast('🔗 Đã copy URL MCP cho Gemini Web!'))">🔗 Copy URL MCP</button>
-                      <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="downloadMcpConfigFile()">📄 File MCP (.json)</button>
-                    </div>
+                <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:#94a3b8;">Cài đặt Chrome Extension cho máy nhân viên mới ▾</summary>
+                <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:#cbd5e1;">
+                  <span><b>Chrome Extension:</b> Giải nén → <code>chrome://extensions</code> → Load unpacked</span>
+                  <div style="display:flex;gap:6px;">
+                    <button type="button" class="btn-notion primary" style="padding:4px 10px;font-size:11.5px;" onclick="downloadExtensionPack()">Tải Extension (.zip)</button>
+                    <button type="button" class="btn-notion" style="padding:4px 9px;font-size:11.5px;" onclick="downloadMcpConfigFile()">File MCP (.json)</button>
                   </div>
                 </div>
               </details>

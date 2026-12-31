@@ -77,6 +77,7 @@ _load_dotenv(Path(__file__).resolve().parent / ".env")
 
 import auth
 import fb_inbox
+import gemini_project_bridge
 import hub
 import it_workspace
 import media
@@ -817,11 +818,11 @@ TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="hub_get_workbench",
-        description="Lấy toàn bộ bức tranh Bàn Làm Việc Chung trong 1 lệnh cho Anti hoặc GPT: việc tới lượt mình (next_actor), kết quả gần đây của 3 bên, danh mục Kho Tri Thức (E-E-A-T/Prompt/Voice/SOP), Skill nền tảng và thông tin các Page.",
+        description="READ-ONLY: Lấy toàn bộ bức tranh Bàn Làm Việc Chung trong 1 lệnh cho Anti, GPT hoặc Gemini: việc tới lượt mình (next_actor), kết quả gần đây, danh mục Kho Tri Thức (E-E-A-T/Prompt/Voice/SOP), Skill nền tảng và thông tin các Page.",
         input_schema={
             "type": "object",
             "properties": {
-                "actor": {"type": "string", "enum": ["anti", "gpt", "human", ""], "description": "Lọc việc đang tới lượt ai ('anti' hoặc 'gpt')"},
+                "actor": {"type": "string", "enum": ["anti", "gpt", "gemini", "human", ""], "description": "Lọc việc đang tới lượt ai ('anti', 'gpt', 'gemini' hoặc 'human')"},
             },
             "additionalProperties": False,
         },
@@ -872,7 +873,7 @@ TOOLS: list[types.Tool] = [
                 "title": {"type": "string"},
                 "tags": {"type": "string"},
                 "content": {"type": "string"},
-                "updated_by": {"type": "string", "description": "anti | gpt | human"},
+                "updated_by": {"type": "string", "description": "anti | gpt | gemini | human"},
             },
             "required": ["title", "content"],
             "additionalProperties": False,
@@ -880,12 +881,12 @@ TOOLS: list[types.Tool] = [
     ),
     types.Tool(
         name="hub_handoff_work",
-        description="Cập nhật kết quả lên Bàn Làm Việc và chuyền lượt cho bên tiếp theo (next_actor: human | anti | gpt | done) kèm ghi chú bàn giao handoff_note.",
+        description="Cập nhật kết quả lên Bàn Làm Việc và chuyền lượt cho bên tiếp theo (next_actor: human | anti | gpt | gemini | done) kèm ghi chú bàn giao handoff_note.",
         input_schema={
             "type": "object",
             "properties": {
                 "post_id": {"type": "string", "description": "ID hoặc Số hiệu bài viết (vd: KH-001, #KH-001, post_...)"},
-                "next_actor": {"type": "string", "enum": ["human", "anti", "gpt", "done"]},
+                "next_actor": {"type": "string", "enum": list(hub.VALID_NEXT_ACTORS)},
                 "handoff_note": {"type": "string"},
                 "owner_agent": {"type": "string"},
                 "status": {"type": "string", "enum": list(hub.VALID_STATUSES)},
@@ -1475,6 +1476,15 @@ TOOLS: list[types.Tool] = [
                 "image_url": {"type": "string", "description": "URL ảnh HTTPS công khai cần nạp vào bài"},
                 "image_urls": {"type": "array", "items": {"type": "string"}, "description": "Danh sách nhiều URL ảnh (nếu lên bài carousel nhiều ảnh)"},
                 "image_base64": {"type": "string", "description": "Dữ liệu ảnh mã hóa base64 (có hoặc không có tiền tố data:image/...;base64,)"},
+                "images_base64": {"type": "array", "items": {"type": "string"}, "description": "Mảng nhiều ảnh base64 (cho Gemini / AI Studio)"},
+                "inline_data": {
+                    "type": "object",
+                    "description": "Ảnh inline chuẩn Gemini ({mime_type: 'image/png', data: '<base64>'})",
+                    "properties": {
+                        "mime_type": {"type": "string"},
+                        "data": {"type": "string"},
+                    },
+                },
                 "filename": {"type": "string", "description": "Tên file gợi ý (vd: 'edited_kh028.jpg')"},
                 "mode": {"type": "string", "enum": ["replace", "append"], "description": "replace (mặc định: thay bộ ảnh hiện tại) hoặc append (thêm ảnh vào cuối)"},
                 "replace_index": {"type": "integer", "description": "Chỉ thay 1 ảnh tại vị trí cụ thể trong bài nhiều ảnh (0 = ảnh đầu tiên, 1 = ảnh thứ hai...)"},
@@ -1483,8 +1493,8 @@ TOOLS: list[types.Tool] = [
                 "first_comment": {"type": "string", "description": "Cập nhật luôn First Comment (tùy chọn)"},
                 "photo_brief": {"type": "string", "description": "Ghi chú bố cục / brief hình ảnh (tùy chọn)"},
                 "layout_preset": {"type": "string", "description": "Preset bố cục Mobile (1V, 1S, 2A, 3B, 4A, 4C)"},
-                "handoff_note": {"type": "string", "description": "Ghi chú bàn giao (vd: GPT đã chỉnh xong ảnh bìa)"},
-                "next_actor": {"type": "string", "enum": ["human", "anti", "gpt", "done"], "description": "Chuyền lượt xử lý tiếp theo (tùy chọn)"},
+                "handoff_note": {"type": "string", "description": "Ghi chú bàn giao (vd: Gemini/GPT đã chỉnh xong ảnh bìa)"},
+                "next_actor": {"type": "string", "enum": list(hub.VALID_NEXT_ACTORS), "description": "Chuyền lượt xử lý tiếp theo (tùy chọn)"},
                 "status": {"type": "string", "enum": list(hub.VALID_STATUSES), "description": "Đổi trạng thái bài (vd: 'review')"},
             },
             "required": ["post_id"],
@@ -1628,12 +1638,73 @@ TOOLS: list[types.Tool] = [
             },
         },
     ),
+    types.Tool(
+        name="hub_get_project_frame",
+        description=(
+            "READ-ONLY (0 popup xác nhận trên Gemini Web): Đọc toàn bộ Khung Dự Án của người dùng trong 1 lệnh duy nhất — "
+            "danh sách Dự án & Page/Kênh được phân quyền (kèm Persona & Brand Voice), các Page đang thiếu bài hôm nay, "
+            "Hook gần nhất để chống trùng, danh sách bài viết `#KH-xxx` (kèm `photo_brief`, `media_urls`, `next_actor`, `owner_agent`), "
+            "các bài đang tới lượt Gemini (`gemini_turn_posts`), bộ Skill nền tảng mới nhất và mẫu sản phẩm Web Derma/Pharma (`WD-*`, `WP-*`)."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "profile_id": {"type": "string", "description": "Mã dự án (vd: 'khai_hoan', để trống = toàn bộ dự án tài khoản được phân quyền)"},
+                "channel_id": {"type": "string", "description": "Mã Page/Kênh cụ thể (tùy chọn)"},
+                "platform": {"type": "string", "enum": ["fb", "threads", "tiktok", "ig", "web", ""], "description": "Lọc nền tảng"},
+                "status": {"type": "string", "enum": ["idea", "draft", "review", "approved", "filled", "posted", ""], "description": "Lọc trạng thái bài"},
+                "date": {"type": "string", "description": "Lọc ngày YYYY-MM-DD (tùy chọn)"},
+                "limit": {"type": "integer", "description": "Số bài viết trả về (mặc định 35, tối đa 100)"},
+            },
+            "additionalProperties": False,
+        },
+    ),
+    types.Tool(
+        name="hub_gemini_save_project_work",
+        description=(
+            "Dành cho Gemini / GPT làm việc trên Khung Dự Án qua khung chat: Tạo mới, sửa bài `#KH-xxx`, hoặc đẩy cả lô bài kế hoạch tuần (`items: [...]`) "
+            "trong 1 lần xác nhận duy nhất. Tự gán `owner_agent='gemini'`, tự kiểm duyệt Hook <=125 ký tự & từ cấm y khoa. "
+            "Nếu truyền `product_ref` ('WD-3638', 'WP-1842'...), Xeon tự kéo ảnh HD sản phẩm sạch metadata + điền link vào `first_comment`; "
+            "nếu truyền `photo_brief` cần ảnh phòng khám thật, tự chuyển `next_actor='anti'` để Anti đóng ảnh Eagle."
+        ),
+        input_schema={
+            "type": "object",
+            "properties": {
+                "post_id": {"type": "string", "description": "Truyền mã '#KH-xxx' hoặc 'post_...' nếu muốn cập nhật bài có sẵn (để trống = tạo bài mới)"},
+                "profile_id": {"type": "string", "description": "Mã dự án (mặc định 'khai_hoan')"},
+                "channel_id": {"type": "string", "description": "Mã Page/Kênh đích"},
+                "platform": {"type": "string", "enum": ["fb", "threads", "tiktok", "ig", "web"], "description": "Nền tảng (mặc định 'fb')"},
+                "product_ref": {"type": "string", "description": "Mã sản phẩm Web ('WD-3638', 'WP-1842'...) để tự kéo ảnh HD sạch metadata"},
+                "title": {"type": "string", "description": "Tiêu đề quản lý bài viết trên Khung Dự Án"},
+                "caption": {"type": "string", "description": "Nội dung bài đăng (Hook 2 dòng đầu <=125 ký tự, 0 link ngoài trên FB)"},
+                "first_comment": {"type": "string", "description": "Nội dung First Comment chứa link sản phẩm / đặt lịch"},
+                "thread_parts": {"type": "array", "items": {"type": "string"}, "description": "Chuỗi các tầng tiếp theo nếu là bài Threads"},
+                "video_script": {"type": "string", "description": "Kịch bản quay nếu là Reels / TikTok"},
+                "angle_note": {"type": "string", "description": "Góc tiếp cận của bài"},
+                "photo_brief": {"type": "string", "description": "Mô tả ảnh thật cần Anti bốc từ kho Eagle 20.918 ảnh"},
+                "layout_preset": {"type": "string", "description": "Bố cục Mobile (1V, 1S, 2A, 3B, 4A, 4C)"},
+                "scheduled_date": {"type": "string", "description": "Ngày đăng YYYY-MM-DD"},
+                "scheduled_time": {"type": "string", "description": "Giờ đăng HH:MM (mặc định '09:30')"},
+                "status": {"type": "string", "enum": ["idea", "draft", "review", "approved"], "description": "Trạng thái (mặc định 'review')"},
+                "next_actor": {"type": "string", "enum": list(hub.VALID_NEXT_ACTORS), "description": "Chuyền lượt tiếp theo ('anti', 'human', 'gpt', 'gemini', 'done')"},
+                "handoff_note": {"type": "string", "description": "Ghi chú bàn giao trên bài"},
+                "owner_agent": {"type": "string", "description": "Mặc định 'gemini'"},
+                "items": {
+                    "type": "array",
+                    "description": "Mảng nhiều bài viết khi lập kế hoạch đa Page / cả tuần trong 1 lệnh duy nhất",
+                    "items": {"type": "object"},
+                },
+            },
+            "additionalProperties": False,
+        },
+    ),
 ]
 
 # Attach standard MCP ToolAnnotations to every tool so Gemini Web / Claude / ChatGPT:
 #   1) Auto-executes all Read-Only tools (`readOnlyHint=True`) with ZERO confirmation prompts!
 #   2) Recognizes all workspace draft/action tools as closed-domain & non-destructive (`destructiveHint=False`, `openWorldHint=False`).
 _READ_ONLY_MCP_TOOLS = {
+    "hub_get_project_frame",
     "hub_get_unified_strategy_brief",
     "hub_discover_chrome_profiles",
     "hub_list_profiles",
@@ -1737,7 +1808,7 @@ async def _dispatch_async(name: str, args: dict) -> object:
             scheduled_date=args.get("scheduled_date", ""),
             scheduled_time=args.get("scheduled_time", "09:00"),
             status=args.get("status", "draft"),
-            owner_agent=args.get("owner_agent", mcp_u["username"] if mcp_u else "anti"),
+            owner_agent=gemini_project_bridge.resolve_default_agent_name(mcp_u, args.get("owner_agent", ""), "anti"),
             channel_id=eff_ch_id,
             next_actor=args.get("next_actor", ""),
             handoff_note=args.get("handoff_note", ""),
@@ -2037,7 +2108,9 @@ async def _dispatch_async(name: str, args: dict) -> object:
         await broadcast_event("hot_threads_updated", res.get("item") or {"id": args["id"]})
         return res
     if name == "hub_batch_create_posts":
-        created = hub.batch_create_posts(args.get("items") or [], default_owner="mcp_agent")
+        mcp_u = _CURRENT_MCP_USER.get()
+        def_owner = gemini_project_bridge.resolve_default_agent_name(mcp_u, "", "mcp_agent")
+        created = hub.batch_create_posts(args.get("items") or [], default_owner=def_owner)
         warned = []
         for p in created:
             au = hub.audit_post_content(p.get("caption", ""), p["platform"])
@@ -2058,7 +2131,21 @@ async def _dispatch_async(name: str, args: dict) -> object:
                 m["public_url"] = f"{pub_base}{m['url']}"
         return ctx
     if name == "hub_get_workbench":
-        return hub.get_workbench_snapshot(actor=args.get("actor", ""))
+        mcp_u = _CURRENT_MCP_USER.get()
+        snap = hub.get_workbench_snapshot(actor=args.get("actor", ""))
+        if mcp_u and mcp_u.get("role") not in ("admin", "manager"):
+            snap["profiles"] = [
+                auth.filter_profile_channels_for_user(mcp_u, pr)
+                for pr in (snap.get("profiles") or [])
+                if auth.can_access_profile(mcp_u, pr["id"])
+            ]
+            for k_list in ("my_turn_posts", "recent_posts"):
+                if isinstance(snap.get(k_list), list):
+                    snap[k_list] = [
+                        p for p in snap[k_list]
+                        if auth.can_access_channel(mcp_u, p.get("profile_id", ""), p.get("channel_id", ""), require_channel=True)
+                    ]
+        return snap
     if name == "hub_list_knowledge_categories":
         return hub.list_knowledge_categories()
     if name == "hub_upsert_knowledge_category":
@@ -2782,7 +2869,7 @@ async def _dispatch_async(name: str, args: dict) -> object:
     if name == "hub_attach_media_to_post":
         mcp_u = _CURRENT_MCP_USER.get()
         pub_base = os.environ.get("CONTENT_HUB_PUBLIC_URL", "").strip().rstrip("/") or "https://hub.khaihoanderma.com"
-        actor = (mcp_u.get("display_name") or mcp_u.get("username") if mcp_u else "") or "gpt"
+        actor = gemini_project_bridge.resolve_default_agent_name(mcp_u, "", "gpt")
         return await _ingest_gpt_media_to_post(
             post_ref_or_id=str(args["post_id"]),
             payload=args,
@@ -2790,6 +2877,36 @@ async def _dispatch_async(name: str, args: dict) -> object:
             actor_name=actor,
             user_obj=mcp_u,
         )
+
+    if name == "hub_get_project_frame":
+        mcp_u = _CURRENT_MCP_USER.get()
+        pub_base = os.environ.get("CONTENT_HUB_PUBLIC_URL", "").strip().rstrip("/") or "https://hub.khaihoanderma.com"
+        return await asyncio.to_thread(
+            gemini_project_bridge.get_project_frame_snapshot,
+            user=mcp_u,
+            profile_id=str(args.get("profile_id") or ""),
+            channel_id=str(args.get("channel_id") or ""),
+            platform=str(args.get("platform") or ""),
+            status=str(args.get("status") or ""),
+            date_str=str(args.get("date") or ""),
+            limit=int(args.get("limit") or 35),
+            include_products=True,
+            base_url=pub_base,
+        )
+
+    if name == "hub_gemini_save_project_work":
+        mcp_u = _CURRENT_MCP_USER.get()
+        pub_base = os.environ.get("CONTENT_HUB_PUBLIC_URL", "").strip().rstrip("/") or "https://hub.khaihoanderma.com"
+        def_ag = gemini_project_bridge.resolve_default_agent_name(mcp_u, str(args.get("owner_agent") or ""), "gemini")
+        res = await asyncio.to_thread(
+            gemini_project_bridge.save_project_posts,
+            user=mcp_u,
+            payload=args,
+            default_agent=def_ag,
+            base_url=pub_base,
+        )
+        await broadcast_event("posts_updated", {"saved_count": res.get("saved_count", 0)})
+        return res
 
     if name == "hub_sync_web_derma_catalog":
         raw_bu = str(args.get("base_url") or "").strip()
@@ -3027,7 +3144,7 @@ async def api_health(request):
     })
 
 
-UI_BUILD_VERSION = "19.2"
+UI_BUILD_VERSION = "19.3"
 
 
 async def api_auth_login(request):
@@ -3087,15 +3204,16 @@ async def api_auth_my_anti_kit(request):
     with hub.get_db() as db:
         res = auth.create_api_token(
             db,
-            name=f"Anti Self @{user['username']}",
+            name=f"Hub Connect @{user['username']}",
             scopes=scopes,
             allowed_profiles=user.get("allowed_profiles") or [],
             allowed_channels=user.get("allowed_channels") or [],
             user_id=uid,
             created_by=user.get("display_name") or user.get("username"),
         )
-    hub.log_activity(user["display_name"], "self_issue_anti_kit", "api_token", res["id"], f"Xuất Kit Connect Anti cho @{user['username']}", user_id=uid)
-    return JSONResponse({"ok": True, "token": res["token"], "user": user})
+        gem_oauth = gemini_project_bridge.get_gemini_oauth_credentials(db)
+    hub.log_activity(user["display_name"], "self_issue_anti_kit", "api_token", res["id"], f"Xuất Kit Connect Anti/GPT/Gemini cho @{user['username']}", user_id=uid)
+    return JSONResponse({"ok": True, "token": res["token"], "user": user, "gemini_oauth": gem_oauth})
 
 
 async def api_auth_change_password(request):
@@ -7326,23 +7444,24 @@ def _render_oauth_authorize_html(
         f'<input type="hidden" name="{e(k)}" value="{e(str(v or ""))}">'
         for k, v in params.items()
     )
-    if current_admin and current_admin.get("role") == "admin":
+    if current_admin:
         auth_fields_html = f"""
         <div style="background:#111522;border:1px solid rgba(16,185,129,0.35);border-radius:8px;padding:10px 12px;margin-bottom:14px;font-size:13px;color:#d1fae5;">
-          Đang đăng nhập quyền Admin: <strong>{e(current_admin['display_name'])} (@{e(current_admin['username'])})</strong>
+          Đang đăng nhập: <strong>{e(current_admin['display_name'])} (@{e(current_admin['username'])} · {e(current_admin.get('role','content'))})</strong><br>
+          <span style="font-size:11.5px;color:#93c5fd;">Gemini sẽ làm việc đúng phạm vi Dự án &amp; Page được phân quyền cho tài khoản này.</span>
         </div>
         """
     else:
         auth_fields_html = """
         <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:16px;">
           <div>
-            <label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:4px;">Tài khoản Admin Content Hub</label>
-            <input name="username" required autocomplete="username" placeholder="admin"
+            <label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:4px;">Tài khoản Nhân sự / Admin Content Hub</label>
+            <input name="username" autocomplete="username" placeholder="Tên đăng nhập (vd: admin, tay_content...)"
                    style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:8px;border:1px solid #2b3040;background:#10131c;color:#f3f4f6;font-size:13.5px;">
           </div>
           <div>
-            <label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:4px;">Mật khẩu</label>
-            <input name="password" type="password" required autocomplete="current-password" placeholder="••••••••"
+            <label style="display:block;font-size:12px;color:#9ca3af;margin-bottom:4px;">Mật khẩu (hoặc dán trực tiếp Token cá nhân <code>ch_pat_...</code> vào đây)</label>
+            <input name="password" type="password" autocomplete="current-password" placeholder="•••••••• hoặc ch_pat_..."
                    style="width:100%;box-sizing:border-box;padding:9px 11px;border-radius:8px;border:1px solid #2b3040;background:#10131c;color:#f3f4f6;font-size:13.5px;">
           </div>
         </div>
@@ -7352,15 +7471,15 @@ def _render_oauth_authorize_html(
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ủy quyền kết nối MCP · Khải Hoàn Ops Hub</title>
+  <title>Ủy quyền Khung Dự Án Gemini MCP · Khải Hoàn Ops Hub</title>
 </head>
 <body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0d13;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;padding:18px;">
   <div style="width:100%;max-width:440px;background:#161925;border:1px solid #282d3e;border-radius:14px;padding:24px;box-shadow:0 20px 50px rgba(0,0,0,0.55);">
     <div style="display:flex;align-items:center;gap:11px;margin-bottom:16px;">
-      <div style="width:38px;height:38px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#a855f7);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;">K</div>
+      <div style="width:38px;height:38px;border-radius:10px;background:#0ea5e9;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px;">K</div>
       <div>
-        <div style="font-weight:700;font-size:16px;">Khải Hoàn Content Hub · OAuth 2.1</div>
-        <div style="font-size:12px;color:#9ca3af;">Cấp quyền kết nối trực tiếp vào cổng <code>/mcp</code> (44 công cụ)</div>
+        <div style="font-weight:700;font-size:16px;">Khải Hoàn Ops Hub · Kết Nối Gemini MCP</div>
+        <div style="font-size:12px;color:#9ca3af;">Cấp quyền vào Khung Dự Án qua cổng <code>/mcp</code> (72 công cụ)</div>
       </div>
     </div>
     {err_html}
@@ -7428,10 +7547,10 @@ async def oauth_authorize(request):
     eff_redirect = client_info["effective_redirect_uri"]
     oauth_params["redirect_uri"] = eff_redirect
     cur_user = _get_current_user(request)
-    cur_admin = cur_user if (cur_user and cur_user.get("role") == "admin" and not cur_user.get("is_api_token")) else None
+    cur_active_user = cur_user if (cur_user and not cur_user.get("is_api_token")) else None
 
     if request.method == "GET":
-        return HTMLResponse(_render_oauth_authorize_html(client_info, oauth_params, current_admin=cur_admin))
+        return HTMLResponse(_render_oauth_authorize_html(client_info, oauth_params, current_admin=cur_active_user))
 
     decision = str(src.get("decision") or "approve").strip().lower()
     if decision == "deny":
@@ -7441,33 +7560,47 @@ async def oauth_authorize(request):
         return RedirectResponse(_append_query_params(eff_redirect, deny_params), status_code=302)
 
     username = str(src.get("username") or "").strip()
-    password = str(src.get("password") or "")
+    password = str(src.get("password") or "").strip()
     session_token_to_set = ""
 
     with hub.get_db() as db:
-        if username or password:
-            authed = auth.authenticate(db, username, password)
-            if not authed or authed.get("role") != "admin":
+        if password.startswith("ch_pat_") or username.startswith("ch_pat_"):
+            pat_tok = password if password.startswith("ch_pat_") else username
+            pat_user = auth.authenticate_api_token(db, pat_tok)
+            if not pat_user or not pat_user.get("id"):
                 return HTMLResponse(
                     _render_oauth_authorize_html(
                         client_info,
                         oauth_params,
                         current_admin=None,
-                        error_msg="Sai tài khoản/mật khẩu hoặc tài khoản không có quyền Admin Content Hub.",
+                        error_msg="Token cá nhân ch_pat_... không hợp lệ hoặc đã hết hạn.",
+                    ),
+                    status_code=401,
+                )
+            admin_user = pat_user
+        elif username or password:
+            authed = auth.authenticate(db, username, password)
+            if not authed:
+                return HTMLResponse(
+                    _render_oauth_authorize_html(
+                        client_info,
+                        oauth_params,
+                        current_admin=None,
+                        error_msg="Sai tài khoản hoặc mật khẩu Content Hub.",
                     ),
                     status_code=401,
                 )
             admin_user = authed
             session_token_to_set = auth.create_session(db, admin_user["id"])
-        elif cur_admin:
-            admin_user = cur_admin
+        elif cur_active_user:
+            admin_user = cur_active_user
         else:
             return HTMLResponse(
                 _render_oauth_authorize_html(
                     client_info,
                     oauth_params,
                     current_admin=None,
-                    error_msg="Vui lòng đăng nhập tài khoản Admin để cấp quyền kết nối MCP.",
+                    error_msg="Vui lòng đăng nhập tài khoản nhân sự Content Hub để cấp quyền kết nối Khung Dự Án.",
                 ),
                 status_code=401,
             )
@@ -9701,8 +9834,13 @@ async def _ingest_gpt_media_to_post(
         use_name = _sniff_media_ext(hint_name, decoded, ct_hint)
         saved_items.append(media.save_uploaded_bytes(use_name, decoded))
 
+    # 4. Gemini / Vertex / AI Studio multimodal inline images (`inline_data`, `images_base64`, `parts`)
+    for g_name, g_bytes, g_mime in gemini_project_bridge.extract_gemini_inline_media_blobs(payload):
+        use_name = _sniff_media_ext(g_name, g_bytes, g_mime)
+        saved_items.append(media.save_uploaded_bytes(use_name, g_bytes))
+
     if not saved_items:
-        raise ValueError("Chưa truyền ảnh đầu vào (cần truyền `openaiFileIdRefs`, `image_url`, `image_urls`, hoặc `image_base64`).")
+        raise ValueError("Chưa truyền ảnh đầu vào (cần truyền `openaiFileIdRefs`, `inline_data`, `image_url`, `image_urls`, hoặc `image_base64`).")
 
     cur_media = [dict(m) for m in (existing.get("media") or []) if isinstance(m, dict)]
     mode = str(payload.get("mode") or "replace").strip().lower()
@@ -9903,9 +10041,79 @@ async def api_gpt_post_media(request):
         return JSONResponse({"error": str(exc)}, status_code=400)
 
 
-async def api_openapi_schema(request):
-    """OpenAPI 3.1.0 Schema for ChatGPT Custom GPTs (Import from URL: https://hub.khaihoanderma.com/openapi.json)."""
+async def api_gemini_project_frame(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "content"):
+        return JSONResponse({"error": "Tài khoản không có quyền truy cập Khung Dự Án Content."}, status_code=403)
     base_url = _resolve_public_base_url(request)
+    qp = request.query_params
+    try:
+        snap = await asyncio.to_thread(
+            gemini_project_bridge.get_project_frame_snapshot,
+            user=user,
+            profile_id=str(qp.get("profile_id") or ""),
+            channel_id=str(qp.get("channel_id") or ""),
+            platform=str(qp.get("platform") or ""),
+            status=str(qp.get("status") or ""),
+            date_str=str(qp.get("date") or ""),
+            limit=int(qp.get("limit") or 35),
+            include_products=qp.get("include_products", "1") not in ("0", "false"),
+            base_url=base_url,
+        )
+        return JSONResponse(snap)
+    except PermissionError as pe:
+        return JSONResponse({"error": str(pe)}, status_code=403)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_gemini_posts_save(request):
+    user, err = _require_user(request)
+    if err:
+        return err
+    if not auth.can_access_tab(user, "content"):
+        return JSONResponse({"error": "Tài khoản không có quyền tạo/sửa bài viết trong Khung Dự Án."}, status_code=403)
+    base_url = _resolve_public_base_url(request)
+    is_gpt_route = "/api/gpt/" in str(request.url.path or "")
+    def_agent = "gpt" if is_gpt_route else "gemini"
+    try:
+        body = await request.json()
+        res = await asyncio.to_thread(
+            gemini_project_bridge.save_project_posts,
+            user=user,
+            payload=body if isinstance(body, dict) else {"items": body},
+            default_agent=def_agent,
+            base_url=base_url,
+        )
+        hub.log_activity(
+            user.get("display_name") or def_agent,
+            f"{def_agent}_save_posts",
+            "post",
+            (res.get("posts") or [{}])[0].get("id", ""),
+            f"{def_agent.upper()} lưu {res.get('saved_count', 0)} bài lên Khung Dự Án",
+            user_id=user.get("id", ""),
+        )
+        await broadcast_event("posts_updated", {"saved_count": res.get("saved_count", 0), "agent": def_agent})
+        return JSONResponse(res)
+    except PermissionError as pe:
+        return JSONResponse({"error": str(pe)}, status_code=403)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+async def api_openapi_gemini_schema(request):
+    """Strict OpenAPI 3.0.3 Schema for Google Gemini Extensions, Vertex AI Agent Builder & AI Studio."""
+    base_url = _resolve_public_base_url(request)
+    return JSONResponse(gemini_project_bridge.build_gemini_openapi_schema(base_url))
+
+
+async def api_openapi_schema(request):
+    """OpenAPI Schema: serves 3.0.3 for `?format=gemini` and 3.1.0 for ChatGPT Custom GPTs."""
+    base_url = _resolve_public_base_url(request)
+    if str(request.query_params.get("format") or "").strip().lower() == "gemini":
+        return JSONResponse(gemini_project_bridge.build_gemini_openapi_schema(base_url))
     schema = {
         "openapi": "3.1.0",
         "info": {
@@ -9952,7 +10160,7 @@ async def api_openapi_schema(request):
                         {"name": "platform", "in": "query", "schema": {"type": "string", "enum": ["fb", "threads", "tiktok", "ig", "web"]}},
                         {"name": "status", "in": "query", "schema": {"type": "string", "enum": ["idea", "draft", "review", "approved", "filled", "posted"]}},
                         {"name": "date", "in": "query", "schema": {"type": "string"}, "description": "Ngày lên lịch YYYY-MM-DD (tùy chọn)"},
-                        {"name": "next_actor", "in": "query", "schema": {"type": "string", "enum": ["anti", "gpt", "human", "done"]}},
+                        {"name": "next_actor", "in": "query", "schema": {"type": "string", "enum": ["anti", "gpt", "gemini", "human", "done"]}},
                         {"name": "limit", "in": "query", "schema": {"type": "integer", "default": 30}},
                     ],
                     "responses": {"200": {"description": "Danh sách dự án, kênh và bài viết"}},
@@ -9990,7 +10198,7 @@ async def api_openapi_schema(request):
                                         "photo_brief": {"type": "string"},
                                         "layout_preset": {"type": "string"},
                                         "handoff_note": {"type": "string"},
-                                        "next_actor": {"type": "string", "enum": ["anti", "gpt", "human", "done"]},
+                                        "next_actor": {"type": "string", "enum": ["anti", "gpt", "gemini", "human", "done"]},
                                         "scheduled_date": {"type": "string"},
                                         "scheduled_time": {"type": "string"},
                                         "status": {"type": "string", "enum": ["idea", "draft", "review", "approved"]},
@@ -10045,11 +10253,20 @@ async def api_openapi_schema(request):
 routes = [
     Route("/", ui_index, methods=["GET"]),
     Route("/openapi.json", api_openapi_schema, methods=["GET"]),
+    Route("/openapi-gemini.json", api_openapi_gemini_schema, methods=["GET"]),
     Route("/api/gpt/web-products", api_gpt_web_products, methods=["GET"]),
     Route("/api/gpt/plan-and-posts", api_gpt_plan_and_posts, methods=["GET"]),
+    Route("/api/gpt/posts", api_gemini_posts_save, methods=["POST"]),
     Route("/api/gpt/posts/{ref_or_id}", api_gpt_post_detail, methods=["GET"]),
     Route("/api/gpt/posts/{ref_or_id}", api_gpt_post_patch, methods=["PATCH"]),
     Route("/api/gpt/posts/{ref_or_id}/media", api_gpt_post_media, methods=["POST"]),
+    Route("/api/gemini/project-frame", api_gemini_project_frame, methods=["GET"]),
+    Route("/api/gemini/web-products", api_gpt_web_products, methods=["GET"]),
+    Route("/api/gemini/plan-and-posts", api_gpt_plan_and_posts, methods=["GET"]),
+    Route("/api/gemini/posts", api_gemini_posts_save, methods=["POST"]),
+    Route("/api/gemini/posts/{ref_or_id}", api_gpt_post_detail, methods=["GET"]),
+    Route("/api/gemini/posts/{ref_or_id}", api_gpt_post_patch, methods=["PATCH"]),
+    Route("/api/gemini/posts/{ref_or_id}/media", api_gpt_post_media, methods=["POST"]),
     Route("/ext-tool/keyword", api_proxy_keyword_tool, methods=["GET", "POST", "PUT", "DELETE"]),
     Route("/ext-tool/keyword/{subpath:path}", api_proxy_keyword_tool, methods=["GET", "POST", "PUT", "DELETE"]),
     Route("/ext-tool/ads", api_proxy_ads_tool, methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),
